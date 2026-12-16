@@ -210,6 +210,8 @@ public partial class OneDragonTaskItem : ObservableObject
                         TaskControl.Logger.LogInformation("自动秘境任务：执行");
                     }
 
+                    partyName = await LlmPartySelector.ChooseAsync(allConfig,
+                        $"自动秘境：{domainName}（刷材料或圣遗物，需要稳定的战斗输出）", partyName, TaskControl.Logger, ct);
                     var autoDomainParam = new AutoDomainParam(0, path)
                     {
                         PartyName = partyName,
@@ -255,7 +257,8 @@ public partial class OneDragonTaskItem : ObservableObject
                     AutoBossParam param = AutoBossParam.CreateWithoutDefaultConfig(path);
                     param.BossName = config.AutoBossName;
                     param.StrategyName = config.AutoBossStrategyName;
-                    param.TeamName = config.AutoBossTeamName;
+                    param.TeamName = await LlmPartySelector.ChooseAsync(allConfig,
+                        $"自动首领讨伐：{config.AutoBossName}（单个强力首领，需要高单体输出）", config.AutoBossTeamName, TaskControl.Logger, ct);
                     param.SpecifyRunCount = config.AutoBossSpecifyRunCount;
                     param.RunCount = totalRunCountLimited
                         ? config.AutoBossSpecifyRunCount
@@ -299,8 +302,10 @@ public partial class OneDragonTaskItem : ObservableObject
             case "领取每日奖励":
                 Action = async (runtime, ct) =>
                 {
+                    var dailyRewardParty = await LlmPartySelector.ChooseAsync(allConfig,
+                        "领取每日委托奖励：去冒险家协会完成每日委托，含大世界跑图和零散战斗", config.DailyRewardPartyName, TaskControl.Logger, ct);
                     await new GoToAdventurersGuildTask(runtime, allConfig).Start(config.AdventurersGuildCountry,
-                        ct, config.DailyRewardPartyName);
+                        ct, dailyRewardParty);
                     try
                     {
                         LogIfFailed("领取纪行奖励",

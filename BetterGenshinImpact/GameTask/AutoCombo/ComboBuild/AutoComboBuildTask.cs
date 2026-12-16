@@ -393,7 +393,7 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
     /// <summary>
     /// 创建 OpenAI 兼容端点的 IChatClient。
     /// </summary>
-    private static IChatClient CreateOpenAiCompatibleChatClient(AutoComboBuildConfig config, Uri endpoint, string modelName)
+    internal static IChatClient CreateOpenAiCompatibleChatClient(AutoComboBuildConfig config, Uri endpoint, string modelName)
     {
         // 在 HTTP 传输层前注入原生 JSON 请求/响应日志，用于查验最终发送给 API 及 API 返回的原始内容
         var openAiOptions = new OpenAIClientOptions
@@ -413,7 +413,7 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
     /// 返回的客户端会把 stop_reason 映射到 ChatFinishReason（max_tokens → Length），
     /// 因此外层的截断检查装饰对两个服务商同样生效。
     /// </summary>
-    private static IChatClient CreateAnthropicChatClient(AutoComboBuildConfig config, Uri? endpoint, string modelName)
+    internal static IChatClient CreateAnthropicChatClient(AutoComboBuildConfig config, Uri? endpoint, string modelName)
     {
         var anthropicClient = new AnthropicClient
         {
