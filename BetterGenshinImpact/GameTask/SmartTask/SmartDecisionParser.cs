@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
 
@@ -87,7 +88,8 @@ public static class SmartArgumentReader
 {
     /// <summary>
     /// 从 <paramref name="args"/> 的 <paramref name="name"/> 字段读取整数，钳制到 [min, max]。
-    /// 兼容 int / long / 字符串形式；缺失、非整数或无法解析时返回 <paramref name="fallback"/>。
+    /// 兼容 int / long / 字符串形式；超出 long 范围的超大整数按符号钳制到边界；
+    /// 缺失、非整数或无法解析时返回 <paramref name="fallback"/>。
     /// </summary>
     public static int Int(JObject args, string name, int min, int max, int fallback)
     {
@@ -101,8 +103,23 @@ public static class SmartArgumentReader
         switch (token.Type)
         {
             case JTokenType.Integer:
-                value = token.Value<long>();
-                break;
+                // 仅接受 long 范围内的整数；超出 long 的超大整数（Json.NET 会存为 BigInteger / ulong）
+                // 按符号钳制到边界，避免 Value<long>() 抛出异常
+                if (token is JValue { Value: long longValue })
+                {
+                    value = longValue;
+                    break;
+                }
+                if (token is JValue { Value: BigInteger bigValue })
+                {
+                    return bigValue.Sign < 0 ? min : max;
+                }
+                if (token is JValue { Value: ulong })
+                {
+                    // ulong 必然超过 int 上限，直接钳制到上限
+                    return max;
+                }
+                return fallback;
             case JTokenType.String:
                 if (!long.TryParse(token.Value<string>()?.Trim(), out value))
                 {

@@ -122,4 +122,16 @@ public sealed class SmartDecisionParserTests
         // 低于下限钳制到下限
         Assert.Equal(1, SmartArgumentReader.Int(args, "neg", 1, 10, 2));
     }
+
+    [Fact]
+    public void SmartArgumentReader_Int_HugeIntegerLiteral_ClampsWithoutThrowing()
+    {
+        // 超出 long 范围的 JSON 整数字面量（BigInteger）不应抛异常，按符号钳制到边界
+        var args = JObject.Parse(
+            "{\"big\":99999999999999999999999999999999999999999999999999," +
+            "\"nbig\":-99999999999999999999999999999999999999999999999999}");
+
+        Assert.Equal(10, SmartArgumentReader.Int(args, "big", 1, 10, 2));
+        Assert.Equal(1, SmartArgumentReader.Int(args, "nbig", 1, 10, 2));
+    }
 }
