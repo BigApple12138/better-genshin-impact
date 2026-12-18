@@ -1,0 +1,151 @@
+using BetterGenshinImpact.GameTask.SmartTask.Skills;
+using OpenCvSharp;
+
+namespace BetterGenshinImpact.UnitTest.GameTaskTests.SmartTaskTests;
+
+/// <summary>
+/// 技能注册表与技能层纯逻辑辅助方法的测试（不依赖游戏与网络）。
+/// </summary>
+public sealed class SmartSkillTests
+{
+    /// <summary>
+    /// 设计文档白名单顺序的技能名。
+    /// </summary>
+    private static readonly string[] ExpectedNames =
+    [
+        "read_commissions",
+        "track_commission",
+        "teleport_near_objective",
+        "walk_toward_objective",
+        "interact",
+        "auto_dialogue",
+        "auto_fight",
+        "attack",
+        "wait"
+    ];
+
+    [Fact]
+    public void Registry_RegistersNineSkillsInDesignOrder()
+    {
+        var registry = new SmartSkillRegistry();
+
+        Assert.Equal(ExpectedNames, registry.Names);
+        Assert.Equal(ExpectedNames.Length, registry.All.Count);
+        Assert.All(registry.Names, name => Assert.False(string.IsNullOrWhiteSpace(name)));
+    }
+
+    [Fact]
+    public void Registry_EachSkillHasDescription()
+    {
+        var registry = new SmartSkillRegistry();
+
+        Assert.All(registry.All, skill =>
+        {
+            Assert.Equal(skill.Name, skill.Name.Trim());
+            Assert.False(string.IsNullOrWhiteSpace(skill.Description));
+        });
+    }
+
+    [Fact]
+    public void Registry_Find_ReturnsSkillOrNull()
+    {
+        var registry = new SmartSkillRegistry();
+
+        foreach (var name in ExpectedNames)
+        {
+            var skill = registry.Find(name);
+            Assert.NotNull(skill);
+            Assert.Equal(name, skill!.Name);
+            Assert.Same(skill, registry.All.Single(item => item.Name == name));
+        }
+
+        Assert.Null(registry.Find("unknown_tool"));
+        Assert.Null(registry.Find(""));
+        Assert.Null(registry.Find("WAIT"));
+    }
+
+    [Fact]
+    public void ComputeSteering_CenterMarker_StaysAlignedWithoutTurning()
+    {
+        var (moveX, aligned) = WalkTowardObjectiveSkill.ComputeSteering(960, 1920);
+
+        Assert.Equal(0, moveX);
+        Assert.True(aligned);
+    }
+
+    [Fact]
+    public void ComputeSteering_SmallOffset_AppliesMinimumStepAndStaysAligned()
+    {
+        // dx = 40 → 40/8 = 5，低于最小转动量 10，按旧自动追踪逻辑补到 10
+        var (moveRight, alignedRight) = WalkTowardObjectiveSkill.ComputeSteering(1000, 1920);
+        var (moveLeft, alignedLeft) = WalkTowardObjectiveSkill.ComputeSteering(920, 1920);
+
+        Assert.Equal(10, moveRight);
+        Assert.True(alignedRight);
+        Assert.Equal(-10, moveLeft);
+        Assert.True(alignedLeft);
+    }
+
+    [Fact]
+    public void ComputeSteering_LargeOffset_TurnsProportionallyAndReleasesForward()
+    {
+        // dx = 800 → 100，绝对值 ≥ 50 判定未对齐
+        var (moveRight, alignedRight) = WalkTowardObjectiveSkill.ComputeSteering(1760, 1920);
+        var (moveLeft, alignedLeft) = WalkTowardObjectiveSkill.ComputeSteering(160, 1920);
+
+        Assert.Equal(100, moveRight);
+        Assert.False(alignedRight);
+        Assert.Equal(-100, moveLeft);
+        Assert.False(alignedLeft);
+    }
+
+    [Fact]
+    public void ComputeSteering_AlignedBoundary_IsExclusiveAt50()
+    {
+        // dx = 392 → 49（对齐）；dx = 400 → 50（未对齐）
+        var (moveAligned, aligned) = WalkTowardObjectiveSkill.ComputeSteering(1352, 1920);
+        var (moveBoundary, boundaryAligned) = WalkTowardObjectiveSkill.ComputeSteering(1360, 1920);
+
+        Assert.Equal(49, moveAligned);
+        Assert.True(aligned);
+        Assert.Equal(50, moveBoundary);
+        Assert.False(boundaryAligned);
+    }
+
+    [Fact]
+    public void SelectNearestIcon_EmptyList_ReturnsNull()
+    {
+        Assert.Null(TeleportNearObjectiveSkill.SelectNearestIcon([], 1920, 1080));
+    }
+
+    [Fact]
+    public void SelectNearestIcon_ChoosesIconClosestToFrameCenter()
+    {
+        Rect[] icons =
+        [
+            new(100, 100, 20, 20),
+            new(950, 530, 20, 20),
+            new(1700, 900, 20, 20)
+        ];
+
+        var nearest = TeleportNearObjectiveSkill.SelectNearestIcon(icons, 1920, 1080);
+
+        Assert.Equal(new Rect(950, 530, 20, 20), nearest);
+    }
+
+    [Fact]
+    public void SelectNearestIcon_UsesIconCenterRatherThanTopLeft()
+    {
+        // 两个图标左上角到中心距离相近，按各自中心计算应选更靠近中心的那个：
+        // 大图标左上角几乎在画面中心，但它的中心离画面中心更远，应选中心更近的小图标
+        Rect[] icons =
+        [
+            new(958, 538, 200, 200),
+            new(900, 500, 20, 20)
+        ];
+
+        var nearest = TeleportNearObjectiveSkill.SelectNearestIcon(icons, 1920, 1080);
+
+        Assert.Equal(new Rect(900, 500, 20, 20), nearest);
+    }
+}
