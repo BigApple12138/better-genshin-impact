@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.Pulonia.Executors;
 using BetterGenshinImpact.Pulonia.Models;
@@ -235,6 +236,36 @@ public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
         // 2. 所选方案作为计划级共享设置挂在根节点上
         SelectedDocument = Session.CreatePlanDocument(creation.Name, creation.ProfileId);
         StatusMessage = $"已新建计划“{creation.Name}”。";
+    }
+
+    /// <summary>
+    /// 打开“AI 生成培养方案”弹窗：LLM 方案经本地校验并编译为任务计划，确认后加入计划列表并选中。
+    /// 保存不会自动开始运行，也不会挂触发器。
+    /// </summary>
+    [RelayCommand]
+    private void GenerateBuildPlan()
+    {
+        if (!Session.IsInitialized)
+        {
+            return;
+        }
+
+        var config = App.GetService<AllConfig>();
+        if (config is null)
+        {
+            StatusMessage = "无法读取配置，暂不能生成培养方案。";
+            return;
+        }
+
+        var viewModel = new CharacterBuildPlanDialogViewModel(config, Session.TaskService.Definitions);
+        if (CharacterBuildPlanDialog.Show(viewModel, Application.Current.MainWindow) is not { } plan)
+        {
+            return;
+        }
+
+        var document = Session.AddGeneratedPlan(plan);
+        SelectedDocument = document;
+        StatusMessage = $"已根据 AI 培养方案创建任务计划“{document.Name}”，请检查任务参数后手动运行。";
     }
 
     /// <summary>

@@ -137,8 +137,9 @@ public static class LlmPartySelector
     }
 
     /// <summary>
-    /// 把 LLM 的回复匹配回候选队伍。先找完全相等的，再找回复里包含队伍名的（取最长名，避免短名误中长名）。
-    /// 匹配不到返回 null。
+    /// 把 LLM 的回复匹配回候选队伍。先找完全相等的，再找回复里包含的候选名（先取最长名，
+    /// 再剔除该名后确认没有同时提到其他候选，避免“不要雷国，用雷国队”或“队1/队10”被误判）。
+    /// 匹配不到或同时提到多个候选时返回 null。
     /// </summary>
     public static PartyCandidate? MatchReply(string? reply, IReadOnlyList<PartyCandidate> candidates)
     {
@@ -154,10 +155,18 @@ public static class LlmPartySelector
             return exact;
         }
 
-        return candidates
+        var longest = candidates
             .Where(c => reply.Contains(c.Name, StringComparison.Ordinal))
             .OrderByDescending(c => c.Name.Length)
             .FirstOrDefault();
+        if (longest is null)
+        {
+            return null;
+        }
+
+        // 剔除最长命中后仍有其他候选名出现，说明回复同时提到了多个候选，无法判断真实意图，回退由调用方处理
+        var remaining = reply.Replace(longest.Name, string.Empty, StringComparison.Ordinal);
+        return candidates.Any(c => c != longest && remaining.Contains(c.Name, StringComparison.Ordinal)) ? null : longest;
     }
 
     private static async Task<PartyCandidate?> AskLlmAsync(
@@ -204,9 +213,9 @@ public static class LlmPartySelector
             logger.LogDebug("LLM 选队原始回复：{Text}", response.Text);
             return MatchReply(response.Text, candidates);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException e) when (!ct.IsCancellationRequested && timeoutCts.IsCancellationRequested)
         {
-            throw new TimeoutException($"LLM 在 {timeout.TotalSeconds:0} 秒内没有返回");
+            throw new TimeoutException($"LLM 在 {timeout.TotalSeconds:0} 秒内没有返回", e);
         }
     }
 }

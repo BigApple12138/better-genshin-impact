@@ -254,6 +254,20 @@ public partial class PuloniaPlanEditingSession : ObservableObject
         return document;
     }
 
+    /// <summary>
+    /// 把已经构建并校验好的完整任务计划（例如 LLM 生成的培养方案）加入编辑会话并排队自动保存。
+    /// </summary>
+    /// <param name="plan">完整的任务计划模型。</param>
+    /// <returns>新建的计划文档，页面可直接选中它。</returns>
+    internal PuloniaTaskPlanDocumentViewModel AddGeneratedPlan(PuloniaTaskPlan plan)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        var document = new PuloniaTaskPlanDocumentViewModel(plan, _profiles, Clipboard, isNew: true);
+        AddDocument(document);
+        ScheduleAutoSave(document);
+        return document;
+    }
+
     /// <summary>创建一份独立的一条龙计划，默认节点各自拥有稳定 ID。</summary>
     /// <param name="name">配置名称。</param>
     /// <returns>新建的一条龙配置。</returns>

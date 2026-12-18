@@ -1,9 +1,13 @@
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Common.Resin;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterGenshinImpact.GameTask.AutoDomain;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.GameTask.AutoBoss;
@@ -132,6 +136,8 @@ public sealed class PuloniaSoloTaskExecutor : IPuloniaTaskExecutor
             boss.RewardClaimedCallback = () => accounts.IncrementBossRewardCountAsync(accountId, task.PlanId, task.SourceTaskId,
                 resetId).GetAwaiter().GetResult();
         }
+        // 3. 队伍名按 LLM 选队配置重写；任何失败都保留参数里原有的队伍名
+        await ApplyLlmPartySelectionAsync(param, _services.GetRequiredService<AllConfig>(), ct).ConfigureAwait(false);
         ISoloTaskResult result;
         try
         {
@@ -149,6 +155,38 @@ public sealed class PuloniaSoloTaskExecutor : IPuloniaTaskExecutor
 
         ct.ThrowIfCancellationRequested();
         return ToOutcome(result);
+    }
+
+    /// <summary>
+    /// 按 LLM 选队配置重写任务参数中的队伍名；任务说明与旧版一条龙执行器保持一致，
+    /// 配置未启用或参数不属于这三类任务时保持原值。
+    /// </summary>
+    /// <param name="param">本节点反序列化得到的参数副本，原地修改</param>
+    /// <param name="config">共享配置根</param>
+    /// <param name="ct">取消令牌，用户取消时向上抛出 OperationCanceledException</param>
+    private static async Task ApplyLlmPartySelectionAsync(object param, AllConfig config, CancellationToken ct)
+    {
+        switch (param)
+        {
+            case AutoDomainParam domain:
+                domain.PartyName = await LlmPartySelector.ChooseAsync(config,
+                        $"自动秘境：{domain.DomainName}（刷材料或圣遗物，需要稳定的战斗输出）", domain.PartyName,
+                        TaskControl.Logger, ct)
+                    .ConfigureAwait(false);
+                break;
+            case AutoBossParam boss:
+                boss.TeamName = await LlmPartySelector.ChooseAsync(config,
+                        $"自动首领讨伐：{boss.BossName}（单个强力首领，需要高单体输出）", boss.TeamName,
+                        TaskControl.Logger, ct)
+                    .ConfigureAwait(false);
+                break;
+            case DailyRewardsParam daily:
+                daily.PartyName = await LlmPartySelector.ChooseAsync(config,
+                        "领取每日委托奖励：去冒险家协会完成每日委托，含大世界跑图和零散战斗",
+                        daily.PartyName ?? string.Empty, TaskControl.Logger, ct)
+                    .ConfigureAwait(false);
+                break;
+        }
     }
 
     /// <summary>把累计剩余额度作为本次领奖上限；复制后整体替换设置，保留允许的树脂及补充开关。</summary>

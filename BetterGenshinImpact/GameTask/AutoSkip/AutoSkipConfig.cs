@@ -84,6 +84,49 @@ public partial class AutoSkipConfig : ObservableObject
     private int _afterChooseOptionSleepDelay = 0;
 
     /// <summary>
+    /// 卡在对话选项或规则关键词未命中时，允许使用 LLM 从 OCR 到的选项文本中选择。
+    /// 服务商、地址与密钥复用“自动连招”的 LLM 配置；默认关闭。
+    /// </summary>
+    [ObservableProperty]
+    private bool _llmAssistEnabled = false;
+
+    /// <summary>
+    /// LLM 辅助使用的模型名；留空则复用自动连招配置的模型。
+    /// </summary>
+    [ObservableProperty]
+    private string _llmAssistModelName = "";
+
+    /// <summary>
+    /// 同一组选项持续且点击未推进多少秒后判定为卡住（秒），取值 3～60。
+    /// </summary>
+    [ObservableProperty]
+    private int _llmAssistStuckSeconds = 5;
+
+    partial void OnLlmAssistStuckSecondsChanged(int value)
+    {
+        if (value < 3) LlmAssistStuckSeconds = 3;
+        else if (value > 60) LlmAssistStuckSeconds = 60;
+    }
+
+    /// <summary>
+    /// LLM 辅助单次请求的超时秒数，超时后回退原规则，取值 3～60。
+    /// </summary>
+    [ObservableProperty]
+    private int _llmAssistTimeoutSeconds = 8;
+
+    partial void OnLlmAssistTimeoutSecondsChanged(int value)
+    {
+        if (value < 3) LlmAssistTimeoutSeconds = 3;
+        else if (value > 60) LlmAssistTimeoutSeconds = 60;
+    }
+
+    /// <summary>
+    /// 追加给自动剧情 LLM 辅助的额外要求，留空则不追加。
+    /// </summary>
+    [ObservableProperty]
+    private string _llmAssistExtraPrompt = "";
+
+    /// <summary>
     /// 选择剧情选项前，通过游戏进程音频的人声检测自动等待语音结束
     /// </summary>
     [ObservableProperty]

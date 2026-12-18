@@ -604,6 +604,12 @@
                                        Command="{Binding ViewModel.NewPlanCommand, Mode=OneWay}"
                                        ToolTip="新建任务计划"
                                        AutomationProperties.Name="新建任务计划" />
+                            <!-- AI 生成培养方案：复用自动连招的 LLM 配置，生成后先预览再保存为任务计划。 -->
+                            <ui:Button Style="{StaticResource ToolbarIconButtonStyle}"
+                                       Icon="{ui:SymbolIcon Bot24}"
+                                       Command="{Binding ViewModel.GenerateBuildPlanCommand, Mode=OneWay}"
+                                       ToolTip="AI 生成培养方案"
+                                       AutomationProperties.Name="AI 生成培养方案" />
                             <!-- 三项资源操作收进带文字的菜单，避免多个相似箭头图标难以区分。 -->
                             <ui:DropDownButton Height="32"
                                                MinWidth="0"

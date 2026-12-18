@@ -4,6 +4,7 @@ using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.Core.Recognition.OCR;
 using BetterGenshinImpact.Core.Recognition.OpenCv;
 using BetterGenshinImpact.Core.Simulator.Extensions;
+using BetterGenshinImpact.GameTask.AutoSkip.Assist;
 using BetterGenshinImpact.GameTask.AutoSkip.Audio;
 using BetterGenshinImpact.GameTask.AutoSkip.Assets;
 using BetterGenshinImpact.GameTask.AutoSkip.Model;
@@ -85,6 +86,18 @@ public partial class AutoSkipTrigger : ITaskTrigger
 
     private readonly DialogueOptionAudioWaiter _dialogueOptionAudioWaiter;
 
+    /// <summary>选项卡住检测器，只在截图线程访问</summary>
+    private readonly StoryStuckDetector _stuckDetector = new();
+
+    /// <summary>LLM 辅助等待状态机，后台请求不阻塞截图线程</summary>
+    private readonly LlmAssistWaiter _llmAssistWaiter = new();
+
+    /// <summary>LLM 返回并已校验过的选项文本，等待下一帧重新 OCR 确认后点击</summary>
+    private string? _llmPendingOptionText;
+
+    /// <summary>上一次记录 LLM 辅助未配置告警的时间，避免每帧刷日志</summary>
+    private DateTime _llmAssistConfigWarningTime = DateTime.MinValue;
+
     internal DialogueOptionAudioWaiter VoiceWaiter => _dialogueOptionAudioWaiter;
 
     /// <summary>
@@ -163,6 +176,12 @@ public partial class AutoSkipTrigger : ITaskTrigger
         _pendingBringToFront = false;
         ResetPageCloseRecognition();
 
+        // 重置 LLM 辅助状态：取消可能残留的后台请求，丢弃待执行选项与卡住检测计数
+        _llmAssistWaiter.Cancel();
+        _llmPendingOptionText = null;
+        _llmAssistConfigWarningTime = DateTime.MinValue;
+        _stuckDetector.ResetDialogue();
+
         _defaultPauseList = [];
         _pauseList = [];
         _selectList = [];
@@ -182,6 +201,9 @@ public partial class AutoSkipTrigger : ITaskTrigger
     {
         ReleaseChooseOptionWait("触发器关闭");
         ResetPageCloseRecognition();
+        _llmAssistWaiter.Cancel();
+        _llmPendingOptionText = null;
+        _stuckDetector.ResetDialogue();
         _synopsisDisplayer?.OffShow();
         _synopsisDisplayer = null;  //  关闭触发器时将资源释放掉
     }
@@ -299,6 +321,21 @@ public partial class AutoSkipTrigger : ITaskTrigger
             }
         }
 
+        // LLM 辅助请求进行中：不阻塞当前帧，只轮询结果；对话或选项消失时取消并回到原规则
+        if (_llmAssistWaiter.IsWaiting)
+        {
+            if (!HasDialogueAdvanceTarget(content.CaptureRectArea, isPlaying))
+            {
+                CancelLlmAssistWait("对话或选项已变化");
+            }
+            else
+            {
+                UpdateLlmAssistWait();
+                ResetPageCloseRecognition();
+                return;
+            }
+        }
+
         if ((DateTime.Now - _prevExecute).TotalMilliseconds <= 200)
         {
             return;
@@ -322,6 +359,13 @@ public partial class AutoSkipTrigger : ITaskTrigger
             _synopsisDisplayer?.ResetFailedCatchCount(); // 离开对话，重置识别计数
             _synopsisDisplayer?.ResetDialogueShownFlag(); // 离开对话，重置已经展示标签
             _synopsisDisplayer?.SpeedUp(); // 离开对话，缩短简介展示时间
+        }
+
+        // 离开对话界面超过判定窗口，视为新一段对话：清掉卡住检测与已辅助记录
+        if (!isPlaying && (DateTime.Now - _prevPlayingTime).TotalSeconds >= PlayingFlagDisappearDelaySeconds)
+        {
+            _stuckDetector.ResetDialogue();
+            _llmPendingOptionText = null;
         }
 
         if (!isPlaying && (DateTime.Now - _prevPlayingTime).TotalSeconds <= PlayingFlagDisappearDelaySeconds)
@@ -666,7 +710,11 @@ public partial class AutoSkipTrigger : ITaskTrigger
         {
             return false;
         }
-        
+
+        // 按键模式不做选项 OCR，无法应用 LLM 返回的选项文本；丢弃待执行项避免状态残留
+        _llmPendingOptionText = null;
+        _stuckDetector.ResetOptions();
+
         using var chatOptionResult = region.Find(GetRecognitionObject("OptionIcon", region));
         var isInChat = false;
         isInChat = chatOptionResult.IsExist();
@@ -796,6 +844,39 @@ public partial class AutoSkipTrigger : ITaskTrigger
 
             if (rs.Count > 0)
             {
+                // 先应用上一轮 LLM 辅助返回的选项：必须在本帧 OCR 文本里仍能精确找到才点击
+                if (_llmPendingOptionText is { Length: > 0 } pendingOptionText)
+                {
+                    var pendingRegion = rs.FirstOrDefault(item =>
+                        string.Equals(item.Text, pendingOptionText, StringComparison.Ordinal));
+                    if (pendingRegion != null)
+                    {
+                        if (!ClickOcrRegion(pendingRegion))
+                        {
+                            return true;
+                        }
+
+                        _llmPendingOptionText = null;
+                        _logger.LogInformation("自动剧情 LLM 辅助：选择选项「{Option}」", pendingOptionText);
+                        return true;
+                    }
+
+                    // 未找到说明识别文本已变化，丢弃待执行结果并按原规则继续
+                    _llmPendingOptionText = null;
+                    _logger.LogWarning("自动剧情 LLM 辅助：返回的选项「{Option}」重新识别时已不存在，已丢弃并回退原规则",
+                        pendingOptionText);
+                }
+
+                // 卡住检测：同一组选项持续点击未推进时，在规则再次点击前先交给 LLM 选一次
+                var optionSignature = StoryStuckDetector.BuildSignature(rs.Select(item => item.Text));
+                _stuckDetector.ObserveOptions(optionSignature, DateTime.Now);
+                if (_config.LlmAssistEnabled
+                    && _stuckDetector.ShouldAssistStuck(_config.LlmAssistStuckSeconds, DateTime.Now)
+                    && TryStartLlmAssist(optionSignature, rs, region.SrcMat, "stuck", "同一组选项多次点击后仍未推进"))
+                {
+                    return true;
+                }
+
                 // 自定义优先选项匹配
                 if (_config.CustomPriorityOptionsEnabled && !string.IsNullOrEmpty(_config.CustomPriorityOptions))  
                 {  
@@ -911,6 +992,15 @@ public partial class AutoSkipTrigger : ITaskTrigger
                     }
                 }
 
+                // 规则关键词全部未命中：开启 LLM 辅助时先让大模型做一次语义选择，每个选项签名只尝试一次
+                if (_config.LlmAssistEnabled
+                    && _stuckDetector.ShouldAssistUnmatched(optionSignature, DateTime.Now)
+                    && TryStartLlmAssist(optionSignature, rs, region.SrcMat, "unmatched",
+                        "规则关键词未命中，请根据当前剧情从候选中选一个"))
+                {
+                    return true;
+                }
+
                 // 最后，选择默认选项
                 var clickRegion = rs[^1];
                 if (_config.IsClickFirstChatOption())
@@ -930,6 +1020,10 @@ public partial class AutoSkipTrigger : ITaskTrigger
             }
             else
             {
+                // 没有 OCR 到任何选项文字，当前选项组无法观察
+                _stuckDetector.ResetOptions();
+                _llmPendingOptionText = null;
+
                 var clickRect = lowest;
                 if (_config.IsClickFirstChatOption())
                 {
@@ -950,6 +1044,10 @@ public partial class AutoSkipTrigger : ITaskTrigger
         }
         else
         {
+            // 没有气泡，选项已消失：清掉当前选项进度与待执行的 LLM 选项
+            _stuckDetector.ResetOptions();
+            _llmPendingOptionText = null;
+
             // 没有气泡的时候识别 F 选项
             var pickAssets = AutoPickAssets.Get(region, _allConfig.AutoPickConfig.PickKey);
             using var pickRa = region.Find(pickAssets.ChatPickRo);
@@ -983,6 +1081,8 @@ public partial class AutoSkipTrigger : ITaskTrigger
             region.Click();
         }
 
+        // 点击已经发出，计入当前选项签名的点击次数，供卡住检测使用
+        _stuckDetector.RecordClick();
         AutoSkipLog(region.Text);
         return true;
     }
@@ -1073,6 +1173,105 @@ public partial class AutoSkipTrigger : ITaskTrigger
         {
             _logger.LogDebug("自动剧情：选项等待取消，原因：{Reason}", reason);
         }
+    }
+
+    /// <summary>
+    /// 轮询后台 LLM 辅助请求；完成时把通过校验的选项文本暂存，等待下一帧重新 OCR 确认后点击。
+    /// 失败或模型放弃时只记录日志，后续帧继续走原规则。
+    /// </summary>
+    private void UpdateLlmAssistWait()
+    {
+        if (_llmAssistWaiter.Poll(out var chosenOption, out var error) != LlmAssistPollResult.Completed)
+        {
+            return;
+        }
+
+        if (error != null)
+        {
+            _logger.LogWarning(error, "自动剧情 LLM 辅助：请求失败，已回退原规则");
+            return;
+        }
+
+        if (string.IsNullOrEmpty(chosenOption))
+        {
+            _logger.LogInformation("自动剧情 LLM 辅助：未得到可用选项，已回退原规则");
+            return;
+        }
+
+        _llmPendingOptionText = chosenOption;
+    }
+
+    /// <summary>
+    /// 取消等待中的 LLM 辅助请求并丢弃尚未执行的选项；目标变化或离开对话时调用。
+    /// </summary>
+    /// <param name="reason">取消原因，仅用于调试日志</param>
+    private void CancelLlmAssistWait(string reason)
+    {
+        if (!_llmAssistWaiter.IsWaiting && _llmPendingOptionText == null)
+        {
+            return;
+        }
+
+        _llmAssistWaiter.Cancel();
+        _llmPendingOptionText = null;
+        _logger.LogDebug("自动剧情 LLM 辅助：等待已取消，原因：{Reason}", reason);
+    }
+
+    /// <summary>
+    /// 启动一次 LLM 选项辅助请求。请求在后台执行，不阻塞当前帧；
+    /// 配置不完整或候选不足两个时返回 false，继续走原规则。
+    /// </summary>
+    /// <param name="signature">当前选项签名，用于标记本段对话不再重复请求</param>
+    /// <param name="optionRegions">当前帧 OCR 到的选项区域，只取文本传给后台任务</param>
+    /// <param name="captureMat">当前游戏画面（1080P 归一化帧），用于保存排查截图</param>
+    /// <param name="kind">触发类型（stuck/unmatched），用于截图文件名前缀</param>
+    /// <param name="reason">触发原因（情景），写入提示词</param>
+    /// <returns>已启动等待返回 true，调用方应直接结束本轮选项处理</returns>
+    private bool TryStartLlmAssist(string signature, IReadOnlyList<Region> optionRegions, Mat captureMat,
+        string kind, string reason)
+    {
+        if (!_config.LlmAssistEnabled || _llmAssistWaiter.IsWaiting)
+        {
+            return false;
+        }
+
+        // 先把选项文本复制成字符串快照：Region 随本帧结束释放，不能带入后台任务
+        var optionTexts = optionRegions
+            .Select(item => item.Text)
+            .Where(text => !string.IsNullOrWhiteSpace(text))
+            .ToArray();
+        if (optionTexts.Length < 2)
+        {
+            return false;
+        }
+
+        var configError = LlmStoryAssistClient.ValidateConfiguration(_allConfig, _config);
+        if (configError != null)
+        {
+            if ((DateTime.Now - _llmAssistConfigWarningTime).TotalSeconds >= 30)
+            {
+                _llmAssistConfigWarningTime = DateTime.Now;
+                _logger.LogWarning("自动剧情 LLM 辅助未生效：{Message}", configError);
+            }
+
+            return false;
+        }
+
+        _stuckDetector.MarkAssisted(signature, DateTime.Now);
+
+        // 触发时保存当前画面到 log/AutoSkipStuck：每个签名只触发一次请求，截图也随之只存一张
+        var screenshotPath = StuckScreenshotLogger.Save(captureMat, kind, DateTime.Now);
+        if (screenshotPath != null)
+        {
+            _logger.LogInformation("自动剧情 LLM 辅助：触发截图已保存 {Path}", screenshotPath);
+        }
+
+        var request = LlmStoryAssistClient.CreateRequest(_allConfig, _config, reason, optionTexts);
+        var timeout = TimeSpan.FromSeconds(Math.Clamp(_config.LlmAssistTimeoutSeconds, 3, 60));
+        _logger.LogInformation("自动剧情 LLM 辅助：{Reason}，正在请求大模型从 {Count} 个候选中选择", reason,
+            optionTexts.Length);
+        _llmAssistWaiter.Start(ct => LlmStoryAssistClient.ChooseOptionAsync(request, _logger, ct), timeout);
+        return true;
     }
 
     private bool HasDialogueOption(ImageRegion region)

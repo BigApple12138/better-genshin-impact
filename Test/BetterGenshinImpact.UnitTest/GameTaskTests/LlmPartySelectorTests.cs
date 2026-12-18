@@ -56,6 +56,17 @@ public sealed class LlmPartySelectorTests
         Assert.Equal("队10", LlmPartySelector.MatchReply("建议使用队10", candidates)?.Name);
     }
 
+    [Fact]
+    public void MatchReply_MentionsMultipleCandidates_ReturnsNull()
+    {
+        var candidates = LlmPartySelector.ParseCandidates("雷国\n雷国队");
+
+        // 同时提到两个候选时无法判断真实意图，回退由调用方沿用原队伍名
+        Assert.Null(LlmPartySelector.MatchReply("不要用雷国，用雷国队", candidates));
+        Assert.Null(LlmPartySelector.MatchReply("雷国或雷国队都可以", candidates));
+        Assert.Equal("雷国队", LlmPartySelector.MatchReply("就用雷国队吧", candidates)?.Name);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
