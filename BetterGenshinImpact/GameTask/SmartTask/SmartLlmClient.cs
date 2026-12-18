@@ -1,0 +1,192 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
+
+namespace BetterGenshinImpact.GameTask.SmartTask;
+
+/// <summary>
+/// 一次智能委托 LLM 决策请求的结果：成功时包含模型原始回复，失败时包含面向用户的错误说明。
+/// </summary>
+/// <param name="Reply">模型原始回复文本；失败时为 null。</param>
+/// <param name="Error">失败原因；成功时为 null。</param>
+public sealed record SmartLlmResult(string? Reply, string? Error);
+
+/// <summary>
+/// 智能每日委托的 LLM 决策客户端：服务商、地址与密钥复用“自动连招”的 LLM 配置，
+/// 模型名可由智能委托配置覆盖，支持附带一张 JPEG 截图的多模态请求。
+/// 配置错误、超时与其他异常都返回 <see cref="SmartLlmResult.Error"/> 而不抛出，仅用户取消向上抛出。
+/// </summary>
+public static class SmartLlmClient
+{
+    /// <summary>
+    /// 日志中原始回复的最大保留长度。
+    /// </summary>
+    private const int MaxLoggedReplyLength = 500;
+
+    /// <summary>
+    /// 校验决策请求所需配置是否齐全；只读配置，不发起网络请求。
+    /// </summary>
+    /// <param name="config">配置根。</param>
+    /// <param name="modelNameOverride">可选的模型覆盖（通常取智能委托配置的模型名）；留空使用自动连招配置里的模型。</param>
+    /// <returns>可用时返回 null，否则返回给用户看的错误说明。</returns>
+    public static string? ValidateConfiguration(AllConfig config, string? modelNameOverride)
+    {
+        try
+        {
+            ResolveClientParts(config, modelNameOverride, out _, out _, out _, out _);
+            return null;
+        }
+        catch (Exception e)
+        {
+            return e.Message;
+        }
+    }
+
+    /// <summary>
+    /// 发起一次 LLM 决策请求：系统提示词 + 用户提示词，可选附带一张 JPEG 截图。
+    /// </summary>
+    /// <param name="config">配置根。</param>
+    /// <param name="modelNameOverride">可选的模型覆盖；留空使用自动连招配置里的模型。</param>
+    /// <param name="systemPrompt">固定的系统提示词。</param>
+    /// <param name="userPrompt">包含观察 JSON 的用户提示词。</param>
+    /// <param name="jpeg">可选的压缩截图 JPEG 字节；为空或长度为 0 时不附带图片。</param>
+    /// <param name="timeout">单次请求超时时间。</param>
+    /// <param name="logger">日志。</param>
+    /// <param name="ct">用户取消令牌。</param>
+    /// <returns>请求结果；用户取消时抛出 <see cref="OperationCanceledException"/>。</returns>
+    public static async Task<SmartLlmResult> AskAsync(
+        AllConfig config,
+        string? modelNameOverride,
+        string systemPrompt,
+        string userPrompt,
+        byte[]? jpeg,
+        TimeSpan timeout,
+        ILogger logger,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(logger);
+
+        // 1. 解析并校验配置；配置不完整时直接返回错误，不发起网络请求
+        string provider;
+        Uri? endpoint;
+        string apiKey;
+        string modelName;
+        try
+        {
+            ResolveClientParts(config, modelNameOverride, out provider, out endpoint, out apiKey, out modelName);
+        }
+        catch (Exception e)
+        {
+            return new SmartLlmResult(null, e.Message);
+        }
+
+        // 2. 固化请求参数，避免后台等待期间界面修改配置导致前后不一致
+        var llm = new AutoComboBuildConfig
+        {
+            Provider = provider,
+            PlanningLlmEndpoint = endpoint?.ToString() ?? string.Empty,
+            ApiKey = apiKey,
+            ModelName = modelName,
+        };
+
+        // 3. 链接用户取消令牌并附加超时，用于区分“用户取消”与“请求超时”
+        // 超时小于 0 时按 0 处理（立即超时），避免 CancelAfter 抛出参数异常
+        var requestTimeout = timeout < TimeSpan.Zero ? TimeSpan.Zero : timeout;
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(requestTimeout);
+        try
+        {
+            using var client = provider == AutoComboLlmProvider.Anthropic
+                ? AutoComboBuildTask.CreateAnthropicChatClient(llm, endpoint, modelName)
+                : AutoComboBuildTask.CreateOpenAiCompatibleChatClient(llm, endpoint!, modelName);
+
+            // 用户消息先放文本提示词，有截图时再追加图片内容（多模态）
+            var content = new List<AIContent> { new TextContent(userPrompt) };
+            if (jpeg is { Length: > 0 })
+            {
+                content.Add(new DataContent(jpeg, "image/jpeg"));
+            }
+
+            var messages = new List<ChatMessage>
+            {
+                new(ChatRole.System, systemPrompt),
+                new(ChatRole.User, content),
+            };
+
+            var response = await client.GetResponseAsync(messages, new ChatOptions { Temperature = 0 },
+                timeoutCts.Token).ConfigureAwait(false);
+            var reply = response.Text;
+            logger.LogDebug("智能每日委托 LLM 原始回复：{Reply}", Truncate(reply, MaxLoggedReplyLength));
+            return new SmartLlmResult(reply, null);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // 用户主动取消：向上抛出，由任务循环终止运行
+            throw;
+        }
+        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
+        {
+            // 超时取消：返回错误，交由状态机走确定性回退
+            return new SmartLlmResult(null, $"LLM 在 {requestTimeout.TotalSeconds:0} 秒内没有返回，请求超时。");
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "智能每日委托 LLM 请求失败");
+            return new SmartLlmResult(null, $"LLM 请求失败：{e.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 解析服务商、端点、密钥与模型名；配置不完整或服务商不支持时抛出带说明的异常。
+    /// </summary>
+    /// <param name="config">配置根。</param>
+    /// <param name="modelNameOverride">可选的模型覆盖；留空使用自动连招配置里的模型。</param>
+    /// <param name="provider">归一化后的服务商。</param>
+    /// <param name="endpoint">解析后的服务地址；Anthropic 使用官方地址时为 null。</param>
+    /// <param name="apiKey">LLM 密钥。</param>
+    /// <param name="modelName">实际请求的模型名。</param>
+    private static void ResolveClientParts(AllConfig config, string? modelNameOverride, out string provider,
+        out Uri? endpoint, out string apiKey, out string modelName)
+    {
+        var llm = config.AutoComboBuildConfig;
+        provider = AutoComboLlmProvider.Normalize(llm.Provider);
+        if (provider == AutoComboLlmProvider.FishRelief)
+        {
+            throw new InvalidOperationException("发鱼站暂不支持智能每日委托，请改用 OpenAI 兼容端点或 Anthropic");
+        }
+
+        modelName = string.IsNullOrWhiteSpace(modelNameOverride) ? llm.ModelName : modelNameOverride.Trim();
+        if (string.IsNullOrWhiteSpace(modelName))
+        {
+            throw new InvalidOperationException("未配置 LLM 模型名（可在智能每日委托或自动连招卡片中填写）");
+        }
+
+        endpoint = AutoComboLlmEndpoint.Resolve(llm.PlanningLlmEndpoint, provider, out var isLoopback);
+        apiKey = llm.ApiKey;
+        if (string.IsNullOrWhiteSpace(apiKey) && AutoComboLlmEndpoint.RequiresApiKey(provider, isLoopback))
+        {
+            throw new InvalidOperationException("未配置 LLM 密钥（请在自动连招卡片中填写）");
+        }
+    }
+
+    /// <summary>
+    /// 截断过长的日志文本，避免 Debug 日志被完整原始回复撑大。
+    /// </summary>
+    /// <param name="text">原始文本。</param>
+    /// <param name="maxLength">最大保留长度。</param>
+    /// <returns>截断后的文本。</returns>
+    private static string Truncate(string? text, int maxLength)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length <= maxLength)
+        {
+            return text ?? string.Empty;
+        }
+
+        return text[..maxLength] + "…";
+    }
+}
