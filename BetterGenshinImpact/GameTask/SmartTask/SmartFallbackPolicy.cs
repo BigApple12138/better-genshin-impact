@@ -1,0 +1,54 @@
+using System;
+using Newtonsoft.Json.Linq;
+
+namespace BetterGenshinImpact.GameTask.SmartTask;
+
+/// <summary>
+/// 智能每日委托的确定性回退策略：LLM 不可用、超时、返回非法决策或预算耗尽时，按固定优先级选择下一步工具。
+/// </summary>
+public static class SmartFallbackPolicy
+{
+    /// <summary>
+    /// 根据当前观察快照选择回退决策；无法推进时返回 null。
+    /// 优先级：对话界面 → F 交互提示 → 追踪距离 &gt; 150 米传送 → 追踪标记可见则向目标行走（8 秒）→ 主界面读取委托页 → 无决策。
+    /// </summary>
+    /// <param name="obs">当前观察快照。</param>
+    /// <returns>回退决策；无法推进时为 null，由状态机判定失败。</returns>
+    public static SmartDecision? Decide(GameObservation obs)
+    {
+        ArgumentNullException.ThrowIfNull(obs);
+
+        // 1. 对话界面：推进对话直到结束（最优先，避免误按其他按键）
+        if (obs.UiState == SmartUiState.Talk)
+        {
+            return new SmartDecision("auto_dialogue", new JObject(), "回退：对话界面中自动推进对话");
+        }
+
+        // 2. 主界面检测到 F 交互提示：立即交互
+        if (obs.InteractionPromptVisible)
+        {
+            return new SmartDecision("interact", new JObject(), "回退：检测到 F 交互提示");
+        }
+
+        // 3. 追踪目标距离过远：传送到目标附近
+        if (obs.Tracker?.DistanceMeters > 150)
+        {
+            return new SmartDecision("teleport_near_objective", new JObject(), "回退：追踪目标超过 150 米，传送至附近");
+        }
+
+        // 4. 追踪标记可见：朝标记行走一小段时间，由技能层闭环判断到达/丢失
+        if (obs.Tracker?.MarkerXNormalized != null)
+        {
+            return new SmartDecision("walk_toward_objective", new JObject { ["seconds"] = 8 }, "回退：向追踪标记前进");
+        }
+
+        // 5. 主界面且无其他信号：重新读取委托页刷新进度
+        if (obs.UiState == SmartUiState.MainUi)
+        {
+            return new SmartDecision("read_commissions", new JObject(), "回退：主界面读取委托进度");
+        }
+
+        // 6. 其他界面（大地图、未知、加载等）无法确定性推进
+        return null;
+    }
+}
