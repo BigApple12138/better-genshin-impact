@@ -25,6 +25,28 @@ public sealed class SmartSkillTests
     ];
 
     [Fact]
+    public void ShouldClosePage_ClosablePage_ReturnsTrue()
+    {
+        // 停留在委托页/大地图等可关闭界面时才允许按 ESC 返回主界面
+        Assert.True(TrackCommissionSkill.ShouldClosePage(isMainUi: false, isTalkUi: false));
+    }
+
+    [Fact]
+    public void ShouldClosePage_TalkUi_ReturnsFalseToKeepDialogue()
+    {
+        // 对话界面禁止关闭，避免 ESC 退出对话
+        Assert.False(TrackCommissionSkill.ShouldClosePage(isMainUi: false, isTalkUi: true));
+    }
+
+    [Fact]
+    public void ShouldClosePage_MainUi_ReturnsFalseWithoutClosing()
+    {
+        // 已在主界面无需关闭
+        Assert.False(TrackCommissionSkill.ShouldClosePage(isMainUi: true, isTalkUi: false));
+        Assert.False(TrackCommissionSkill.ShouldClosePage(isMainUi: true, isTalkUi: true));
+    }
+
+    [Fact]
     public void Registry_RegistersNineSkillsInDesignOrder()
     {
         var registry = new SmartSkillRegistry();

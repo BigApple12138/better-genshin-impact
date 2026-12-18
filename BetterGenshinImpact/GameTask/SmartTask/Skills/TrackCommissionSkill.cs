@@ -88,7 +88,12 @@ public sealed class TrackCommissionSkill : ISmartSkill
             await runtime.Delay(TrackWaitDelayMs, ct);
 
             // 4. 仍在委托页/大地图等可关闭界面时按 ESC 返回主界面；对话界面不按 ESC 以免退出对话
-            if (!await EnsureMainUiAsync(runtime, ct))
+            var uiCheck = await EnsureMainUiAsync(runtime, ct);
+            if (uiCheck == MainUiCheckResult.TalkUi)
+            {
+                return new SmartToolResult(false, "failed", $"点击委托行 [{clickedText}] 后进入了对话界面，未按 ESC 以免退出对话");
+            }
+            if (uiCheck != MainUiCheckResult.MainUi)
             {
                 return new SmartToolResult(false, "failed", $"点击委托行 [{clickedText}] 后未能返回主界面");
             }
@@ -121,7 +126,28 @@ public sealed class TrackCommissionSkill : ISmartSkill
             {
                 try
                 {
-                    await reader.CloseAsync(ct);
+                    // 关闭前实时判断界面：对话界面按 ESC 会退出对话，已在主界面则无需关闭
+                    bool isMainUi;
+                    bool isTalkUi;
+                    using (var capture = runtime.CaptureToRectArea())
+                    {
+                        isMainUi = Bv.IsInMainUi(capture);
+                        isTalkUi = Bv.IsInTalkUi(capture);
+                    }
+
+                    // 按纯函数决策统一处理成功/失败/异常路径：仅可关闭界面才按 ESC 返回主界面
+                    if (ShouldClosePage(isMainUi, isTalkUi))
+                    {
+                        await reader.CloseAsync(ct);
+                    }
+                    else if (isTalkUi)
+                    {
+                        TaskControl.Logger.LogInformation("智能委托：当前处于对话界面，跳过关闭委托页以免退出对话");
+                    }
+                    else
+                    {
+                        TaskControl.Logger.LogInformation("智能委托：已处于主界面，无需关闭委托页");
+                    }
                 }
                 catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
                 {
@@ -132,31 +158,62 @@ public sealed class TrackCommissionSkill : ISmartSkill
     }
 
     /// <summary>
+    /// 判断结束流程时是否允许关闭委托页（按 ESC 返回主界面）。
+    /// </summary>
+    /// <param name="isMainUi">当前是否已在主界面。</param>
+    /// <param name="isTalkUi">当前是否处于对话界面。</param>
+    /// <returns>仅在既非主界面也非对话界面的可关闭界面时返回 true；对话界面返回 false 以免按 ESC 退出对话。</returns>
+    public static bool ShouldClosePage(bool isMainUi, bool isTalkUi)
+    {
+        // 主界面无需关闭；对话界面禁止关闭，交由上层决策处理
+        return !isMainUi && !isTalkUi;
+    }
+
+    /// <summary>
     /// 确认当前已回到主界面；若仍在委托页/大地图等可关闭界面则按 ESC 关闭，最多尝试固定次数。
     /// </summary>
     /// <param name="runtime">运行环境。</param>
     /// <param name="ct">取消令牌。</param>
-    /// <returns>处于主界面返回 true；对话界面或重试后仍未回到主界面返回 false。</returns>
-    private static async Task<bool> EnsureMainUiAsync(GameRuntime runtime, CancellationToken ct)
+    /// <returns>主界面检查结果：主界面、对话界面（禁止按 ESC）或重试后仍未回到主界面。</returns>
+    private static async Task<MainUiCheckResult> EnsureMainUiAsync(GameRuntime runtime, CancellationToken ct)
     {
         for (var attempt = 0; attempt <= MaxEscapeAttempts; attempt++)
         {
             using var capture = runtime.CaptureToRectArea();
             if (Bv.IsInMainUi(capture))
             {
-                return true;
+                return MainUiCheckResult.MainUi;
             }
 
             // 对话界面按 ESC 会退出对话，交由上层决策处理；重试次数用尽同样返回失败
-            if (Bv.IsInTalkUi(capture) || attempt == MaxEscapeAttempts)
+            if (Bv.IsInTalkUi(capture))
             {
-                return false;
+                return MainUiCheckResult.TalkUi;
+            }
+            if (attempt == MaxEscapeAttempts)
+            {
+                return MainUiCheckResult.NotMainUi;
             }
 
             InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
             await runtime.Delay(EscapeDelayMs, ct);
         }
 
-        return false;
+        return MainUiCheckResult.NotMainUi;
+    }
+
+    /// <summary>
+    /// 主界面检查结果。
+    /// </summary>
+    private enum MainUiCheckResult
+    {
+        /// <summary>已回到主界面。</summary>
+        MainUi,
+
+        /// <summary>处于对话界面，禁止按 ESC 以免退出对话。</summary>
+        TalkUi,
+
+        /// <summary>重试后仍停留在委托页/大地图等其他界面。</summary>
+        NotMainUi
     }
 }
