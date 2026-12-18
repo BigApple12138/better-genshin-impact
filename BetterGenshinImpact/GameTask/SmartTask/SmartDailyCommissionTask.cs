@@ -1,0 +1,265 @@
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
+using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.GameTask.SmartTask.Skills;
+using BetterGenshinImpact.GameTask.SoloTask;
+using Microsoft.Extensions.Logging;
+
+namespace BetterGenshinImpact.GameTask.SmartTask;
+
+/// <summary>
+/// 智能每日委托：读取冒险之证委托页进度，由状态机以技能级工具 + 稀疏 LLM 决策自动完成今日 4 条每日委托，
+/// 完成后提示运行「领取每日奖励」领奖。服务商、地址与密钥复用“自动连招”的 LLM 配置。
+/// </summary>
+[SoloTaskInfo(TaskId, "智能每日委托", Description = "自动读取冒险之证委托页，由 LLM 稀疏决策与确定性技能工具完成今日 4 条每日委托（需在自动连招卡片配置 LLM）", Group = "日常奖励", Order = 101)]
+public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
+{
+    /// <summary>
+    /// 稳定任务标识。
+    /// </summary>
+    public const string TaskId = "smart_daily_commission";
+
+    /// <summary>
+    /// 无法继续决策且无可用回退策略时的失败原因码。
+    /// </summary>
+    public const string ReasonNoDecision = "no_decision";
+
+    /// <summary>
+    /// 日志中模型原始回复（或请求错误说明）的最大保留长度。
+    /// </summary>
+    private const int MaxLoggedReplyLength = 500;
+
+    /// <summary>
+    /// 观察快照中保留的最近动作摘要最大条数，避免上下文 JSON 随步骤无限增长。
+    /// </summary>
+    private const int MaxRecentActions = 10;
+
+    /// <summary>
+    /// 本次运行使用的运行环境。
+    /// </summary>
+    private readonly GameRuntime _runtime;
+
+    /// <summary>
+    /// 配置根。
+    /// </summary>
+    private readonly AllConfig _config;
+
+    /// <summary>
+    /// 创建智能每日委托任务。
+    /// </summary>
+    /// <param name="runtime">本次运行使用的运行环境。</param>
+    /// <param name="config">配置根。</param>
+    public SmartDailyCommissionTask(GameRuntime runtime, AllConfig config)
+    {
+        _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
+        _config = config ?? throw new ArgumentNullException(nameof(config));
+    }
+
+    /// <summary>
+    /// 运行智能每日委托：校验 LLM 配置 → 等待主界面 → 构建感知/技能/日志组件 → 运行状态机循环 → 映射结果。
+    /// 取消时抛出 <see cref="OperationCanceledException"/>，运行环境停止时抛出 <see cref="NormalEndException"/>。
+    /// </summary>
+    /// <param name="param">空参数。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>
+    /// LLM 配置不可用返回 Failed(invalid_parameter)；
+    /// 确认 4/4 完成返回 Success；试运行（PlanOnly）返回 Unverified；
+    /// 超时但已完成部分委托返回 Partial(limit_reached)；无法决策返回 Failed(no_decision)。
+    /// </returns>
+    public async Task<SoloTaskResult<NoData>> RunAsync(NoParam param, CancellationToken ct)
+    {
+        var smartConfig = _config.SmartTaskConfig;
+
+        // 0. 配置校验：服务商、服务地址、密钥或模型名不完整时无法请求 LLM 决策，直接返回失败
+        var configError = SmartLlmClient.ValidateConfiguration(_config, smartConfig.ModelName);
+        if (configError != null)
+        {
+            TaskControl.Logger.LogWarning("智能每日委托：LLM 配置不可用：{Error}", configError);
+            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, $"LLM 配置不可用：{configError}");
+        }
+
+        ct.ThrowIfCancellationRequested();
+        TaskControl.Logger.LogInformation("→ {Text}", "智能每日委托，启动！");
+        if (smartConfig.PlanOnly)
+        {
+            TaskControl.Logger.LogInformation("智能每日委托：当前为试运行（PlanOnly），只读取委托页并生成一次计划，不执行任何游戏操作");
+        }
+
+        // 1. 确保进入主界面后再开始观察与操作；超时仍继续，首步读取委托页会先尝试返回主界面
+        if (!await Bv.WaitForMainUi(_runtime, ct).ConfigureAwait(false))
+        {
+            TaskControl.Logger.LogWarning("智能每日委托：等待主界面超时，按当前界面继续尝试");
+        }
+
+        // 2. 构建会话状态、观察器、技能注册表、状态机与运行日志器
+        var session = new SmartSkillSession();
+        var observer = new GameObserver(_runtime, _config, new TrackerReader());
+        var registry = new SmartSkillRegistry();
+        var allowedTools = registry.Names.ToHashSet(StringComparer.Ordinal);
+        var limits = new SmartAgentLimits(smartConfig.MaxLlmCalls, smartConfig.MaxMinutes,
+            smartConfig.LlmTimeoutSeconds, smartConfig.PlanOnly);
+        var loop = new SmartAgentLoop(limits, TaskControl.Logger);
+
+        // 日志属于诊断信息：创建失败时降级为不记录，不中断任务
+        SmartRunLogger? runLogger = null;
+        try
+        {
+            runLogger = new SmartRunLogger();
+        }
+        catch (Exception e)
+        {
+            TaskControl.Logger.LogWarning(e, "智能每日委托：创建运行日志目录失败，本次运行不记录决策日志与截图");
+        }
+
+        try
+        {
+            // 观察回调：按请求中的已运行时间反推开始时刻，供 GameObserver 换算耗时；再用请求耗时覆盖保证与循环一致
+            GameObservation Observe(SmartObservationRequest request)
+            {
+                var startedAt = DateTime.Now - request.Elapsed;
+                var observation = observer.Observe(session, request.LastToolResult, request.Steps, request.LlmCalls,
+                    startedAt, ct);
+                observation.ElapsedSeconds = Math.Round(Math.Max(0d, request.Elapsed.TotalSeconds), 3);
+                return observation;
+            }
+
+            // 决策回调：仅在循环预算内调用；截取当前画面发给 LLM，解析失败或请求失败返回 null 决策走回退
+            async Task<(SmartDecision? Decision, string? RawReply)> DecideAsync(GameObservation observation)
+            {
+                // a. 开启截图时截取当前画面并压缩为 JPEG（失败时降级为纯文本观察）
+                byte[]? jpeg = null;
+                if (smartConfig.SendScreenshots)
+                {
+                    using var ra = _runtime.CaptureToRectArea();
+                    jpeg = SmartScreenshot.ToJpeg(ra);
+                }
+
+                // b. 有截图时按“即将执行的步骤序号”落盘，供事后回放
+                if (jpeg != null && runLogger != null)
+                {
+                    runLogger.SaveScreenshot(observation.StepsUsed + 1, jpeg);
+                }
+
+                // c. 发起多模态决策请求；超时与请求异常由客户端转换为错误说明，用户取消向上抛出
+                var userPrompt = SmartPrompt.BuildUserPrompt(observation, registry.Names,
+                    smartConfig.SendScreenshots && jpeg != null);
+                var timeout = TimeSpan.FromSeconds(Math.Max(0, smartConfig.LlmTimeoutSeconds));
+                var llmResult = await SmartLlmClient.AskAsync(_config, smartConfig.ModelName, SmartPrompt.SystemPrompt,
+                    userPrompt, jpeg, timeout, TaskControl.Logger, ct).ConfigureAwait(false);
+                if (llmResult.Error != null)
+                {
+                    TaskControl.Logger.LogWarning("智能每日委托：LLM 请求失败（{Error}），转用确定性回退", llmResult.Error);
+                    return (null, Truncate(llmResult.Error, MaxLoggedReplyLength));
+                }
+
+                // d. 解析模型回复为白名单内的单个工具决策；无法解析时返回 null 决策走回退
+                var decision = SmartDecisionParser.Parse(llmResult.Reply, allowedTools);
+                if (decision == null)
+                {
+                    TaskControl.Logger.LogWarning("智能每日委托：LLM 回复不是有效的工具决策，转用确定性回退");
+                }
+
+                return (decision, Truncate(llmResult.Reply, MaxLoggedReplyLength));
+            }
+
+            // 执行回调：按决策查找技能并执行；业务异常转为结构化结果，取消与运行环境停止向上抛出
+            async Task<SmartToolResult> ExecuteAsync(SmartDecision decision, CancellationToken token)
+            {
+                var skill = registry.Find(decision.Tool);
+                if (skill == null)
+                {
+                    TaskControl.Logger.LogWarning("智能每日委托：未知工具 {Tool}", decision.Tool);
+                    return new SmartToolResult(false, "unknown_tool", $"未注册的工具：{decision.Tool}");
+                }
+
+                // 调用工具前写入最近工具名，供下一步观察快照的 LastTool 使用
+                session.LastTool = decision.Tool;
+                SmartToolResult result;
+                try
+                {
+                    result = await skill.ExecuteAsync(_runtime, _config, session, decision.Args, token).ConfigureAwait(false)
+                             ?? new SmartToolResult(false, "null_result", $"{decision.Tool} 返回空结果");
+                }
+                catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+                {
+                    TaskControl.Logger.LogWarning(e, "智能每日委托：{Tool} 执行异常", decision.Tool);
+                    result = new SmartToolResult(false, "exception", $"{decision.Tool} 执行异常：{e.Message}");
+                }
+
+                // 记录最近动作摘要，只保留最近若干条避免上下文过大
+                session.RecentActions.Add($"{decision.Tool} -> {result.Code}");
+                if (session.RecentActions.Count > MaxRecentActions)
+                {
+                    session.RecentActions.RemoveRange(0, session.RecentActions.Count - MaxRecentActions);
+                }
+
+                return result;
+            }
+
+            // 步骤日志回调：日志写入失败（含日志器已释放）不影响任务推进
+            Action<SmartLogEntry>? log = null;
+            if (runLogger != null)
+            {
+                var stepLogger = runLogger;
+                log = entry =>
+                {
+                    try
+                    {
+                        stepLogger.LogStep(entry);
+                    }
+                    catch (Exception)
+                    {
+                        // 日志仅用于诊断，忽略写入异常
+                    }
+                };
+            }
+
+            // 3. 运行状态机循环（完成 4/4、超时、无法决策或取消时结束）
+            var result = await loop.RunAsync(Observe, DecideAsync, ExecuteAsync, log, ct,
+                logDirectory: runLogger?.RunDirectory).ConfigureAwait(false);
+            TaskControl.Logger.LogInformation("智能每日委托结束：{Message}", result.Message);
+
+            // 4. 映射循环结果：消息已包含完成数、步数、LLM 次数与日志目录
+            if (result.Success)
+            {
+                return SoloTaskResult.Success(result.Message);
+            }
+
+            if (result.Partial)
+            {
+                // 试运行（PlanOnly）正常结束且未执行操作；其他 Partial 为超时但有完成进度
+                return smartConfig.PlanOnly
+                    ? SoloTaskResult.Unverified(result.Message)
+                    : SoloTaskResult.Partial(SoloTaskReasons.LimitReached, result.Message);
+            }
+
+            return SoloTaskResult.Failed(ReasonNoDecision, result.Message);
+        }
+        finally
+        {
+            runLogger?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 截断过长的日志文本，避免 JSONL 单行被异常长的回复撑大。
+    /// </summary>
+    /// <param name="text">原始文本。</param>
+    /// <param name="maxLength">最大保留长度。</param>
+    /// <returns>截断后的文本（超出时追加省略号）；输入为空时返回空字符串。</returns>
+    private static string Truncate(string? text, int maxLength)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length <= maxLength)
+        {
+            return text ?? string.Empty;
+        }
+
+        return text[..maxLength] + "…";
+    }
+}
