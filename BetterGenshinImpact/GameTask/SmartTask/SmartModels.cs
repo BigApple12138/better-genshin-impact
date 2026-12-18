@@ -1,0 +1,154 @@
+using System.Collections.Generic;
+using Newtonsoft.Json.Linq;
+
+namespace BetterGenshinImpact.GameTask.SmartTask;
+
+/// <summary>
+/// 智能任务感知到的界面状态。
+/// </summary>
+public enum SmartUiState
+{
+    /// <summary>
+    /// 尚未识别出具体界面。
+    /// </summary>
+    Unknown,
+
+    /// <summary>
+    /// 主界面（大世界自由行动）。
+    /// </summary>
+    MainUi,
+
+    /// <summary>
+    /// 对话界面。
+    /// </summary>
+    Talk,
+
+    /// <summary>
+    /// 大地图界面。
+    /// </summary>
+    BigMap,
+
+    /// <summary>
+    /// 冒险之证（F1）委托页。
+    /// </summary>
+    HandbookCommission,
+
+    /// <summary>
+    /// 其他已知但当前任务不直接处理的界面（菜单、背包、活动等）。
+    /// </summary>
+    OtherUi
+}
+
+/// <summary>
+/// 委托页里解析出的一条候选每日委托。
+/// </summary>
+/// <param name="Index">候选序号，从 0 开始递增，供 LLM 引用。</param>
+/// <param name="Name">去空白后的委托名。</param>
+/// <param name="RawText">OCR 识别到的原始行文本。</param>
+public record CommissionEntry(int Index, string Name, string RawText);
+
+/// <summary>
+/// 冒险之证委托页的解析结果。
+/// </summary>
+/// <param name="Recognized">是否识别出了进度或至少一条候选委托。</param>
+/// <param name="DoneCount">已完成的委托数。</param>
+/// <param name="Total">当天的委托总数。</param>
+/// <param name="Entries">候选委托列表，最多 4 条。</param>
+/// <param name="RawOcr">页面原始 OCR 文本，用于日志与回放。</param>
+public record CommissionList(
+    bool Recognized,
+    int DoneCount,
+    int Total,
+    IReadOnlyList<CommissionEntry> Entries,
+    string RawOcr);
+
+/// <summary>
+/// 小地图下方任务追踪区域的观察结果。
+/// </summary>
+/// <param name="Text">追踪文本原文。</param>
+/// <param name="DistanceMeters">追踪距离（米）；未识别到距离时为 null。</param>
+/// <param name="MarkerXNormalized">追踪标记在画面内的归一化横向坐标（0~1）。</param>
+/// <param name="MarkerYNormalized">追踪标记在画面内的归一化纵向坐标（0~1）。</param>
+public record TrackerObservation(
+    string Text,
+    double? DistanceMeters,
+    double? MarkerXNormalized,
+    double? MarkerYNormalized);
+
+/// <summary>
+/// 智能任务单步观察到的游戏状态快照，作为 LLM 决策的上下文。
+/// </summary>
+public class GameObservation
+{
+    /// <summary>
+    /// 当前识别到的界面状态。
+    /// </summary>
+    public SmartUiState UiState { get; set; } = SmartUiState.Unknown;
+
+    /// <summary>
+    /// 最近一次读取到的委托页结果；尚未读取时为 null。
+    /// </summary>
+    public CommissionList? Commissions { get; set; }
+
+    /// <summary>
+    /// 当前任务追踪观察结果；未进入追踪场景时为 null。
+    /// </summary>
+    public TrackerObservation? Tracker { get; set; }
+
+    /// <summary>
+    /// 主界面是否检测到 F 交互提示。
+    /// </summary>
+    public bool InteractionPromptVisible { get; set; }
+
+    /// <summary>
+    /// 上一步执行的工具名。
+    /// </summary>
+    public string? LastTool { get; set; }
+
+    /// <summary>
+    /// 上一步工具的结果码。
+    /// </summary>
+    public string? LastToolCode { get; set; }
+
+    /// <summary>
+    /// 上一步工具的结果说明。
+    /// </summary>
+    public string? LastToolMessage { get; set; }
+
+    /// <summary>
+    /// 本轮已执行的步骤数。
+    /// </summary>
+    public int StepsUsed { get; set; }
+
+    /// <summary>
+    /// 本轮已调用 LLM 的次数。
+    /// </summary>
+    public int LlmCallsUsed { get; set; }
+
+    /// <summary>
+    /// 本轮已运行的秒数。
+    /// </summary>
+    public double ElapsedSeconds { get; set; }
+
+    /// <summary>
+    /// 最近执行过的动作摘要列表，按时间顺序排列。
+    /// </summary>
+    public IReadOnlyList<string> RecentActions { get; set; } = [];
+}
+
+/// <summary>
+/// LLM 解析出的单步决策：调用哪个工具、参数以及简短理由。
+/// </summary>
+/// <param name="Tool">白名单内的工具名。</param>
+/// <param name="Args">工具参数对象，解析失败时为空对象。</param>
+/// <param name="Reason">决策理由，最长 200 字符。</param>
+public record SmartDecision(string Tool, JObject Args, string Reason);
+
+/// <summary>
+/// 工具执行结果，供状态机与日志使用，永不向 LLM 抛异常。
+/// </summary>
+/// <param name="Success">工具是否达成预期效果。</param>
+/// <param name="Code">结果码（如 ok / timeout / not_found）。</param>
+/// <param name="Message">结果说明。</param>
+/// <param name="Data">可选的附加数据（如读取到的详情）。</param>
+public record SmartToolResult(bool Success, string Code, string Message, string? Data = null);

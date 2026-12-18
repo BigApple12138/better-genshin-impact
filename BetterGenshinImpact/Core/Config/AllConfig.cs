@@ -28,6 +28,7 @@ using BetterGenshinImpact.GameTask.AutoLeyLineOutcrop;
 using BetterGenshinImpact.GameTask.AutoCook;
 using BetterGenshinImpact.GameTask.MapMask;
 using BetterGenshinImpact.GameTask.SkillCd;
+using BetterGenshinImpact.GameTask.SmartTask;
 using BetterGenshinImpact.GameTask.UseRedeemCode;
 
 namespace BetterGenshinImpact.Core.Config;
@@ -151,6 +152,11 @@ public partial class AllConfig : ObservableObject
     ///     自动连招配置
     /// </summary>
     public AutoComboBuildConfig AutoComboBuildConfig { get; set; } = new();
+
+    /// <summary>
+    ///     智能每日委托配置
+    /// </summary>
+    public SmartTaskConfig SmartTaskConfig { get; set; } = new();
 
     /// <summary>
     ///     LLM 智能选队配置
