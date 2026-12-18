@@ -43,6 +43,7 @@ public sealed record SmartObservationRequest(
 /// <param name="LlmCalls">已调用 LLM 的次数。</param>
 /// <param name="DoneCount">最近一次读取到的已完成委托数。</param>
 /// <param name="LogDirectory">调用方传入的日志目录；未传入时为 null。</param>
+/// <param name="TimedOut">是否因超过 MaxMinutes 上限而停止；用于区分超时与无法决策。</param>
 public sealed record SmartAgentLoopResult(
     bool Success,
     bool Partial,
@@ -50,7 +51,8 @@ public sealed record SmartAgentLoopResult(
     int Steps,
     int LlmCalls,
     int DoneCount,
-    string? LogDirectory);
+    string? LogDirectory,
+    bool TimedOut = false);
 
 /// <summary>
 /// 智能每日委托状态机循环：确定性执行技能工具，仅在决策点调用稀疏 LLM，失败/超时/预算耗尽时走确定性回退。
@@ -185,7 +187,7 @@ public sealed class SmartAgentLoop
                 ? $"运行超过 {_limits.MaxMinutes} 分钟上限已停止，已完成 {doneCount}/{RequiredCommissions} 条委托（部分完成），共 {steps} 步、调用 LLM {llmCalls} 次；日志目录：{logDirectory ?? "未记录"}"
                 : $"运行超过 {_limits.MaxMinutes} 分钟上限已停止，尚未完成任何委托（{doneCount}/{RequiredCommissions}），共 {steps} 步、调用 LLM {llmCalls} 次；日志目录：{logDirectory ?? "未记录"}";
             _logger.LogWarning("智能委托状态机超时停止：{Message}", message);
-            return new SmartAgentLoopResult(false, partial, message, steps, llmCalls, doneCount, logDirectory);
+            return new SmartAgentLoopResult(false, partial, message, steps, llmCalls, doneCount, logDirectory, TimedOut: true);
         }
 
         // 成功结果：提示运行「领取每日奖励」领奖
@@ -280,16 +282,26 @@ public sealed class SmartAgentLoop
                 tag = "[回退]";
             }
 
-            // 3.2 执行决策并观察；若本步读取了委托页则按进度判定完成
+            // 3.2 执行决策并观察；若本步是决策选择的 read_commissions 则按进度判定完成，
+            //     并重置自动校验计数，避免下一步立刻重复读取委托页
             observation = await ExecuteStepAsync(decision, rawReply, tag).ConfigureAwait(false);
-            if (decision.Tool == ReadCommissionsTool && UpdateDoneCount(observation, ref doneCount))
+            if (decision.Tool == ReadCommissionsTool)
             {
-                return CompleteResult();
+                stepsSinceVerification = 0;
+                if (UpdateDoneCount(observation, ref doneCount))
+                {
+                    return CompleteResult();
+                }
             }
 
-            // 3.3 自动校验：关键工具结束后，或距上次读取委托页满 6 步时，确定性重新读取委托页
+            // 3.3 自动校验：关键工具结束后，或距上次读取委托页满 6 步时，确定性重新读取委托页；
+            //     仅在主界面执行，避免在对话等界面按 ESC 返回主界面破坏对话（交由下一轮决策重新观察）
             var keyToolFinished = decision.Tool is "auto_dialogue" or "auto_fight" or "track_commission";
             if (!keyToolFinished && stepsSinceVerification < VerificationIntervalSteps)
+            {
+                continue;
+            }
+            if (observation.UiState != SmartUiState.MainUi)
             {
                 continue;
             }

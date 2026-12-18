@@ -29,6 +29,16 @@ public static class SmartLlmClient
     private const int MaxLoggedReplyLength = 500;
 
     /// <summary>
+    /// 单次请求允许的最短超时时间（低于此值按此值处理，避免立即超时）。
+    /// </summary>
+    private static readonly TimeSpan MinRequestTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// 单次请求允许的最长超时时间（防止异常大值让 CancelAfter 溢出或长期挂起）。
+    /// </summary>
+    private static readonly TimeSpan MaxRequestTimeout = TimeSpan.FromSeconds(600);
+
+    /// <summary>
     /// 校验决策请求所需配置是否齐全；只读配置，不发起网络请求。
     /// </summary>
     /// <param name="config">配置根。</param>
@@ -95,12 +105,13 @@ public static class SmartLlmClient
         };
 
         // 3. 链接用户取消令牌并附加超时，用于区分“用户取消”与“请求超时”
-        // 超时小于 0 时按 0 处理（立即超时），避免 CancelAfter 抛出参数异常
-        var requestTimeout = timeout < TimeSpan.Zero ? TimeSpan.Zero : timeout;
+        // 超时先钳制到 1~600 秒：负数/零按 1 秒处理，超大值按 600 秒处理，避免 CancelAfter 抛出参数异常
+        var requestTimeout = ClampTimeout(timeout);
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(requestTimeout);
         try
         {
+            // CancelAfter 放在 try 内且入参已钳制，确保除用户取消外不会向上抛出异常
+            timeoutCts.CancelAfter(requestTimeout);
             using var client = provider == AutoComboLlmProvider.Anthropic
                 ? AutoComboBuildTask.CreateAnthropicChatClient(llm, endpoint, modelName)
                 : AutoComboBuildTask.CreateOpenAiCompatibleChatClient(llm, endpoint!, modelName);
@@ -139,6 +150,21 @@ public static class SmartLlmClient
             logger.LogWarning(e, "智能每日委托 LLM 请求失败");
             return new SmartLlmResult(null, $"LLM 请求失败：{e.Message}");
         }
+    }
+
+    /// <summary>
+    /// 把请求超时钳制到允许范围 [1 秒, 600 秒]。
+    /// </summary>
+    /// <param name="timeout">原始超时时间。</param>
+    /// <returns>钳制后的超时时间。</returns>
+    internal static TimeSpan ClampTimeout(TimeSpan timeout)
+    {
+        if (timeout < MinRequestTimeout)
+        {
+            return MinRequestTimeout;
+        }
+
+        return timeout > MaxRequestTimeout ? MaxRequestTimeout : timeout;
     }
 
     /// <summary>

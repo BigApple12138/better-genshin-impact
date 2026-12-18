@@ -126,4 +126,57 @@ public sealed class CommissionListParserTests
         Assert.Equal(4, capped.Entries.Count);
         Assert.Equal(["攀高危险", "临危受命", "鸽子、鸭子、小孩子", "第一及第二罪行"], capped.Entries.Select(e => e.Name).ToArray());
     }
+
+    [Fact]
+    public void Parse_EnglishLabelsWithSpacesAndCaseDifferences_Recognized()
+    {
+        // 英文界面奖励标签无空格、OCR 行可能带空格；按去空白且忽略大小写匹配
+        var list = CommissionListParser.Parse(
+            ["Daily Commission Rewards 4/4"],
+            "Daily Commission Rewards 4/4",
+            "DailyCommissionRewards",
+            "claimed");
+
+        Assert.True(list.Recognized);
+        Assert.Equal(4, list.DoneCount);
+        Assert.Equal(4, list.Total);
+        Assert.Empty(list.Entries);
+
+        // claimed 标签忽略大小写匹配（OCR 可能识别为首字母大写）
+        var claimed = CommissionListParser.Parse(
+            ["Claimed", "Some Commission"],
+            "Claimed\nSome Commission",
+            "DailyCommissionRewards",
+            "claimed");
+
+        Assert.True(claimed.Recognized);
+        Assert.Equal(4, claimed.DoneCount);
+        Assert.Empty(claimed.Entries);
+    }
+
+    [Fact]
+    public void Parse_FrenchLabelsWithoutSpaces_Recognized()
+    {
+        var list = CommissionListParser.Parse(
+            ["Récompensesdemissionsquotidiennes 0/4"],
+            "Récompensesdemissionsquotidiennes 0/4",
+            "Récompensesdemissionsquotidiennes",
+            "récupérées");
+
+        Assert.True(list.Recognized);
+        Assert.Equal(0, list.DoneCount);
+        Assert.Equal(4, list.Total);
+        Assert.Empty(list.Entries);
+    }
+
+    [Fact]
+    public void Parse_RewardsLabelLine_SkippedCaseInsensitivelyWhenExtractingEntries()
+    {
+        string[] lines = ["Reward Info", "Some Commission"];
+
+        var list = CommissionListParser.Parse(lines, string.Join("\n", lines), "reward", "claimed");
+
+        Assert.True(list.Recognized);
+        Assert.Equal(["SomeCommission"], list.Entries.Select(e => e.Name).ToArray());
+    }
 }

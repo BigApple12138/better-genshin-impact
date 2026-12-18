@@ -1,4 +1,5 @@
 using BetterGenshinImpact.GameTask.SmartTask;
+using OpenCvSharp;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.SmartTaskTests;
 
@@ -51,5 +52,23 @@ public sealed class TrackerReaderTests
     public void ParseDistance_TextWithoutUnitSuffix_ReturnsNull()
     {
         Assert.Null(TrackerReader.ParseDistance("120 米"));
+    }
+
+    [Fact]
+    public void ComputeTrackerArea_UsesLegacyVerticalOffsetFromMenuOrigin()
+    {
+        // 旧版自动追踪取 paimonMenuRa.Y - 15 + 210（+195px）作为 OCR 顶边，不再从菜单下沿起算
+        var rect = TrackerReader.ComputeTrackerArea(40, 20, 1.0);
+
+        Assert.Equal(new Rect(40, 215, 300, 100), rect);
+    }
+
+    [Fact]
+    public void ComputeTrackerArea_ScalesOffsetAndSize()
+    {
+        // 纵向偏移按素材缩放：10 + round(195 * 1.5) = 10 + 292 = 302（Math.Round 采用银行家舍入）
+        var rect = TrackerReader.ComputeTrackerArea(30, 10, 1.5);
+
+        Assert.Equal(new Rect(30, 302, 450, 150), rect);
     }
 }

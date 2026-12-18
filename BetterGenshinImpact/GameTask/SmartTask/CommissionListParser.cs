@@ -64,7 +64,7 @@ public static class CommissionListParser
     {
         // 第一优先：任一命中“今日奖励已领取”即视为当天 4/4 完成，不再提取候选委托
         if (!string.IsNullOrEmpty(dailyClaimedLabel)
-            && lines.Any(line => !string.IsNullOrEmpty(line) && line.Contains(dailyClaimedLabel, StringComparison.Ordinal)))
+            && lines.Any(line => ContainsLabel(line, dailyClaimedLabel)))
         {
             return new CommissionList(true, DefaultTotal, DefaultTotal, [], rawOcr);
         }
@@ -97,7 +97,7 @@ public static class CommissionListParser
         {
             foreach (var line in lines)
             {
-                if (string.IsNullOrEmpty(line) || !line.Contains(dailyRewardsLabel, StringComparison.Ordinal))
+                if (!ContainsLabel(line, dailyRewardsLabel))
                 {
                     continue;
                 }
@@ -171,11 +171,11 @@ public static class CommissionListParser
             {
                 continue;
             }
-            if (!string.IsNullOrEmpty(dailyRewardsLabel) && line.Contains(dailyRewardsLabel, StringComparison.Ordinal))
+            if (ContainsLabel(line, dailyRewardsLabel))
             {
                 continue;
             }
-            if (!string.IsNullOrEmpty(dailyClaimedLabel) && line.Contains(dailyClaimedLabel, StringComparison.Ordinal))
+            if (ContainsLabel(line, dailyClaimedLabel))
             {
                 continue;
             }
@@ -204,5 +204,38 @@ public static class CommissionListParser
         }
 
         return entries;
+    }
+
+    /// <summary>
+    /// 去掉文本中的全部空白字符，消除 OCR 空格/换行差异。
+    /// </summary>
+    /// <param name="text">原始文本。</param>
+    /// <returns>去空白后的文本；输入为空时返回空字符串。</returns>
+    private static string CompactText(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return string.Empty;
+        }
+
+        return new string(text.Where(c => !char.IsWhiteSpace(c)).ToArray());
+    }
+
+    /// <summary>
+    /// 判断 OCR 行是否包含标签：双方去掉全部空白后按忽略大小写比较，兼容各语言无空格或小写的标签文本。
+    /// </summary>
+    /// <param name="line">OCR 行文本。</param>
+    /// <param name="label">游戏语言对应的标签文本。</param>
+    /// <returns>命中标签返回 true。</returns>
+    private static bool ContainsLabel(string? line, string? label)
+    {
+        if (string.IsNullOrEmpty(line) || string.IsNullOrEmpty(label))
+        {
+            return false;
+        }
+
+        var compactLabel = CompactText(label);
+        return compactLabel.Length > 0
+            && CompactText(line).Contains(compactLabel, StringComparison.OrdinalIgnoreCase);
     }
 }

@@ -70,14 +70,23 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
     /// <returns>
     /// LLM 配置不可用返回 Failed(invalid_parameter)；
     /// 确认 4/4 完成返回 Success；试运行（PlanOnly）返回 Unverified；
-    /// 超时但已完成部分委托返回 Partial(limit_reached)；无法决策返回 Failed(no_decision)。
+    /// 超时但已完成部分委托返回 Partial(limit_reached)，超时且无进度返回 Failed(limit_reached)；
+    /// 无法决策返回 Failed(no_decision)。
     /// </returns>
     public async Task<SoloTaskResult<NoData>> RunAsync(NoParam param, CancellationToken ct)
     {
         var smartConfig = _config.SmartTaskConfig;
 
+        // 运行开始即固化智能委托配置快照，避免运行期间界面修改配置导致前后行为不一致
+        var modelName = smartConfig.ModelName;
+        var sendScreenshots = smartConfig.SendScreenshots;
+        var planOnly = smartConfig.PlanOnly;
+        var maxMinutes = smartConfig.MaxMinutes;
+        var maxLlmCalls = smartConfig.MaxLlmCalls;
+        var llmTimeoutSeconds = smartConfig.LlmTimeoutSeconds;
+
         // 0. 配置校验：服务商、服务地址、密钥或模型名不完整时无法请求 LLM 决策，直接返回失败
-        var configError = SmartLlmClient.ValidateConfiguration(_config, smartConfig.ModelName);
+        var configError = SmartLlmClient.ValidateConfiguration(_config, modelName);
         if (configError != null)
         {
             TaskControl.Logger.LogWarning("智能每日委托：LLM 配置不可用：{Error}", configError);
@@ -86,7 +95,7 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
 
         ct.ThrowIfCancellationRequested();
         TaskControl.Logger.LogInformation("→ {Text}", "智能每日委托，启动！");
-        if (smartConfig.PlanOnly)
+        if (planOnly)
         {
             TaskControl.Logger.LogInformation("智能每日委托：当前为试运行（PlanOnly），只读取委托页并生成一次计划，不执行任何游戏操作");
         }
@@ -102,8 +111,7 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
         var observer = new GameObserver(_runtime, _config, new TrackerReader());
         var registry = new SmartSkillRegistry();
         var allowedTools = registry.Names.ToHashSet(StringComparer.Ordinal);
-        var limits = new SmartAgentLimits(smartConfig.MaxLlmCalls, smartConfig.MaxMinutes,
-            smartConfig.LlmTimeoutSeconds, smartConfig.PlanOnly);
+        var limits = new SmartAgentLimits(maxLlmCalls, maxMinutes, llmTimeoutSeconds, planOnly);
         var loop = new SmartAgentLoop(limits, TaskControl.Logger);
 
         // 日志属于诊断信息：创建失败时降级为不记录，不中断任务
@@ -132,12 +140,19 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
             // 决策回调：仅在循环预算内调用；截取当前画面发给 LLM，解析失败或请求失败返回 null 决策走回退
             async Task<(SmartDecision? Decision, string? RawReply)> DecideAsync(GameObservation observation)
             {
-                // a. 开启截图时截取当前画面并压缩为 JPEG（失败时降级为纯文本观察）
+                // a. 开启截图时截取当前画面并压缩为 JPEG（普通异常时降级为纯文本观察，取消与停止向上抛出）
                 byte[]? jpeg = null;
-                if (smartConfig.SendScreenshots)
+                if (sendScreenshots)
                 {
-                    using var ra = _runtime.CaptureToRectArea();
-                    jpeg = SmartScreenshot.ToJpeg(ra);
+                    try
+                    {
+                        using var ra = _runtime.CaptureToRectArea();
+                        jpeg = SmartScreenshot.ToJpeg(ra);
+                    }
+                    catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+                    {
+                        TaskControl.Logger.LogWarning(e, "智能每日委托：截取决策截图失败，降级为纯文本请求");
+                    }
                 }
 
                 // b. 有截图时按“即将执行的步骤序号”落盘，供事后回放
@@ -148,9 +163,9 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
 
                 // c. 发起多模态决策请求；超时与请求异常由客户端转换为错误说明，用户取消向上抛出
                 var userPrompt = SmartPrompt.BuildUserPrompt(observation, registry.Names,
-                    smartConfig.SendScreenshots && jpeg != null);
-                var timeout = TimeSpan.FromSeconds(Math.Max(0, smartConfig.LlmTimeoutSeconds));
-                var llmResult = await SmartLlmClient.AskAsync(_config, smartConfig.ModelName, SmartPrompt.SystemPrompt,
+                    sendScreenshots && jpeg != null);
+                var timeout = TimeSpan.FromSeconds(Math.Max(0, llmTimeoutSeconds));
+                var llmResult = await SmartLlmClient.AskAsync(_config, modelName, SmartPrompt.SystemPrompt,
                     userPrompt, jpeg, timeout, TaskControl.Logger, ct).ConfigureAwait(false);
                 if (llmResult.Error != null)
                 {
@@ -226,25 +241,44 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
             TaskControl.Logger.LogInformation("智能每日委托结束：{Message}", result.Message);
 
             // 4. 映射循环结果：消息已包含完成数、步数、LLM 次数与日志目录
-            if (result.Success)
-            {
-                return SoloTaskResult.Success(result.Message);
-            }
-
-            if (result.Partial)
-            {
-                // 试运行（PlanOnly）正常结束且未执行操作；其他 Partial 为超时但有完成进度
-                return smartConfig.PlanOnly
-                    ? SoloTaskResult.Unverified(result.Message)
-                    : SoloTaskResult.Partial(SoloTaskReasons.LimitReached, result.Message);
-            }
-
-            return SoloTaskResult.Failed(ReasonNoDecision, result.Message);
+            return MapLoopResult(result, planOnly);
         }
         finally
         {
             runLogger?.Dispose();
         }
+    }
+
+    /// <summary>
+    /// 将状态机循环结果映射为任务结果：成功、试运行未验证、超时部分完成、超时无进度与无法决策分别对应不同种类与原因码。
+    /// </summary>
+    /// <param name="result">状态机循环结果。</param>
+    /// <param name="planOnly">本次运行是否为试运行（PlanOnly 快照）。</param>
+    /// <returns>任务结果。</returns>
+    internal static SoloTaskResult MapLoopResult(SmartAgentLoopResult result, bool planOnly)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+
+        if (result.Success)
+        {
+            return SoloTaskResult.Success(result.Message);
+        }
+
+        if (result.Partial)
+        {
+            // 试运行（PlanOnly）正常结束且未执行操作；其他 Partial 为超时但有完成进度
+            return planOnly
+                ? SoloTaskResult.Unverified(result.Message)
+                : SoloTaskResult.Partial(SoloTaskReasons.LimitReached, result.Message);
+        }
+
+        if (result.TimedOut)
+        {
+            // 超时且尚无完成进度：与部分完成使用同一原因码，避免误报为无法决策
+            return SoloTaskResult.Failed(SoloTaskReasons.LimitReached, result.Message);
+        }
+
+        return SoloTaskResult.Failed(ReasonNoDecision, result.Message);
     }
 
     /// <summary>

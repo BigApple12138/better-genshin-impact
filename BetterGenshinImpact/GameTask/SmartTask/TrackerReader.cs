@@ -20,14 +20,20 @@ public sealed class TrackerReader
     private static readonly Regex DistancePattern = new(@"(\d+(?:\.\d+)?)\s*m", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>
-    /// 追踪区域相对派蒙菜单下方的宽度（1080P 坐标）。
+    /// 追踪区域宽度（1080P 坐标）。
     /// </summary>
     private const double TrackerAreaWidth = 300;
 
     /// <summary>
-    /// 追踪区域相对派蒙菜单下方的高度（1080P 坐标）。
+    /// 追踪区域高度（1080P 坐标）。
     /// </summary>
     private const double TrackerAreaHeight = 100;
+
+    /// <summary>
+    /// 追踪区域顶边相对派蒙菜单左上角的纵向偏移（1080P 坐标）。
+    /// 来源：旧版自动追踪 <c>AutoTrackTask.OcrMissionTextRaList</c> 的 <c>paimonMenuRa.Y - 15 + 210</c>（约 +195px）。
+    /// </summary>
+    private const double TrackerAreaOffsetY = 195;
 
     /// <summary>
     /// 未识别到派蒙菜单时兜底区域的左边距占整帧宽度比例。
@@ -128,6 +134,24 @@ public sealed class TrackerReader
     }
 
     /// <summary>
+    /// 根据派蒙菜单命中位置与素材缩放比例计算追踪文本的 OCR 区域（未裁剪到截图范围）。
+    /// 派蒙菜单模板只是小地图图标（约 38x40），因此纵向偏移沿用旧版自动追踪的 <c>+195px</c>（1080P），
+    /// 不能从菜单下沿直接起算，否则 ROI 会落在小地图内部。
+    /// </summary>
+    /// <param name="menuX">派蒙菜单区域左上角横坐标（画面坐标）。</param>
+    /// <param name="menuY">派蒙菜单区域左上角纵坐标（画面坐标）。</param>
+    /// <param name="scale">1080P 素材缩放比例。</param>
+    /// <returns>追踪文本 ROI。</returns>
+    public static Rect ComputeTrackerArea(int menuX, int menuY, double scale)
+    {
+        return new Rect(
+            menuX,
+            menuY + (int)Math.Round(TrackerAreaOffsetY * scale),
+            (int)Math.Round(TrackerAreaWidth * scale),
+            (int)Math.Round(TrackerAreaHeight * scale));
+    }
+
+    /// <summary>
     /// 计算追踪文本的 OCR 区域：派蒙菜单下方区域优先，菜单缺失时使用整帧比例兜底。
     /// </summary>
     /// <param name="ra">整帧截图区域。</param>
@@ -139,12 +163,8 @@ public sealed class TrackerReader
         Rect rect;
         if (menuRa.IsExist())
         {
-            // 旧版自动追踪在小地图（派蒙菜单）下方约 210px 处 OCR 任务文字，这里直接取菜单下沿开始的固定区域
-            rect = new Rect(
-                menuRa.X,
-                menuRa.Y + menuRa.Height,
-                (int)Math.Round(TrackerAreaWidth * scale),
-                (int)Math.Round(TrackerAreaHeight * scale));
+            // 旧版自动追踪在派蒙菜单（小地图）下方约 195px 处 OCR 任务文字（AutoTrackTask.OcrMissionTextRaList）
+            rect = ComputeTrackerArea(menuRa.X, menuRa.Y, scale);
         }
         else
         {

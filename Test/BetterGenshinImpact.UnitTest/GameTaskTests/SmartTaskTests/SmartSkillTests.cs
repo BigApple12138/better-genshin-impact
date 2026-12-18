@@ -1,3 +1,4 @@
+using BetterGenshinImpact.GameTask.AutoSkip;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
 using OpenCvSharp;
 
@@ -169,5 +170,80 @@ public sealed class SmartSkillTests
         var nearest = TeleportNearObjectiveSkill.SelectNearestIcon(icons, 1920, 1080);
 
         Assert.Equal(new Rect(900, 500, 20, 20), nearest);
+    }
+
+    [Fact]
+    public void ShouldInitKeyword_GlobalConfig_LoadsBuiltInKeywords()
+    {
+        // 全局配置与调度器默认总是加载内置暂停/优先点击关键词
+        Assert.True(AutoSkipTrigger.ShouldInitKeyword(
+            customOptionsProvided: false,
+            isDefaultCustomConfiguration: false,
+            loadBuiltInKeywords: false));
+    }
+
+    [Fact]
+    public void ShouldInitKeyword_CustomConfig_SkipsUnlessExplicitlyEnabled()
+    {
+        Assert.False(AutoSkipTrigger.ShouldInitKeyword(
+            customOptionsProvided: false,
+            isDefaultCustomConfiguration: true,
+            loadBuiltInKeywords: false));
+        Assert.True(AutoSkipTrigger.ShouldInitKeyword(
+            customOptionsProvided: false,
+            isDefaultCustomConfiguration: true,
+            loadBuiltInKeywords: true));
+    }
+
+    [Fact]
+    public void ShouldInitKeyword_OptionsProvided_SkipsKeywords()
+    {
+        Assert.False(AutoSkipTrigger.ShouldInitKeyword(
+            customOptionsProvided: true,
+            isDefaultCustomConfiguration: false,
+            loadBuiltInKeywords: true));
+    }
+
+    [Fact]
+    public void BuildAutoSkipConfig_CopiesSafetySettingsAndLoadsBuiltInKeywords()
+    {
+        // 嵌入式自动剧情配置应复制用户选项安全/优先设置，并强制加载内置关键词（含安全关键词）
+        var global = new AutoSkipConfig
+        {
+            QuicklySkipConversationsEnabled = false,
+            ClosePopupPagedEnabled = true,
+            ClickChatOption = "随机选择选项",
+            LlmAssistEnabled = true,
+            LlmAssistModelName = "test-model",
+            LlmAssistStuckSeconds = 8,
+            LlmAssistTimeoutSeconds = 12,
+            LlmAssistExtraPrompt = "额外要求",
+            SkipBuiltInClickOptions = false,
+            CustomPriorityOptionsEnabled = true,
+            CustomPriorityOptions = "追踪",
+            AutoGetDailyRewardsEnabled = true,
+            AutoReExploreEnabled = true
+        };
+
+        var embedded = AutoDialogueSkill.BuildAutoSkipConfig(global);
+
+        Assert.True(embedded.Enabled);
+        Assert.False(embedded.QuicklySkipConversationsEnabled);
+        Assert.True(embedded.ClosePopupPagedEnabled);
+        Assert.Equal("随机选择选项", embedded.ClickChatOption);
+        Assert.True(embedded.LlmAssistEnabled);
+        Assert.Equal("test-model", embedded.LlmAssistModelName);
+        Assert.Equal(8, embedded.LlmAssistStuckSeconds);
+        Assert.Equal(12, embedded.LlmAssistTimeoutSeconds);
+        Assert.Equal("额外要求", embedded.LlmAssistExtraPrompt);
+        Assert.False(embedded.SkipBuiltInClickOptions);
+        Assert.True(embedded.CustomPriorityOptionsEnabled);
+        Assert.Equal("追踪", embedded.CustomPriorityOptions);
+        Assert.True(embedded.LoadBuiltInKeywords);
+        // 关闭每日委托奖励与探索派遣分支，避免对话中误触
+        Assert.False(embedded.AutoGetDailyRewardsEnabled);
+        Assert.False(embedded.AutoReExploreEnabled);
+        // 默认配置保持关闭，不影响其他自定义配置场景
+        Assert.False(new AutoSkipConfig().LoadBuiltInKeywords);
     }
 }

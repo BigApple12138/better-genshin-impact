@@ -10,6 +10,7 @@ using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.I18n;
 using BetterGenshinImpact.GameTask.Model.Area;
@@ -256,6 +257,16 @@ public sealed class CommissionPageReader
     {
         var token = ResolveToken(ct);
 
+        // 0. 对话界面禁止调用返回主界面（ReturnMainUiTask 会按 ESC 退出对话），直接判定未能打开委托页
+        using (var initial = _runtime.CaptureToRectArea())
+        {
+            if (Bv.IsInTalkUi(initial))
+            {
+                TaskControl.Logger.LogInformation("智能委托：当前处于对话界面，跳过打开委托页以免退出对话");
+                return false;
+            }
+        }
+
         // 1. 先回到主界面，再按 F1 打开冒险之证（与领取阅历点奖励的打开方式保持一致）
         await _returnMainUiTask.Start(token);
         await _runtime.Delay(MainUiStableDelayMs, token);
@@ -297,12 +308,24 @@ public sealed class CommissionPageReader
     }
 
     /// <summary>
-    /// 返回主界面，关闭冒险之证等界面。
+    /// 返回主界面，关闭冒险之证等界面；当前处于对话界面时跳过，避免按 ESC 退出对话。
     /// </summary>
     /// <param name="ct">取消令牌。</param>
-    public Task CloseAsync(CancellationToken ct)
+    public async Task CloseAsync(CancellationToken ct)
     {
-        return _returnMainUiTask.Start(ResolveToken(ct));
+        var token = ResolveToken(ct);
+
+        // 对话界面按 ESC 会退出对话，直接跳过关闭，保留 TrackCommissionSkill 等流程的对话保护
+        using (var capture = _runtime.CaptureToRectArea())
+        {
+            if (Bv.IsInTalkUi(capture))
+            {
+                TaskControl.Logger.LogInformation("智能委托：当前处于对话界面，跳过关闭委托页以免退出对话");
+                return;
+            }
+        }
+
+        await _returnMainUiTask.Start(token);
     }
 
     /// <summary>

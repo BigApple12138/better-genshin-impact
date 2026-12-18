@@ -124,6 +124,29 @@ public sealed class SmartDecisionParserTests
     }
 
     [Fact]
+    public void SmartArgumentReader_Int_ReadsBoxedPrimitiveIntegers()
+    {
+        // JObject 中装箱的 int/short/byte/uint 等整数应按值读取，不应因不是 long 而回退
+        var args = new JObject
+        {
+            ["seconds"] = 8,
+            ["short"] = (short)9,
+            ["byte"] = (byte)10,
+            ["uint"] = 11u,
+            ["ulong"] = ulong.MaxValue,
+            ["long"] = 3L
+        };
+
+        Assert.Equal(8, SmartArgumentReader.Int(args, "seconds", 1, 10, 2));
+        Assert.Equal(9, SmartArgumentReader.Int(args, "short", 1, 10, 2));
+        Assert.Equal(10, SmartArgumentReader.Int(args, "byte", 1, 10, 2));
+        // uint 11 钳制到上限 10；ulong 超大值同样钳制到上限且不抛异常
+        Assert.Equal(10, SmartArgumentReader.Int(args, "uint", 1, 10, 2));
+        Assert.Equal(10, SmartArgumentReader.Int(args, "ulong", 1, 10, 2));
+        Assert.Equal(3, SmartArgumentReader.Int(args, "long", 1, 10, 2));
+    }
+
+    [Fact]
     public void SmartArgumentReader_Int_HugeIntegerLiteral_ClampsWithoutThrowing()
     {
         // 超出 long 范围的 JSON 整数字面量（BigInteger）不应抛异常，按符号钳制到边界

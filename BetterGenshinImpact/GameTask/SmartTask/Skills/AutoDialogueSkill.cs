@@ -40,6 +40,11 @@ public sealed class AutoDialogueSkill : ISmartSkill
     /// </summary>
     private const int FrameIntervalMs = 210;
 
+    /// <summary>
+    /// 判定对话结束前允许的连续非对话帧数，避免界面切换瞬间单帧误判为已结束。
+    /// </summary>
+    private const int EndConfirmFrames = 3;
+
     /// <inheritdoc />
     public string Name => "auto_dialogue";
 
@@ -78,34 +83,31 @@ public sealed class AutoDialogueSkill : ISmartSkill
             // 2. 复用全局自动剧情配置与 LLM 选项辅助构建嵌入式触发器；
             //    关闭与本任务无关的“每日委托奖励领取/探索派遣”分支，避免对话中误触领奖或派遣界面
             var autoSkipConfig = config.AutoSkipConfig;
-            trigger = new AutoSkipTrigger(runtime, config, new AutoSkipConfig
-            {
-                Enabled = true,
-                QuicklySkipConversationsEnabled = autoSkipConfig.QuicklySkipConversationsEnabled,
-                ClosePopupPagedEnabled = autoSkipConfig.ClosePopupPagedEnabled,
-                ClickChatOption = autoSkipConfig.ClickChatOption,
-                LlmAssistEnabled = autoSkipConfig.LlmAssistEnabled,
-                LlmAssistModelName = autoSkipConfig.LlmAssistModelName,
-                LlmAssistStuckSeconds = autoSkipConfig.LlmAssistStuckSeconds,
-                LlmAssistTimeoutSeconds = autoSkipConfig.LlmAssistTimeoutSeconds,
-                LlmAssistExtraPrompt = autoSkipConfig.LlmAssistExtraPrompt,
-                AutoGetDailyRewardsEnabled = false,
-                AutoReExploreEnabled = false
-            });
+            trigger = new AutoSkipTrigger(runtime, config, BuildAutoSkipConfig(autoSkipConfig));
             // 该实例由本技能自行驱动，不经过调度器，需要手动进入启用状态
             trigger.OnEnabled(null);
 
-            // 3. 循环捕获帧并驱动自动剧情，直到离开对话界面（结束）或超时
+            // 3. 循环捕获帧并驱动自动剧情，直到连续多帧离开对话界面（结束）或超时
             var stopwatch = Stopwatch.StartNew();
+            var nonTalkFrames = 0;
             while (stopwatch.Elapsed.TotalSeconds < seconds)
             {
                 ct.ThrowIfCancellationRequested();
                 using var content = new CaptureContent(runtime.CaptureToRectArea());
                 if (!Bv.IsInTalkUi(content.CaptureRectArea))
                 {
-                    return new SmartToolResult(true, "ended", $"对话已结束（用时 {stopwatch.Elapsed.TotalSeconds:0.#} 秒）");
+                    // 界面切换瞬间可能单帧识别不到对话，连续若干帧确认后才判定结束
+                    nonTalkFrames++;
+                    if (nonTalkFrames >= EndConfirmFrames)
+                    {
+                        return new SmartToolResult(true, "ended", $"对话已结束（用时 {stopwatch.Elapsed.TotalSeconds:0.#} 秒）");
+                    }
+
+                    await runtime.Delay(FrameIntervalMs, ct);
+                    continue;
                 }
 
+                nonTalkFrames = 0;
                 trigger.OnCapture(content);
                 await runtime.Delay(FrameIntervalMs, ct);
             }
@@ -122,5 +124,35 @@ public sealed class AutoDialogueSkill : ISmartSkill
             // 无论成功、超时还是异常/取消都关闭触发器，释放其占用的资源与后台等待
             trigger?.OnDisabled();
         }
+    }
+
+    /// <summary>
+    /// 基于全局自动剧情配置构建嵌入式触发器配置：复制用户选项安全/优先设置并强制加载内置关键词，
+    /// 保留“对话选项命中原作安全关键词不自动选择”的边界；同时关闭每日委托奖励与探索派遣分支避免误触。
+    /// </summary>
+    /// <param name="autoSkipConfig">全局自动剧情配置。</param>
+    /// <returns>嵌入式触发器使用的配置副本。</returns>
+    internal static AutoSkipConfig BuildAutoSkipConfig(AutoSkipConfig autoSkipConfig)
+    {
+        ArgumentNullException.ThrowIfNull(autoSkipConfig);
+        return new AutoSkipConfig
+        {
+            Enabled = true,
+            QuicklySkipConversationsEnabled = autoSkipConfig.QuicklySkipConversationsEnabled,
+            ClosePopupPagedEnabled = autoSkipConfig.ClosePopupPagedEnabled,
+            ClickChatOption = autoSkipConfig.ClickChatOption,
+            LlmAssistEnabled = autoSkipConfig.LlmAssistEnabled,
+            LlmAssistModelName = autoSkipConfig.LlmAssistModelName,
+            LlmAssistStuckSeconds = autoSkipConfig.LlmAssistStuckSeconds,
+            LlmAssistTimeoutSeconds = autoSkipConfig.LlmAssistTimeoutSeconds,
+            LlmAssistExtraPrompt = autoSkipConfig.LlmAssistExtraPrompt,
+            // 复制用户选项安全/优先设置，并显式要求加载内置暂停/优先/安全关键词文件
+            SkipBuiltInClickOptions = autoSkipConfig.SkipBuiltInClickOptions,
+            CustomPriorityOptionsEnabled = autoSkipConfig.CustomPriorityOptionsEnabled,
+            CustomPriorityOptions = autoSkipConfig.CustomPriorityOptions,
+            LoadBuiltInKeywords = true,
+            AutoGetDailyRewardsEnabled = false,
+            AutoReExploreEnabled = false
+        };
     }
 }

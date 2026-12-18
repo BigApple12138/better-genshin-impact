@@ -97,6 +97,7 @@ public sealed class SmartAgentLoopTests
 
         Assert.True(result.Success);
         Assert.False(result.Partial);
+        Assert.False(result.TimedOut);
         Assert.Equal(4, result.DoneCount);
         Assert.Equal(7, result.Steps);
         Assert.Equal(4, result.LlmCalls);
@@ -208,6 +209,7 @@ public sealed class SmartAgentLoopTests
 
         Assert.False(result.Success);
         Assert.False(result.Partial);
+        Assert.True(result.TimedOut);
         Assert.Equal(0, result.DoneCount);
         Assert.Equal(2, result.Steps);
         Assert.Equal(1, result.LlmCalls);
@@ -381,6 +383,7 @@ public sealed class SmartAgentLoopTests
 
         Assert.False(result.Success);
         Assert.False(result.Partial);
+        Assert.False(result.TimedOut);
         Assert.Equal(1, result.Steps);
         Assert.Equal(1, result.LlmCalls);
         Assert.Equal(0, result.DoneCount);
@@ -419,6 +422,7 @@ public sealed class SmartAgentLoopTests
 
         Assert.False(result.Success);
         Assert.False(result.Partial);
+        Assert.True(result.TimedOut);
         Assert.Equal(0, result.DoneCount);
         Assert.Equal(2, result.Steps);
         Assert.Equal(1, result.LlmCalls);
@@ -458,6 +462,7 @@ public sealed class SmartAgentLoopTests
 
         Assert.False(result.Success);
         Assert.True(result.Partial);
+        Assert.True(result.TimedOut);
         Assert.Equal(2, result.DoneCount);
         Assert.Equal(2, result.Steps);
         Assert.Equal(1, readCount);
@@ -568,5 +573,126 @@ public sealed class SmartAgentLoopTests
         ], executed);
         Assert.Equal(8, logs.Count);
         Assert.Contains("[校验]", logs[7].Decision);
+    }
+
+    [Fact]
+    public async Task RunAsync_KeyToolEndsInTalkUi_SkipsAutomaticVerification()
+    {
+        // track_commission 后进入对话界面：自动校验读取委托页应被跳过，避免调用返回主界面按 ESC 退出对话
+        var readCount = 0;
+        var inTalk = false;
+        var executed = new List<string>();
+        var logs = new List<SmartLogEntry>();
+        var decisions = new Queue<SmartDecision>(
+        [
+            MakeDecision("track_commission", new JObject { ["index"] = 0 }),
+            MakeDecision("auto_dialogue", new JObject { ["seconds"] = 30 })
+        ]);
+        var loop = new SmartAgentLoop(DefaultLimits, new FakeLogger());
+
+        var result = await loop.RunAsync(
+            _ => MakeObservation(
+                ui: inTalk ? SmartUiState.Talk : SmartUiState.MainUi,
+                commissions: readCount >= 2 ? MakeCommissions(4) : MakeCommissions(0)),
+            _ => Task.FromResult<(SmartDecision?, string?)>((decisions.Dequeue(), "raw")),
+            (decision, ct) =>
+            {
+                executed.Add(decision.Tool);
+                if (decision.Tool == "track_commission")
+                {
+                    inTalk = true;
+                }
+                else if (decision.Tool == "auto_dialogue")
+                {
+                    inTalk = false;
+                }
+                else if (decision.Tool == "read_commissions")
+                {
+                    readCount++;
+                }
+
+                return Task.FromResult(Ok());
+            },
+            logs.Add,
+            CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal(4, result.DoneCount);
+        Assert.Equal(2, result.LlmCalls);
+        // 对话状态跳过了 track 后的校验读取：只在 auto_dialogue 回到主界面后执行一次校验读取
+        Assert.Equal(
+        [
+            "read_commissions",
+            "track_commission",
+            "auto_dialogue",
+            "read_commissions"
+        ], executed);
+        Assert.Equal(4, result.Steps);
+        Assert.Equal(4, logs.Count);
+        Assert.Contains("[校验]", logs[3].Decision);
+    }
+
+    [Fact]
+    public async Task RunAsync_LlmReadCommissions_ResetsVerificationCounter()
+    {
+        // LLM 主动 read_commissions 后应重置自动校验计数：不再立刻重复读取，而是再等满 6 步才校验
+        var readCount = 0;
+        var executed = new List<string>();
+        var logs = new List<SmartLogEntry>();
+        var decisions = new Queue<SmartDecision>(
+        [
+            MakeDecision("wait", new JObject { ["seconds"] = 1 }),
+            MakeDecision("wait", new JObject { ["seconds"] = 1 }),
+            MakeDecision("wait", new JObject { ["seconds"] = 1 }),
+            MakeDecision("read_commissions"),
+            MakeDecision("wait", new JObject { ["seconds"] = 1 }),
+            MakeDecision("wait", new JObject { ["seconds"] = 1 }),
+            MakeDecision("wait", new JObject { ["seconds"] = 1 }),
+            MakeDecision("wait", new JObject { ["seconds"] = 1 }),
+            MakeDecision("wait", new JObject { ["seconds"] = 1 }),
+            MakeDecision("wait", new JObject { ["seconds"] = 1 })
+        ]);
+        var loop = new SmartAgentLoop(DefaultLimits, new FakeLogger());
+
+        var result = await loop.RunAsync(
+            _ => MakeObservation(commissions: readCount >= 3 ? MakeCommissions(4) : MakeCommissions(0)),
+            _ => Task.FromResult<(SmartDecision?, string?)>((decisions.Dequeue(), "raw")),
+            (decision, ct) =>
+            {
+                executed.Add(decision.Tool);
+                if (decision.Tool == "read_commissions")
+                {
+                    readCount++;
+                }
+
+                return Task.FromResult(Ok());
+            },
+            logs.Add,
+            CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal(4, result.DoneCount);
+        Assert.Equal(10, result.LlmCalls);
+        // 初始读取 → 3 次 wait → LLM read_commissions → 6 次 wait → 校验读取
+        Assert.Equal(
+        [
+            "read_commissions",
+            "wait",
+            "wait",
+            "wait",
+            "read_commissions",
+            "wait",
+            "wait",
+            "wait",
+            "wait",
+            "wait",
+            "wait",
+            "read_commissions"
+        ], executed);
+        Assert.Equal(12, result.Steps);
+        Assert.Equal(12, logs.Count);
+        // LLM 读取后紧接的步骤应为 wait 而不是立即重复的校验读取
+        Assert.Equal("wait", logs[5].Decision!.Split('(')[0]);
+        Assert.Contains("[校验]", logs[11].Decision);
     }
 }

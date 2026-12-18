@@ -277,6 +277,13 @@ public partial class AutoSkipConfig : ObservableObject
     [ObservableProperty]
     private bool _skipBuiltInClickOptions = false;
 
+    /// <summary>
+    /// 使用自定义配置构建触发器时是否仍加载内置暂停/优先点击关键词文件（含对话安全关键词），默认关闭。
+    /// 智能任务的嵌入式自动剧情会设为 true，以保留“命中原作安全关键词不自动选择”的边界。
+    /// </summary>
+    [ObservableProperty]
+    private bool _loadBuiltInKeywords = false;
+
     // /// <summary>
     // /// 使用交互键
     // /// 使用鼠标

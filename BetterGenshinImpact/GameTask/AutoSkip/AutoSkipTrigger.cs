@@ -156,7 +156,7 @@ public partial class AutoSkipTrigger : ITaskTrigger
     }
 
     /// <summary>
-    /// 选定本次生效的配置，并重置运行状态。使用全局配置时读取关键词文件，使用自定义配置时不使用关键词
+    /// 选定本次生效的配置，并重置运行状态。全局配置读取关键词文件，自定义配置仅在 LoadBuiltInKeywords 为 true 时读取
     /// </summary>
     /// <param name="options">脚本传入的 AutoSkipConfig，没有则为 null</param>
     public void OnEnabled(object? options)
@@ -185,7 +185,7 @@ public partial class AutoSkipTrigger : ITaskTrigger
         _defaultPauseList = [];
         _pauseList = [];
         _selectList = [];
-        if (customConfig == null && !_isDefaultCustomConfiguration)
+        if (ShouldInitKeyword(customConfig != null, _isDefaultCustomConfiguration, _defaultConfig.LoadBuiltInKeywords))
         {
             InitKeyword();
         }
@@ -206,6 +206,19 @@ public partial class AutoSkipTrigger : ITaskTrigger
         _stuckDetector.ResetDialogue();
         _synopsisDisplayer?.OffShow();
         _synopsisDisplayer = null;  //  关闭触发器时将资源释放掉
+    }
+
+    /// <summary>
+    /// 判断本次启用是否需要加载内置关键词（暂停/优先点击选项及安全关键词）。
+    /// 全局配置默认加载；自定义配置仅在显式设置 LoadBuiltInKeywords 时加载；调用方临时传入配置时不加载。
+    /// </summary>
+    /// <param name="customOptionsProvided">调用方是否在 OnEnabled 传入了临时配置。</param>
+    /// <param name="isDefaultCustomConfiguration">构造触发器时是否指定了自定义默认配置。</param>
+    /// <param name="loadBuiltInKeywords">默认配置上的 LoadBuiltInKeywords 开关。</param>
+    /// <returns>需要加载内置关键词返回 true。</returns>
+    internal static bool ShouldInitKeyword(bool customOptionsProvided, bool isDefaultCustomConfiguration, bool loadBuiltInKeywords)
+    {
+        return !customOptionsProvided && (!isDefaultCustomConfiguration || loadBuiltInKeywords);
     }
 
     private void InitKeyword()

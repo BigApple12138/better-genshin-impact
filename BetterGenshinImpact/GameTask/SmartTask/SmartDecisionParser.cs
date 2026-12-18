@@ -103,23 +103,46 @@ public static class SmartArgumentReader
         switch (token.Type)
         {
             case JTokenType.Integer:
-                // 仅接受 long 范围内的整数；超出 long 的超大整数（Json.NET 会存为 BigInteger / ulong）
-                // 按符号钳制到边界，避免 Value<long>() 抛出异常
-                if (token is JValue { Value: long longValue })
+                // JObject 中装箱的整数可能是 int/short/byte/uint 等任意整数类型，Json.NET 解析 JSON 字面量
+                // 时还会使用 long 或超大整数 BigInteger/ulong；逐一识别并钳制，避免 Value<long>() 抛出异常
+                var rawValue = (token as JValue)?.Value;
+                switch (rawValue)
                 {
-                    value = longValue;
-                    break;
+                    case long longValue:
+                        value = longValue;
+                        break;
+                    case int intValue:
+                        value = intValue;
+                        break;
+                    case short shortValue:
+                        value = shortValue;
+                        break;
+                    case sbyte sbyteValue:
+                        value = sbyteValue;
+                        break;
+                    case byte byteValue:
+                        value = byteValue;
+                        break;
+                    case ushort ushortValue:
+                        value = ushortValue;
+                        break;
+                    case uint uintValue:
+                        value = uintValue;
+                        break;
+                    case ulong ulongValue:
+                        // ulong 超出 long 范围时必然超过上限，按上限钳制
+                        value = ulongValue > long.MaxValue ? long.MaxValue : (long)ulongValue;
+                        break;
+                    case BigInteger bigValue:
+                        // 超出 long 范围的超大整数按符号钳制到 long 边界，后续再钳制到 [min, max]
+                        value = bigValue > long.MaxValue ? long.MaxValue
+                            : bigValue < long.MinValue ? long.MinValue
+                            : (long)bigValue;
+                        break;
+                    default:
+                        return fallback;
                 }
-                if (token is JValue { Value: BigInteger bigValue })
-                {
-                    return bigValue.Sign < 0 ? min : max;
-                }
-                if (token is JValue { Value: ulong })
-                {
-                    // ulong 必然超过 int 上限，直接钳制到上限
-                    return max;
-                }
-                return fallback;
+                break;
             case JTokenType.String:
                 if (!long.TryParse(token.Value<string>()?.Trim(), out value))
                 {
