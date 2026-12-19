@@ -160,8 +160,10 @@ public sealed class SmartLlmSession : IDisposable
         try
         {
             timeoutCts.CancelAfter(requestTimeout);
+            // 仅在本次发送列表的 System 消息副本上动态附加早期裁剪摘要，不污染持久化历史
+            var requestMessages = BuildRequestMessages();
             var response = await _client.GetResponseAsync(
-                _history,
+                requestMessages,
                 new ChatOptions { Temperature = 0 },
                 timeoutCts.Token).ConfigureAwait(false);
             var reply = response.Text ?? string.Empty;
@@ -211,38 +213,53 @@ public sealed class SmartLlmSession : IDisposable
     }
 
     /// <summary>
-    /// 拼接早期裁剪摘要、期间系统自动执行事件与本轮观察文本。
+    /// 拼接期间系统自动执行事件与本轮观察文本（不含早期裁剪摘要，避免写入持久化历史导致重复叠加）。
     /// </summary>
-    private string BuildEffectiveUserPrompt(string userPrompt, List<string>? systemEvents)
+    private static string BuildEffectiveUserPrompt(string userPrompt, List<string>? systemEvents)
     {
-        if ((systemEvents == null || systemEvents.Count == 0) && _archivedSummaries.Count == 0)
+        if (systemEvents == null || systemEvents.Count == 0)
         {
             return userPrompt;
         }
 
         var sb = new StringBuilder();
-        if (_archivedSummaries.Count > 0)
+        sb.Append("【上一轮之后系统自动执行的步骤】\n");
+        foreach (var ev in systemEvents)
         {
-            sb.Append("【早期轮次已压缩摘要】\n");
-            foreach (var item in _archivedSummaries)
-            {
-                sb.Append("- ").Append(item).Append('\n');
-            }
-            sb.Append('\n');
+            sb.Append("- ").Append(ev).Append('\n');
         }
-
-        if (systemEvents is { Count: > 0 })
-        {
-            sb.Append("【上一轮之后系统自动执行的步骤】\n");
-            foreach (var ev in systemEvents)
-            {
-                sb.Append("- ").Append(ev).Append('\n');
-            }
-            sb.Append('\n');
-        }
-
+        sb.Append('\n');
         sb.Append(userPrompt);
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// 构造本次发往模型的消息列表：若有被裁剪的早期摘要，动态附加到 System 消息副本中，避免污染持久化历史。
+    /// </summary>
+    private IReadOnlyList<ChatMessage> BuildRequestMessages()
+    {
+        if (_archivedSummaries.Count == 0)
+        {
+            return _history;
+        }
+
+        var sb = new StringBuilder(_history[0].Text ?? string.Empty);
+        sb.Append("\n\n【早期轮次已压缩摘要】\n");
+        foreach (var item in _archivedSummaries)
+        {
+            sb.Append("- ").Append(item).Append('\n');
+        }
+
+        var messages = new List<ChatMessage>(_history.Count)
+        {
+            new(ChatRole.System, sb.ToString())
+        };
+        for (var i = 1; i < _history.Count; i++)
+        {
+            messages.Add(_history[i]);
+        }
+
+        return messages;
     }
 
     /// <summary>

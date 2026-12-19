@@ -82,6 +82,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
 
         var enteredMapOrMenu = false;
         var teleported = false;
+        var normalEnded = false;
         try
         {
             ct.ThrowIfCancellationRequested();
@@ -169,15 +170,20 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
 
             return new SmartToolResult(false, "teleport_failed", "传送后等待进入主界面超时（10 秒）");
         }
-        catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+        catch (NormalEndException)
+        {
+            normalEnded = true;
+            throw;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
         {
             TaskControl.Logger.LogWarning(e, "智能委托：teleport_near_objective 执行失败");
             return new SmartToolResult(false, "exception", $"传送异常：{e.Message}");
         }
         finally
         {
-            // 无论失败或异常，只要打开过任务菜单/大地图且未传送成功，都尽量退出回主界面，避免卡在大地图
-            if (enteredMapOrMenu && !teleported && !ct.IsCancellationRequested)
+            // 无论失败或异常，只要打开过任务菜单/大地图且未传送成功（且运行环境未停止），都尽量退出回主界面，避免卡在大地图
+            if (enteredMapOrMenu && !teleported && !normalEnded && !ct.IsCancellationRequested)
             {
                 try
                 {

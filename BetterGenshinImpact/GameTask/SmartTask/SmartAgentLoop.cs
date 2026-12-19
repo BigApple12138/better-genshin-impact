@@ -170,29 +170,48 @@ public sealed class SmartAgentLoop
         // 更新卡滞计数并在检测到重复停滞时写入 StuckWarning，逼迫长会话中的 LLM 切换策略
         void UpdateStuckState(SmartDecision decision, SmartToolResult result, GameObservation observation)
         {
+            // 1. 连续重复动作检测：walk_toward_objective 只有在失败（timeout/lost_marker）时才计入卡滞，正常推进（progressed/arrived）不误报
             var signature = $"{decision.Tool}:{decision.Args.ToString(Formatting.None)}";
-            if (signature == lastActionSignature && (!result.Success || decision.Tool is "wait" or "walk_toward_objective" or "read_commissions" or "track_commission"))
+            var repeatableStuckTool = !result.Success
+                || decision.Tool is "wait" or "read_commissions" or "track_commission";
+            if (repeatableStuckTool && signature == lastActionSignature)
             {
                 consecutiveSameAction++;
             }
-            else
+            else if (repeatableStuckTool)
             {
                 lastActionSignature = signature;
                 consecutiveSameAction = 1;
             }
-
-            var currentDistance = observation.Tracker?.DistanceMeters;
-            if (currentDistance != null && lastKnownDistance != null && currentDistance.Value >= lastKnownDistance.Value - 1.0)
+            else
             {
-                stepsWithoutDistanceProgress++;
+                lastActionSignature = null;
+                consecutiveSameAction = 0;
             }
-            else if (currentDistance != null)
+
+            // 2. 距离停滞检测：切换委托、传送、进入/完成对话或战斗、或离开主界面时重置基准距离，避免跨委托误判
+            if (decision.Tool is "track_commission" or "teleport_near_objective" or "auto_dialogue" or "auto_fight"
+                || observation.UiState != SmartUiState.MainUi)
             {
+                lastKnownDistance = null;
                 stepsWithoutDistanceProgress = 0;
             }
-            if (currentDistance != null)
+            else
             {
-                lastKnownDistance = currentDistance;
+                var currentDistance = observation.Tracker?.DistanceMeters;
+                if (currentDistance != null && lastKnownDistance != null && currentDistance.Value >= lastKnownDistance.Value - 1.0)
+                {
+                    stepsWithoutDistanceProgress++;
+                }
+                else if (currentDistance != null)
+                {
+                    stepsWithoutDistanceProgress = 0;
+                }
+
+                if (currentDistance != null)
+                {
+                    lastKnownDistance = currentDistance;
+                }
             }
 
             if (consecutiveSameAction >= 2)
@@ -203,7 +222,7 @@ public sealed class SmartAgentLoop
             else if (stepsWithoutDistanceProgress >= 3)
             {
                 observation.StuckWarning =
-                    $"追踪距离已连续 {stepsWithoutDistanceProgress} 步未缩短（当前 {currentDistance:0.#}m），可能被地形阻挡或界面卡住，请结合截图改用 teleport_near_objective、press_key（如 Space/A/D 绕障）或 click_point。";
+                    $"追踪距离已连续 {stepsWithoutDistanceProgress} 步未缩短（当前 {lastKnownDistance:0.#}m），可能被地形阻挡或界面卡住，请结合截图改用 teleport_near_objective、press_key（如 Space/A/D 绕障）或 click_point。";
             }
         }
 

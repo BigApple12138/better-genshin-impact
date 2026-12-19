@@ -172,26 +172,36 @@ public sealed class SmartFallbackPolicyTests
     }
 
     [Fact]
-    public void Decide_MainUiWithKnownCommissionsAndNoMarker_TracksNextCommission()
+    public void Decide_MainUiWithKnownCommissionsAndNoMarker_TracksNextCommissionAcrossSteps()
     {
-        // 主界面无追踪标记但已知候选委托列表时，优先回退到 track_commission 而不是死循环 read_commissions
-        var obs = new GameObservation
+        // 主界面无追踪标记但已知候选委托列表时，按 2 步周期轮换追踪候选委托，不出现奇偶锁死
+        var commissions = new CommissionList(
+            true,
+            1,
+            4,
+            [new CommissionEntry(0, "攀高危险", "攀高危险"), new CommissionEntry(1, "圆滚滚的大团骚乱", "圆滚滚的大团骚乱")],
+            "每日委托奖励 1/4");
+
+        var step1 = SmartFallbackPolicy.Decide(new GameObservation
         {
             UiState = SmartUiState.MainUi,
-            Commissions = new CommissionList(
-                true,
-                1,
-                4,
-                [new CommissionEntry(0, "攀高危险", "攀高危险"), new CommissionEntry(1, "圆滚滚的大团骚乱", "圆滚滚的大团骚乱")],
-                "每日委托奖励 1/4"),
+            Commissions = commissions,
             StepsUsed = 1
-        };
+        });
+        var step3 = SmartFallbackPolicy.Decide(new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Commissions = commissions,
+            StepsUsed = 3
+        });
 
-        var decision = SmartFallbackPolicy.Decide(obs);
+        Assert.NotNull(step1);
+        Assert.Equal("track_commission", step1!.Tool);
+        Assert.Equal(0, step1.Args["index"]!.Value<int>());
 
-        Assert.NotNull(decision);
-        Assert.Equal("track_commission", decision!.Tool);
-        Assert.Equal(1, decision.Args["index"]!.Value<int>());
+        Assert.NotNull(step3);
+        Assert.Equal("track_commission", step3!.Tool);
+        Assert.Equal(1, step3.Args["index"]!.Value<int>());
     }
 
     [Fact]

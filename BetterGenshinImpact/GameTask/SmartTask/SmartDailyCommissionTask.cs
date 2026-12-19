@@ -126,11 +126,20 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
             TaskControl.Logger.LogWarning(e, "智能每日委托：创建运行日志目录失败，本次运行不记录决策日志与截图");
         }
 
-        // 创建多轮长会话：整轮运行内复用连接与对话历史，保证模型记住已尝试的策略与委托进度
-        using var llmSession = SmartLlmClient.CreateSession(_config, modelName, SmartPrompt.SystemPrompt, TaskControl.Logger);
-
         try
         {
+            // 在 try 内创建多轮长会话，确保异常时 runLogger 必然释放并映射为失败结果
+            SmartLlmSession llmSession;
+            try
+            {
+                llmSession = SmartLlmClient.CreateSession(_config, modelName, SmartPrompt.SystemPrompt, TaskControl.Logger);
+            }
+            catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+            {
+                TaskControl.Logger.LogWarning(e, "智能每日委托：初始化 LLM 长会话失败");
+                return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, $"LLM 配置不可用：{e.Message}");
+            }
+            using var sessionScope = llmSession;
             // 观察回调：按请求中的已运行时间反推开始时刻，供 GameObserver 换算耗时；再用请求耗时覆盖保证与循环一致
             GameObservation Observe(SmartObservationRequest request)
             {
@@ -176,11 +185,12 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
                     return (null, Truncate(llmResult.Error, MaxLoggedReplyLength));
                 }
 
-                // d. 解析模型回复为白名单内的单个工具决策；无法解析时返回 null 决策走回退
+                // d. 解析模型回复为白名单内的单个工具决策；无法解析时记录纠偏提示并走回退
                 var decision = SmartDecisionParser.Parse(llmResult.Reply, allowedTools);
                 if (decision == null)
                 {
                     TaskControl.Logger.LogWarning("智能每日委托：LLM 回复不是有效的工具决策，转用确定性回退");
+                    llmSession.RecordSystemEvent("上一轮回复未能解析为合法 JSON 工具调用，请严格只输出白名单内的单个 JSON 对象，不要包含额外文字。");
                 }
 
                 return (decision, Truncate(llmResult.Reply, MaxLoggedReplyLength));

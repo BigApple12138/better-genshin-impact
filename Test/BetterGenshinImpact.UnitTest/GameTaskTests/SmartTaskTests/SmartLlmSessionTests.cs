@@ -121,12 +121,13 @@ public sealed class SmartLlmSessionTests
         await session.AskAsync("obs-2", null, TimeSpan.FromSeconds(5), CancellationToken.None);
         await session.AskAsync("obs-3", null, TimeSpan.FromSeconds(5), CancellationToken.None);
 
-        // 窗口上限 2 轮：最终保留 System + 2 轮 (4 条) = 5 条消息，且第 3 轮包含早期裁剪摘要
+        // 窗口上限 2 轮：最终保留 System + 2 轮 (4 条) = 5 条消息，且第 3 轮的 System 消息副本携带早期裁剪摘要，不污染 User 历史
         Assert.Equal(5, session.HistoryMessageCount);
         var thirdBatch = client.ReceivedBatches[2];
         Assert.Equal(4, thirdBatch.Count);
-        Assert.Contains("早期轮次已压缩摘要", thirdBatch[3].Text);
-        Assert.Contains("r1", thirdBatch[3].Text);
+        Assert.Contains("早期轮次已压缩摘要", thirdBatch[0].Text);
+        Assert.Contains("r1", thirdBatch[0].Text);
+        Assert.DoesNotContain("早期轮次已压缩摘要", thirdBatch[3].Text);
     }
 
     [Fact]

@@ -164,8 +164,12 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             if (!scannedForMarker)
                             {
                                 scannedForMarker = true;
-                                var foundDuringSweep = await SweepForMarkerAsync(runtime, ct).ConfigureAwait(false);
-                                if (foundDuringSweep)
+                                var sweep = await SweepForMarkerAsync(runtime, ct).ConfigureAwait(false);
+                                if (sweep == SweepResult.Arrived)
+                                {
+                                    return new SmartToolResult(true, "arrived", "环视寻找目标时已检测到 F 交互提示或进入对话界面，停止前进");
+                                }
+                                if (sweep == SweepResult.MarkerFound)
                                 {
                                     lostCount = 0;
                                     continue;
@@ -295,12 +299,12 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     }
 
     /// <summary>
-    /// 丢失追踪标记时水平旋转视角扫视一周，寻找视野外（如角色背后）的紫色追踪标记。
+    /// 丢失追踪标记时水平旋转视角扫视一周，寻找视野外（如角色背后）的紫色追踪标记、F 提示或对话界面。
     /// </summary>
     /// <param name="runtime">运行环境。</param>
     /// <param name="ct">取消令牌。</param>
-    /// <returns>扫视过程中重新找到标记、F 提示或进入对话返回 true，否则返回 false。</returns>
-    private static async Task<bool> SweepForMarkerAsync(GameRuntime runtime, CancellationToken ct)
+    /// <returns>环视结果：命中 F 提示或对话返回 Arrived，重新找到标记返回 MarkerFound，否则返回 NotFound。</returns>
+    private static async Task<SweepResult> SweepForMarkerAsync(GameRuntime runtime, CancellationToken ct)
     {
         for (var i = 0; i < ScanSweepSteps; i++)
         {
@@ -308,12 +312,26 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             InputHub.Foreground.Mouse.MoveMouseBy(ScanSweepMoveX, 0);
             await runtime.Delay(LoopDelayMs, ct).ConfigureAwait(false);
             using var scanRa = runtime.CaptureToRectArea();
-            if (FindBlueTrackPointCenterX(scanRa) != null || Bv.FindF(scanRa) || Bv.IsInTalkUi(scanRa))
+            if (Bv.IsInTalkUi(scanRa) || Bv.FindF(scanRa))
             {
-                return true;
+                return SweepResult.Arrived;
+            }
+            if (FindBlueTrackPointCenterX(scanRa) != null)
+            {
+                return SweepResult.MarkerFound;
             }
         }
 
-        return false;
+        return SweepResult.NotFound;
+    }
+
+    /// <summary>
+    /// 环视寻找追踪目标的结果。
+    /// </summary>
+    private enum SweepResult
+    {
+        NotFound,
+        MarkerFound,
+        Arrived
     }
 }

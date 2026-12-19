@@ -44,13 +44,15 @@ public static class SmartFallbackPolicy
             return new SmartDecision("walk_toward_objective", new JObject { ["seconds"] = 8 }, "回退：向追踪标记前进");
         }
 
-        // 5. 主界面且无其他信号：若已有未完成候选委托且上一步未刚尝试追踪，优先追踪委托避免死循环读页
+        // 5. 主界面且无其他信号：若已有未完成候选委托且上一步未刚尝试追踪，优先追踪委托避免死循环读页；
+        //    按 2 步周期除 2 后取模，避免在 2/4 条委托时因奇偶锁死反复选中同一条
         if (obs.UiState == SmartUiState.MainUi)
         {
             if (obs.Commissions is { Recognized: true, Entries.Count: > 0 }
                 && obs.LastTool != "track_commission")
             {
-                var entry = obs.Commissions.Entries[Math.Abs(obs.StepsUsed) % obs.Commissions.Entries.Count];
+                var slot = (Math.Abs(obs.StepsUsed) / 2) % obs.Commissions.Entries.Count;
+                var entry = obs.Commissions.Entries[slot];
                 return new SmartDecision(
                     "track_commission",
                     new JObject { ["index"] = entry.Index },
