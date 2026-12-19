@@ -27,10 +27,10 @@ public partial class SmartTaskConfig : ObservableObject
     private bool _planOnly = false;
 
     /// <summary>
-    /// 整轮运行的最长分钟数，超时后停止任务。
+    /// 整轮运行的最长分钟数，超时后停止任务。默认 40：4 条每日委托含跑图与重试通常需要 10~30 分钟。
     /// </summary>
     [ObservableProperty]
-    private int _maxMinutes = 20;
+    private int _maxMinutes = 40;
 
     /// <summary>
     /// 单轮运行允许调用 LLM 的最大次数，达到上限后只走确定性回退。

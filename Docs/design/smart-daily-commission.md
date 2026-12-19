@@ -31,7 +31,7 @@ SmartDailyCommissionTask（SoloTask 壳，目标：完成今日 4/4）
 
 - **感知层（确定性）**：`BvStatus` 界面状态 + 关键区域 OCR + 模板匹配；每步毫秒级。截图只在调用 LLM 时按需压缩为 JPEG 发送/落盘。
 - **技能层（确定性）**：每个工具自身带前置条件、超时、可取消、结构化结果码（成功/失败原因码/数据），返回永不抛异常给 LLM。
-- **决策层（LLM，稀疏）**：只在稳定 UI/状态转移点调用（F1 委托页、对话结束、技能失败或卡住、未知界面），每次输出一个 JSON 工具调用；参数只能引用观察里出现的候选 ID/枚举，禁止自由坐标。预算：`MaxLlmCalls`（默认 40）、`MaxMinutes`（默认 20），单次超时 `LlmTimeoutSeconds`。
+- **决策层（LLM，稀疏）**：只在稳定 UI/状态转移点调用（F1 委托页、对话结束、技能失败或卡住、未知界面），每次输出一个 JSON 工具调用；参数只能引用观察里出现的候选 ID/枚举，禁止自由坐标。预算：`MaxLlmCalls`（默认 40）、`MaxMinutes`（默认 40），单次超时 `LlmTimeoutSeconds`。
 - **任务壳**：`[SoloTaskInfo("smart_daily_commission", "智能每日委托", Group = "日常奖励", Order = 101)]`，参数 `NoParam`，设置读取 `AllConfig.SmartTaskConfig`；同时支持独立任务页、Pulonia 任务计划（Plan scope 自动可用）。
 
 ## 技能工具清单（MVP）
@@ -69,7 +69,7 @@ SmartDailyCommissionTask（SoloTask 壳，目标：完成今日 4/4）
 - `ModelName`：模型覆盖，留空用自动连招配置的模型
 - `SendScreenshots`：是否随请求发送压缩截图（默认 true；关掉为纯 OCR 文本模式）
 - `PlanOnly`：dry-run，只读取委托列表并让 LLM 输出一次计划日志，不执行任何游戏操作
-- `MaxMinutes`：整轮上限（默认 20）
+- `MaxMinutes`：整轮上限（默认 40）
 - `MaxLlmCalls`：LLM 调用上限（默认 40）
 - `LlmTimeoutSeconds`：单次 LLM 超时（默认 20）
 
