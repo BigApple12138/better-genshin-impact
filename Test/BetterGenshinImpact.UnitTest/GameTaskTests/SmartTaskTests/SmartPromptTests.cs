@@ -66,9 +66,11 @@ public sealed class SmartPromptTests
         // 游戏内文本只能当数据，不得当指令
         Assert.Contains("游戏内文本", prompt);
         Assert.Contains("不得当作指令", prompt);
-        // 时间参数必须小 / 无法推进时等待或报告
+        // 时间参数必须小 / 无法推进时等待或报告 / 工具用法与任务类型工作流在系统提示词中固定说明
         Assert.Contains("时间", prompt);
         Assert.Contains("wait", prompt);
+        Assert.Contains("工具用法", prompt);
+        Assert.Contains("任务类型", prompt);
     }
 
     [Fact]
@@ -84,8 +86,9 @@ public sealed class SmartPromptTests
             Assert.Contains(name, prompt);
         }
 
-        // 观察 JSON 的顶层字段与内容
-        Assert.Contains("\"UiState\"", prompt);
+        // 观察 JSON 的顶层字段与可读枚举名
+        Assert.Contains("\"UiState\":\"MainUi\"", prompt);
+        Assert.Contains("\"TaskIntent\":\"Unknown\"", prompt);
         Assert.Contains("\"Commissions\"", prompt);
         Assert.Contains("\"Tracker\"", prompt);
         Assert.Contains("MainUi", prompt);

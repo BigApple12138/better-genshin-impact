@@ -71,6 +71,7 @@ public sealed class GameObserver
         {
             observation.Tracker = _tracker.Read(ra);
             observation.InteractionPromptVisible = Bv.FindF(ra);
+            observation.TaskIntent = CommissionIntentClassifier.Classify(observation.Tracker?.Text);
         }
 
         // 3. 填充会话状态与上一步工具结果

@@ -20,6 +20,8 @@ public sealed class AppStorageAreaProvider : IStorageAreaProvider
         @"log\DebugMine",
         @"log\RewardRecognition",
         @"log\InventoryCountComparison",
+        @"log\SmartTask",
+        @"log\SmartTavern",
     ];
 
     /// <inheritdoc />

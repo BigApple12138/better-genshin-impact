@@ -151,4 +151,35 @@ public sealed class SmartLlmSessionTests
         Assert.Equal(3, session.HistoryMessageCount);
         Assert.Contains("第 1 步 read_commissions({}) => 成功 ok", client.ReceivedBatches[1][1].Text);
     }
+
+    [Fact]
+    public async Task AskAsync_SemanticCompaction_SummarizesOldTurnsIntoWorkingMemory()
+    {
+        var client = new RecordingChatClient();
+        client.EnqueueReply("{\"tool\":\"click_point\",\"args\":{\"x\":100,\"y\":200},\"reason\":\"t1\"}");
+        client.EnqueueReply("{\"tool\":\"play_tcg_duel\",\"args\":{},\"reason\":\"t2\"}");
+        // 第 3 轮触发语义压缩：先消耗压缩请求回复，再消耗第 3 轮正式决策回复
+        client.EnqueueReply("目标：清理酒馆挑战。已完成：藏镜仕女。下一步：切换下一个 Boss。");
+        client.EnqueueReply("{\"tool\":\"finish_task\",\"args\":{\"reason\":\"all_completed\"},\"reason\":\"t3\"}");
+
+        using var session = new SmartLlmSession(
+            client,
+            "SYSTEM",
+            new NullLogger(),
+            maxHistoryTurns: 2,
+            enableSemanticCompaction: true);
+
+        await session.AskAsync("obs-1", null, TimeSpan.FromSeconds(5), CancellationToken.None);
+        await session.AskAsync("obs-2", null, TimeSpan.FromSeconds(5), CancellationToken.None);
+        var r3 = await session.AskAsync("obs-3", null, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        Assert.Null(r3.Error);
+        Assert.Equal(1, session.CompactionCount);
+        Assert.Contains("已完成：藏镜仕女", session.CompactedMemory);
+
+        // 第 3 轮正式请求（索引 3，索引 2 为压缩请求）的 System 副本应携带结构化工作记忆
+        var thirdDecisionBatch = client.ReceivedBatches[3];
+        Assert.Contains("工作记忆（长会话自动语义压缩）", thirdDecisionBatch[0].Text);
+        Assert.Contains("已完成：藏镜仕女", thirdDecisionBatch[0].Text);
+    }
 }

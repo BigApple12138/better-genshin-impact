@@ -199,5 +199,6 @@ public sealed class CommissionListParserTests
         Assert.True(list.Recognized);
         Assert.Equal(0, list.DoneCount);
         Assert.Equal(4, list.Total);
+        Assert.Equal(["持盾的危机", "临危受命"], list.Entries.Select(e => e.Name).ToArray());
     }
 }

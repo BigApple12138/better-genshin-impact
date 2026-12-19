@@ -8,7 +8,6 @@ using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
-using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
 using Microsoft.Extensions.Logging;
@@ -18,7 +17,8 @@ using Vanara.PInvoke;
 namespace BetterGenshinImpact.GameTask.SmartTask.Skills;
 
 /// <summary>
-/// walk_toward_objective：实时闭环识别紫色追踪标记并调整视角向前行走，定时读取追踪距离、F 交互提示与对话界面判断是否到达；
+/// walk_toward_objective：实时闭环识别紫色追踪标记并调整视角向前行走，定时读取追踪距离与对话界面判断是否到达；
+/// 支持按需冲刺（sprint）与近距离见 F 提示提前停止（stop_on_f），避免远距离路过薄荷/晶蝶/掉落物时误停；
 /// 丢标记时先旋转视角扫视一圈，距离停滞时尝试跳跃脱困。
 /// </summary>
 public sealed class WalkTowardObjectiveSkill : ISmartSkill
@@ -65,6 +65,11 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     private const double ArriveDistanceMeters = 5.0;
 
     /// <summary>
+    /// 启用 stop_on_f 时，允许因 F 提示提前停下的最大追踪距离（米）；超过该距离视为路边薄荷/晶蝶并忽略。
+    /// </summary>
+    private const double StopOnFMaxDistanceMeters = 15.0;
+
+    /// <summary>
     /// 行走中判定距离停滞触发跳跃脱困的间隔（毫秒）。
     /// </summary>
     private const double JumpUnstuckIntervalMs = 2200;
@@ -88,7 +93,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     public string Name => "walk_toward_objective";
 
     /// <inheritdoc />
-    public string Description => "朝当前追踪标记调整视角并向前行走，自动检测 F 提示与对话提前结束，丢标记时会环视寻找；参数 seconds 为持续时间（1~15，默认 8）。结果码：arrived / progressed / lost_marker / timeout。";
+    public string Description => "朝当前追踪标记调整视角并向前行走，进入对话或距离 ≤5m 提前结束，丢标记时会环视寻找；参数 seconds（1~15，默认 8）、sprint（可选布尔，是否冲刺，默认 false）、stop_on_f（可选布尔，仅对话/交互类近距离 ≤15m 见 F 停止，默认 false）。结果码：arrived / progressed / lost_marker / timeout。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
@@ -104,6 +109,8 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
 
         // seconds 由代码截断到 1~15，避免模型传入过大数值
         var seconds = SmartArgumentReader.Int(args, "seconds", MinSeconds, MaxSeconds, DefaultSeconds);
+        var sprint = SmartArgumentReader.Bool(args, "sprint", false);
+        var stopOnF = SmartArgumentReader.Bool(args, "stop_on_f", false);
         var tracker = new TrackerReader();
 
         try
@@ -120,6 +127,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             var stopwatch = Stopwatch.StartNew();
             var totalMs = seconds * 1000;
             var wDown = false;
+            var shiftDown = false;
             var lostCount = 0;
             var scannedForMarker = false;
             double? initialDistance = null;
@@ -131,77 +139,19 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
 
             try
             {
-                // 2. 限时闭环：先检对话/F 提示 → 截屏找标记 → 调整视角 → 趋于对齐时按住 W 前进
+                // 2. 限时闭环：先检对话/距离/可选 F 提示 → 找标记 → 调整视角 → 趋于对齐时按住 W（与可选 Shift）前进
                 while (stopwatch.Elapsed.TotalMilliseconds < totalMs)
                 {
                     ct.ThrowIfCancellationRequested();
                     using var ra = runtime.CaptureToRectArea();
 
-                    // 2.1 已进入对话或出现 F 交互提示：立刻视为到达，避免冲过 NPC 或忽略交互
+                    // 2.1 已进入对话界面：无条件立即停止前进
                     if (Bv.IsInTalkUi(ra))
                     {
                         return new SmartToolResult(true, "arrived", "行走过程中已进入对话界面，停止前进");
                     }
-                    if (Bv.FindF(ra))
-                    {
-                        return new SmartToolResult(true, "arrived", "行走过程中已检测到 F 交互提示，停止前进");
-                    }
 
-                    var centerX = FindBlueTrackPointCenterX(ra);
-
-                    if (centerX == null)
-                    {
-                        // 标记不存在：先松开前进键，达到阈值时先水平扫视一圈寻找背后目标，仍找不到再判丢失
-                        lostCount++;
-                        if (wDown)
-                        {
-                            InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_W);
-                            wDown = false;
-                        }
-
-                        if (lostCount >= LostMarkerThreshold)
-                        {
-                            if (!scannedForMarker)
-                            {
-                                scannedForMarker = true;
-                                var sweep = await SweepForMarkerAsync(runtime, ct).ConfigureAwait(false);
-                                if (sweep == SweepResult.Arrived)
-                                {
-                                    return new SmartToolResult(true, "arrived", "环视寻找目标时已检测到 F 交互提示或进入对话界面，停止前进");
-                                }
-                                if (sweep == SweepResult.MarkerFound)
-                                {
-                                    lostCount = 0;
-                                    continue;
-                                }
-                            }
-
-                            return new SmartToolResult(false, "lost_marker", $"累计 {lostCount} 次且环视一周后仍未找到紫色追踪标记，停止前进");
-                        }
-                    }
-                    else
-                    {
-                        lostCount = 0;
-                        // 按标记与画面中心的水平偏差调整视角，趋于对齐时按住 W 前进
-                        var (moveX, aligned) = ComputeSteering(centerX.Value, ra.Width);
-                        if (moveX != 0)
-                        {
-                            InputHub.Foreground.Mouse.MoveMouseBy(moveX, 0);
-                        }
-
-                        if (aligned && !wDown)
-                        {
-                            InputHub.Foreground.Keyboard.KeyDown(User32.VK.VK_W);
-                            wDown = true;
-                        }
-                        else if (!aligned && wDown)
-                        {
-                            InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_W);
-                            wDown = false;
-                        }
-                    }
-
-                    // 3. 每 500ms 读取一次追踪距离：≤5m 判定到达，并检测距离停滞尝试跳跃脱困
+                    // 2.2 每 500ms（含首帧 0ms）读取一次追踪距离：≤5m 判定到达，并检测距离停滞尝试跳跃脱困
                     var elapsedMs = stopwatch.Elapsed.TotalMilliseconds;
                     if (elapsedMs >= nextDistanceCheckMs)
                     {
@@ -231,12 +181,80 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         }
                     }
 
+                    // 2.3 仅在显式启用 stop_on_f 且距离 ≤15m（或距离未知）时才因 F 提示提前停止，
+                    //     避免在 40~90m 外路过薄荷、晶蝶或掉落物时 1 秒内误停
+                    if (ShouldStopOnF(stopOnF, lastDistance) && Bv.FindF(ra))
+                    {
+                        return new SmartToolResult(true, "arrived", "目标附近已检测到 F 交互提示，停止前进");
+                    }
+
+                    var centerX = FindBlueTrackPointCenterX(ra);
+
+                    if (centerX == null)
+                    {
+                        // 标记不存在：先松开前进/冲刺键，达到阈值时先水平扫视一圈寻找背后目标，仍找不到再判丢失
+                        lostCount++;
+                        ReleaseMovementKeys(ref wDown, ref shiftDown);
+
+                        if (lostCount >= LostMarkerThreshold)
+                        {
+                            if (!scannedForMarker)
+                            {
+                                scannedForMarker = true;
+                                var sweep = await SweepForMarkerAsync(runtime, stopOnF, lastDistance, ct).ConfigureAwait(false);
+                                if (sweep == SweepResult.Arrived)
+                                {
+                                    return new SmartToolResult(true, "arrived", "环视寻找目标时已进入对话界面或检测到目标附近 F 交互提示，停止前进");
+                                }
+                                if (sweep == SweepResult.MarkerFound)
+                                {
+                                    lostCount = 0;
+                                    continue;
+                                }
+                            }
+
+                            return new SmartToolResult(false, "lost_marker", $"累计 {lostCount} 次且环视一周后仍未找到紫色追踪标记，停止前进");
+                        }
+                    }
+                    else
+                    {
+                        lostCount = 0;
+                        // 按标记与画面中心的水平偏差调整视角，趋于对齐时按住 W（与可选 Shift 冲刺）前进
+                        var (moveX, aligned) = ComputeSteering(centerX.Value, ra.Width);
+                        if (moveX != 0)
+                        {
+                            InputHub.Foreground.Mouse.MoveMouseBy(moveX, 0);
+                        }
+
+                        if (aligned)
+                        {
+                            if (!wDown)
+                            {
+                                InputHub.Foreground.Keyboard.KeyDown(User32.VK.VK_W);
+                                wDown = true;
+                            }
+                            if (sprint && !shiftDown)
+                            {
+                                InputHub.Foreground.Keyboard.KeyDown(User32.VK.VK_LSHIFT);
+                                shiftDown = true;
+                            }
+                        }
+                        else
+                        {
+                            ReleaseMovementKeys(ref wDown, ref shiftDown);
+                        }
+                    }
+
                     await runtime.Delay(LoopDelayMs, ct);
                 }
             }
             finally
             {
-                // 无论正常返回、超时、异常还是取消都必须松开前进键，避免卡键
+                // 无论正常返回、超时、异常还是取消都必须松开已使用的前进与冲刺键，避免卡键或发送多余抬起事件
+                if (shiftDown || sprint)
+                {
+                    InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_LSHIFT);
+                }
                 InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_W);
             }
 
@@ -256,7 +274,18 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     }
 
     /// <summary>
-    /// 根据蓝色追踪标记中心与画面中心的水平偏差计算鼠标转动量与是否趋于对齐。
+    /// 判断当前条件下是否允许因为检测到 F 交互提示而提前停止行走。
+    /// </summary>
+    /// <param name="stopOnF">是否启用见 F 停止。</param>
+    /// <param name="lastDistanceMeters">最近读取到的追踪距离（米）。</param>
+    /// <returns>允许提前停止返回 true。</returns>
+    public static bool ShouldStopOnF(bool stopOnF, double? lastDistanceMeters)
+    {
+        return stopOnF && (lastDistanceMeters == null || lastDistanceMeters.Value <= StopOnFMaxDistanceMeters);
+    }
+
+    /// <summary>
+    /// 根据追踪标记中心与画面中心的水平偏差计算鼠标转动量与是否趋于对齐。
     /// </summary>
     /// <param name="markerCenterX">追踪标记中心横坐标。</param>
     /// <param name="frameWidth">截图宽度。</param>
@@ -278,7 +307,26 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     }
 
     /// <summary>
-    /// 当前截图是否能看到蓝色追踪标记。
+    /// 统一释放前进键与冲刺键并同步本地状态标志。
+    /// </summary>
+    /// <param name="wDown">W 键按下标志。</param>
+    /// <param name="shiftDown">左 Shift 键按下标志。</param>
+    private static void ReleaseMovementKeys(ref bool wDown, ref bool shiftDown)
+    {
+        if (shiftDown)
+        {
+            InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_LSHIFT);
+            shiftDown = false;
+        }
+        if (wDown)
+        {
+            InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_W);
+            wDown = false;
+        }
+    }
+
+    /// <summary>
+    /// 当前截图是否能看到紫色追踪标记。
     /// </summary>
     /// <param name="runtime">运行环境。</param>
     /// <returns>可见返回 true。</returns>
@@ -299,12 +347,18 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     }
 
     /// <summary>
-    /// 丢失追踪标记时水平旋转视角扫视一周，寻找视野外（如角色背后）的紫色追踪标记、F 提示或对话界面。
+    /// 丢失追踪标记时水平旋转视角扫视一周，寻找视野外（如角色背后）的紫色追踪标记、对话界面或近距离 F 提示。
     /// </summary>
     /// <param name="runtime">运行环境。</param>
+    /// <param name="stopOnF">是否允许因 F 提示提前结束。</param>
+    /// <param name="lastDistance">最近读取到的追踪距离（米）。</param>
     /// <param name="ct">取消令牌。</param>
-    /// <returns>环视结果：命中 F 提示或对话返回 Arrived，重新找到标记返回 MarkerFound，否则返回 NotFound。</returns>
-    private static async Task<SweepResult> SweepForMarkerAsync(GameRuntime runtime, CancellationToken ct)
+    /// <returns>环视结果：命中对话或近距离 F 提示返回 Arrived，重新找到标记返回 MarkerFound，否则返回 NotFound。</returns>
+    private static async Task<SweepResult> SweepForMarkerAsync(
+        GameRuntime runtime,
+        bool stopOnF,
+        double? lastDistance,
+        CancellationToken ct)
     {
         for (var i = 0; i < ScanSweepSteps; i++)
         {
@@ -312,7 +366,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             InputHub.Foreground.Mouse.MoveMouseBy(ScanSweepMoveX, 0);
             await runtime.Delay(LoopDelayMs, ct).ConfigureAwait(false);
             using var scanRa = runtime.CaptureToRectArea();
-            if (Bv.IsInTalkUi(scanRa) || Bv.FindF(scanRa))
+            if (Bv.IsInTalkUi(scanRa) || (ShouldStopOnF(stopOnF, lastDistance) && Bv.FindF(scanRa)))
             {
                 return SweepResult.Arrived;
             }

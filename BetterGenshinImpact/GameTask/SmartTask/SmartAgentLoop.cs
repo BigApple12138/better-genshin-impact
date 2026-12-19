@@ -370,13 +370,14 @@ public sealed class SmartAgentLoop
 
             // 3.3 自动校验：关键完成类工具（对话/战斗）结束后，或距上次读取委托页满 6 步时，确定性重新读取委托页；
             //     不再在 track_commission 后立刻强制读取，避免刚追踪完又开关冒险之证并覆盖 LastToolMessage。
-            //     仅在主界面执行，避免在对话等界面按 ESC 返回主界面破坏对话（交由下一轮决策重新观察）
+            //     仅在主界面且非限时挑战倒计时中执行，避免打断对话或破坏限时挑战（交由下一轮决策重新观察）
             var keyToolFinished = decision.Tool is "auto_dialogue" or "auto_fight";
             if (!keyToolFinished && stepsSinceVerification < VerificationIntervalSteps)
             {
                 continue;
             }
-            if (observation.UiState != SmartUiState.MainUi)
+            if (observation.UiState != SmartUiState.MainUi
+                || CommissionIntentClassifier.IsActiveTimedChallenge(observation.Tracker?.Text))
             {
                 continue;
             }
@@ -464,7 +465,11 @@ public sealed class SmartAgentLoop
             }
         }
 
-        // F 交互提示与上一步动作
+        // 任务意图、F 交互提示与上一步动作
+        if (observation.TaskIntent != CommissionIntent.Unknown)
+        {
+            sb.Append("；意图=").Append(observation.TaskIntent);
+        }
         sb.Append("；F提示=").Append(observation.InteractionPromptVisible ? "是" : "否");
         if (!string.IsNullOrEmpty(observation.LastTool))
         {

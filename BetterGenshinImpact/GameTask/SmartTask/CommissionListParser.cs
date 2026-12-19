@@ -12,10 +12,10 @@ namespace BetterGenshinImpact.GameTask.SmartTask;
 public static class CommissionListParser
 {
     /// <summary>
-    /// 委托名中需要排除的奖励/提示类关键词。
+    /// 委托名中需要排除的奖励/提示/冒险之证界面干扰类关键词。
     /// </summary>
     private static readonly Regex NoiseKeywords = new(
-        "原石|摩拉|冒险阅历|好感|奖励|委托|完成|领取|限时|剩余",
+        "原石|摩拉|冒险阅历|好感|奖励|委托|完成|领取|限时|剩余|本周|砺行|进度|追踪|前往|见闻|讨伐|秘境|指南",
         RegexOptions.Compiled);
 
     /// <summary>

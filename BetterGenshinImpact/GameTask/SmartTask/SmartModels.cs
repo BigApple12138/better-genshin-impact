@@ -1,4 +1,6 @@
 using System.Collections.Generic;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Converters;
 using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.GameTask.SmartTask;
@@ -6,6 +8,7 @@ namespace BetterGenshinImpact.GameTask.SmartTask;
 /// <summary>
 /// 智能任务感知到的界面状态。
 /// </summary>
+[JsonConverter(typeof(StringEnumConverter))]
 public enum SmartUiState
 {
     /// <summary>
@@ -139,6 +142,43 @@ public class GameObservation
     /// 状态机检测到的卡滞警告（例如连续重复同一动作且无进展）；正常推进时为 null。
     /// </summary>
     public string? StuckWarning { get; set; }
+
+    /// <summary>
+    /// 根据追踪文本分类出的当前委托任务意图（战斗、限时挑战、对话、机关交互或未知）。
+    /// </summary>
+    public CommissionIntent TaskIntent { get; set; } = CommissionIntent.Unknown;
+}
+
+/// <summary>
+/// 每日委托的任务意图分类，用于指导 LLM 与确定性执行/回退层按任务类型采取不同策略。
+/// </summary>
+[JsonConverter(typeof(StringEnumConverter))]
+public enum CommissionIntent
+{
+    /// <summary>
+    /// 尚未识别出明确任务类型。
+    /// </summary>
+    Unknown,
+
+    /// <summary>
+    /// 战斗类：消灭魔物、摧毁哨塔或守卫目标。
+    /// </summary>
+    Combat,
+
+    /// <summary>
+    /// 限时挑战类：限定时间内抵达终点、跑酷或收集微粒。
+    /// </summary>
+    TimedChallenge,
+
+    /// <summary>
+    /// 对话类：与 NPC 交谈、询问或回报。
+    /// </summary>
+    Dialogue,
+
+    /// <summary>
+    /// 交互类：启动机关、调查、收集或提交物品。
+    /// </summary>
+    Interact
 }
 
 /// <summary>

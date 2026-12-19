@@ -5,20 +5,20 @@ using OpenCvSharp;
 namespace BetterGenshinImpact.GameTask.SmartTask;
 
 /// <summary>
-/// 主界面追踪目标标记检测器：通过紫色菱形标记（带感叹号的任务/委托追踪图标）的颜色与形状定位目标在画面中的位置。
-/// 旧版 BlueTrackPoint 模板在当前游戏界面会误匹配右侧元素爆发图标等 HUD 固定元素，导致转向失效。
+/// 主界面追踪目标标记检测器：通过紫色菱形标记（带感叹号的任务/委托追踪图标）的颜色、形状与区域约束定位目标在画面中的位置。
+/// 过滤小地图、HUD 图标以及屏幕中央角色本体区域，避免雷电将军诸愿百眼之轮、刻晴等紫色角色服饰/特效劫持导航转向。
 /// </summary>
 public static class QuestMarkerDetector
 {
     /// <summary>
-    /// HSV 紫色范围下限（OpenCV H 0~180）：覆盖界面标记的紫罗兰色描边与高亮。
+    /// HSV 紫色范围下限（OpenCV H 0~180）：收紧到淡紫罗兰色区间，剔除偏蓝的雷元素特效与深紫色角色衣物。
     /// </summary>
-    private static readonly Scalar PurpleLower = new(110, 50, 110);
+    private static readonly Scalar PurpleLower = new(122, 55, 165);
 
     /// <summary>
-    /// HSV 紫色范围上限。
+    /// HSV 紫色范围上限：限制过高饱和度，减少高饱和雷元素光环误检。
     /// </summary>
-    private static readonly Scalar PurpleUpper = new(160, 255, 255);
+    private static readonly Scalar PurpleUpper = new(150, 200, 255);
 
     /// <summary>
     /// 1080P 下标记菱形最小边长（像素）。
@@ -36,19 +36,19 @@ public static class QuestMarkerDetector
     private const double MinArea1080 = 120;
 
     /// <summary>
-    /// 标记轮廓面积与外接矩形面积最小占比，过滤细长或破碎色块。
+    /// 标记轮廓面积与外接矩形面积最小占比：标准菱形约 0.50，提高下限以过滤细长或空心光环残片。
     /// </summary>
-    private const double MinFillRatio = 0.25;
+    private const double MinFillRatio = 0.35;
 
     /// <summary>
-    /// 外接矩形最小宽高比。
+    /// 外接矩形最小宽高比（逼近正方形菱形，过滤竖长辫子/横长特效）。
     /// </summary>
-    private const double MinAspect = 0.55;
+    private const double MinAspect = 0.68;
 
     /// <summary>
     /// 外接矩形最大宽高比。
     /// </summary>
-    private const double MaxAspect = 1.8;
+    private const double MaxAspect = 1.45;
 
     /// <summary>
     /// 左上角小地图区域占比（横/纵），该区域内的紫色块是地图图标，不是主界面追踪标记。
@@ -70,6 +70,15 @@ public static class QuestMarkerDetector
     /// 右侧队伍/技能 HUD 起始宽度占比。
     /// </summary>
     private const double RightHudLeftRatio = 0.88;
+
+    /// <summary>
+    /// 屏幕中央角色本体区域边界占比（横向 0.42~0.58，纵向 0.40~0.85），
+    /// 用于屏蔽角色紫色发辫、衣物与随身光环，同时保留正前方地平线以上（y &lt; 0.40）的真实远距任务标记。
+    /// </summary>
+    private const double CharacterBodyLeftRatio = 0.42;
+    private const double CharacterBodyRightRatio = 0.58;
+    private const double CharacterBodyTopRatio = 0.40;
+    private const double CharacterBodyBottomRatio = 0.85;
 
     /// <summary>
     /// 在截图区域中查找紫色追踪标记，返回其中心像素坐标；未找到返回 null。
@@ -106,7 +115,7 @@ public static class QuestMarkerDetector
         using var kernel = Cv2.GetStructuringElement(MorphShapes.Rect, new Size(3, 3));
         Cv2.MorphologyEx(mask, mask, MorphTypes.Close, kernel);
 
-        // 2. 外轮廓筛选：尺寸、宽高比、面积与填充率都要符合菱形标记，并排除固定在 HUD 区域的紫色元素
+        // 2. 外轮廓筛选：尺寸、宽高比、面积与填充率都要符合菱形标记，并排除固定 HUD 与角色本体区域的紫色元素
         Cv2.FindContours(mask, out var contours, out _, RetrievalModes.External, ContourApproximationModes.ApproxSimple);
         if (contours.Length == 0)
         {
@@ -148,6 +157,12 @@ public static class QuestMarkerDetector
                 continue;
             }
             if (cy < height * TopHudHeightRatio || cy > height * BottomHudTopRatio || cx > width * RightHudLeftRatio)
+            {
+                continue;
+            }
+            // 排除屏幕中央角色本体区域，防止雷电将军等紫色服饰/雷环误当成正前方追踪标记
+            if (cx >= width * CharacterBodyLeftRatio && cx <= width * CharacterBodyRightRatio
+                && cy >= height * CharacterBodyTopRatio && cy <= height * CharacterBodyBottomRatio)
             {
                 continue;
             }

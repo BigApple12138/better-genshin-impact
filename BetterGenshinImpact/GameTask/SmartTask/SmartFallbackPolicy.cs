@@ -4,13 +4,34 @@ using Newtonsoft.Json.Linq;
 namespace BetterGenshinImpact.GameTask.SmartTask;
 
 /// <summary>
-/// 智能每日委托的确定性回退策略：LLM 不可用、超时、返回非法决策或预算耗尽时，按固定优先级选择下一步工具。
+/// 智能每日委托的确定性回退策略：LLM 不可用、超时、返回非法决策或预算耗尽时，
+/// 结合任务意图分类（战斗/限时/对话/交互）与观察信号选择下一步工具。
 /// </summary>
 public static class SmartFallbackPolicy
 {
     /// <summary>
+    /// 战斗类委托直接触发自动战斗的目标距离阈值（米）。
+    /// </summary>
+    private const double CombatEngageDistanceMeters = 22.0;
+
+    /// <summary>
+    /// 非战斗类委托允许响应 F 交互提示的最大目标距离（米），避免在远距离路过薄荷/晶蝶时误按 F。
+    /// </summary>
+    private const double InteractMaxDistanceMeters = 20.0;
+
+    /// <summary>
+    /// 追踪距离超过该阈值时优先传送到目标附近（米）。
+    /// </summary>
+    private const double TeleportDistanceThresholdMeters = 150.0;
+
+    /// <summary>
+    /// 赶路距离超过该阈值时在行走中自动开启冲刺（米）。
+    /// </summary>
+    private const double AutoSprintDistanceMeters = 35.0;
+
+    /// <summary>
     /// 根据当前观察快照选择回退决策；无法推进时返回 null。
-    /// 优先级：对话界面 → F 交互提示 → 追踪距离 &gt; 150 米传送 → 追踪标记可见则向目标行走（8 秒）→ 主界面读取委托页 → 无决策。
+    /// 优先级：对话界面 → 战斗类靠近目标直接自动战斗 → 合理的 F 交互提示 → 远距离传送 → 向目标行走（按任务类型决定冲刺与是否见 F 停）→ 追踪委托/读委托页 → 返回主界面/等待。
     /// </summary>
     /// <param name="obs">当前观察快照。</param>
     /// <returns>回退决策；无法推进时为 null，由状态机判定失败。</returns>
@@ -24,27 +45,68 @@ public static class SmartFallbackPolicy
             return new SmartDecision("auto_dialogue", new JObject(), "回退：对话界面中自动推进对话");
         }
 
-        // 2. 主界面检测到 F 交互提示：立即交互
-        if (obs.InteractionPromptVisible)
+        // 解析当前任务意图：优先使用观察快照已分类的意图，未分类时按追踪文本即时分类
+        var intent = obs.TaskIntent != CommissionIntent.Unknown
+            ? obs.TaskIntent
+            : CommissionIntentClassifier.Classify(obs.Tracker?.Text);
+        var activeTimedChallenge = CommissionIntentClassifier.IsActiveTimedChallenge(obs.Tracker?.Text);
+        var distance = obs.Tracker?.DistanceMeters;
+
+        // 2. 战斗类委托（消灭魔物、摧毁哨塔等）：已靠近目标或刚走近后直接交给自动战斗，
+        //    避免在怪堆里被掉落物/薄荷的 F 提示带偏
+        var fightJustTimedOut = obs.LastTool == "auto_fight" && obs.LastToolCode == "timeout";
+        if (intent == CommissionIntent.Combat && !fightJustTimedOut)
         {
-            return new SmartDecision("interact", new JObject(), "回退：检测到 F 交互提示");
+            var closeEnoughToFight = distance is <= CombatEngageDistanceMeters
+                || (distance == null && (CommissionIntentClassifier.HasActiveCombatObjective(obs.Tracker?.Text)
+                    || obs.Tracker?.MarkerXNormalized == null
+                    || (obs.LastTool == "walk_toward_objective"
+                        && obs.LastToolCode is "arrived" or "lost_marker")));
+            if (closeEnoughToFight)
+            {
+                return new SmartDecision(
+                    "auto_fight",
+                    new JObject { ["seconds"] = 45 },
+                    "回退：战斗类委托已接近目标，进入自动战斗");
+            }
         }
 
-        // 3. 追踪目标距离过远且上次不是传送失败：传送到目标附近
+        // 3. 主界面检测到 F 交互提示：
+        //    - 战斗类与进行中的限时倒计时忽略地面 F 提示（薄荷、晶蝶、掉落物）；
+        //    - 其他类型仅在距离 ≤20m 或距离未知时才触发交互，避免远距离路过采集物误停。
+        var allowInteract = obs.InteractionPromptVisible
+            && intent != CommissionIntent.Combat
+            && !activeTimedChallenge
+            && (distance == null || distance <= InteractMaxDistanceMeters);
+        if (allowInteract)
+        {
+            return new SmartDecision("interact", new JObject(), "回退：目标附近检测到 F 交互提示");
+        }
+
+        // 4. 追踪目标距离过远、非进行中的限时挑战且上次不是传送失败：传送到目标附近
         //    传送失败后回退为直接向追踪标记行走，避免反复开关地图浪费时间
         var teleportJustFailed = obs.LastTool == "teleport_near_objective" && obs.LastToolCode == "teleport_failed";
-        if (obs.Tracker?.DistanceMeters > 150 && !teleportJustFailed)
+        if (distance > TeleportDistanceThresholdMeters && !teleportJustFailed && !activeTimedChallenge)
         {
             return new SmartDecision("teleport_near_objective", new JObject(), "回退：追踪目标超过 150 米，传送至附近");
         }
 
-        // 4. 追踪标记可见：朝标记行走一小段时间，由技能层闭环判断到达/丢失
+        // 5. 追踪标记可见：朝标记行走，按任务类型决定是否开启冲刺与是否见 F 即停
         if (obs.Tracker?.MarkerXNormalized != null)
         {
-            return new SmartDecision("walk_toward_objective", new JObject { ["seconds"] = 8 }, "回退：向追踪标记前进");
+            var walkArgs = new JObject { ["seconds"] = 8 };
+            if (intent == CommissionIntent.TimedChallenge || distance > AutoSprintDistanceMeters)
+            {
+                walkArgs["sprint"] = true;
+            }
+            if (intent is CommissionIntent.Dialogue or CommissionIntent.Interact)
+            {
+                walkArgs["stop_on_f"] = true;
+            }
+            return new SmartDecision("walk_toward_objective", walkArgs, "回退：向追踪标记前进");
         }
 
-        // 5. 主界面且无其他信号：若已有未完成候选委托且上一步未刚尝试追踪，优先追踪委托避免死循环读页；
+        // 6. 主界面且无其他信号：若已有未完成候选委托且上一步未刚尝试追踪，优先追踪委托避免死循环读页；
         //    按 2 步周期除 2 后取模，避免在 2/4 条委托时因奇偶锁死反复选中同一条
         if (obs.UiState == SmartUiState.MainUi)
         {
@@ -62,13 +124,19 @@ public static class SmartFallbackPolicy
             return new SmartDecision("read_commissions", new JObject(), "回退：主界面读取委托进度");
         }
 
-        // 6. 大地图或冒险之证委托页：安全退出返回主界面，避免滞留在弹窗或大地图中无法推进
+        // 7. 大地图或冒险之证委托页：安全退出返回主界面，避免滞留在弹窗或大地图中无法推进
         if (obs.UiState is SmartUiState.BigMap or SmartUiState.HandbookCommission)
         {
             return new SmartDecision("return_main_ui", new JObject(), "回退：退出大地图/委托页返回主界面");
         }
 
-        // 7. 对话结束/转场瞬间可能识别为 Unknown 或 OtherUi：短暂等待后重新观察，避免直接判定失败
+        // 8. 其他带关闭按钮的弹窗界面：首次等待 2 秒容忍瞬时转场，若等待后仍滞留则主动返回主界面脱困
+        if (obs.UiState == SmartUiState.OtherUi && obs.LastTool == "wait")
+        {
+            return new SmartDecision("return_main_ui", new JObject(), "回退：等待后仍停留在其他界面，尝试关闭弹窗返回主界面");
+        }
+
+        // 9. 对话结束/转场瞬间可能识别为 Unknown 或 OtherUi：短暂等待后重新观察，避免直接判定失败
         if (obs.UiState is SmartUiState.Unknown or SmartUiState.OtherUi)
         {
             return new SmartDecision("wait", new JObject { ["seconds"] = 2 }, "回退：界面状态暂未识别，等待后重新观察");

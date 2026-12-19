@@ -71,6 +71,30 @@ public sealed class QuestMarkerDetectorTests
     }
 
     [Fact]
+    public void DetectPixelCenter_PurpleInCenterCharacterBody_IsIgnored()
+    {
+        // 屏幕中央角色本体区域（如雷电将军服饰/雷环）内的紫色块应被过滤，避免劫持转向
+        using var frame = CreateFrame();
+        DrawDiamond(frame, 640, 400, 14);
+
+        Assert.Null(QuestMarkerDetector.DetectPixelCenter(frame));
+    }
+
+    [Fact]
+    public void DetectPixelCenter_PurpleDiamondAboveHorizonCenter_IsStillDetected()
+    {
+        // 正前方地平线以上（y < 0.40）的真实远距追踪标记不应被角色屏蔽框误杀
+        using var frame = CreateFrame();
+        DrawDiamond(frame, 640, 220, 14);
+
+        var center = QuestMarkerDetector.DetectPixelCenter(frame);
+
+        Assert.NotNull(center);
+        Assert.InRange(center!.Value.X, 638, 642);
+        Assert.InRange(center.Value.Y, 218, 222);
+    }
+
+    [Fact]
     public void DetectPixelCenter_EmptyMat_ReturnsNull()
     {
         using var empty = new Mat();

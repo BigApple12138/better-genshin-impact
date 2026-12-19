@@ -42,9 +42,19 @@ public sealed class SmartLlmSession : IDisposable
     private readonly ILogger _logger;
 
     /// <summary>
+    /// 语义压缩请求使用的最大工作记忆字符数，避免压缩摘要本身失控膨胀。
+    /// </summary>
+    private const int MaxCompactedMemoryLength = 1600;
+
+    /// <summary>
     /// 允许保留的最大历史对话轮数。
     /// </summary>
     private readonly int _maxHistoryTurns;
+
+    /// <summary>
+    /// 是否在历史超限时调用 LLM 对早期对话做批量语义压缩（失败时自动降级为本地摘要裁剪）。
+    /// </summary>
+    private readonly bool _enableSemanticCompaction;
 
     /// <summary>
     /// 完整对话历史：索引 0 固定为 System 消息，其后严格保持 User/Assistant 交替。
@@ -57,9 +67,19 @@ public sealed class SmartLlmSession : IDisposable
     private readonly List<string> _pendingSystemEvents = [];
 
     /// <summary>
-    /// 被滑动窗口裁剪掉的早期轮次摘要，挂在对话前部避免丢失已完成的里程碑。
+    /// 被滑动窗口裁剪掉的早期轮次摘要（未启用语义压缩或压缩降级时使用）。
     /// </summary>
     private readonly List<string> _archivedSummaries = [];
+
+    /// <summary>
+    /// 由 LLM 语义压缩生成的结构化工作记忆（目标、已完成进度、跳过/失败记录、当前计划）。
+    /// </summary>
+    private string _compactedMemory = string.Empty;
+
+    /// <summary>
+    /// 已成功执行语义压缩的次数（供诊断与单元测试使用）。
+    /// </summary>
+    private int _compactionCount;
 
     /// <summary>
     /// 是否已释放底层客户端。
@@ -73,15 +93,18 @@ public sealed class SmartLlmSession : IDisposable
     /// <param name="systemPrompt">固定系统提示词。</param>
     /// <param name="logger">日志器。</param>
     /// <param name="maxHistoryTurns">最大保留历史对话轮数（至少 1 轮）。</param>
+    /// <param name="enableSemanticCompaction">是否在超限时启用 LLM 批量语义压缩（默认 false 保持既有单测确定性）。</param>
     public SmartLlmSession(
         IChatClient client,
         string systemPrompt,
         ILogger logger,
-        int maxHistoryTurns = DefaultMaxHistoryTurns)
+        int maxHistoryTurns = DefaultMaxHistoryTurns,
+        bool enableSemanticCompaction = false)
     {
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _maxHistoryTurns = Math.Max(1, maxHistoryTurns);
+        _enableSemanticCompaction = enableSemanticCompaction;
         _history = [new ChatMessage(ChatRole.System, systemPrompt ?? string.Empty)];
     }
 
@@ -94,6 +117,16 @@ public sealed class SmartLlmSession : IDisposable
     /// 当前会话历史中仍携带图片（<see cref="DataContent"/>）的消息数量（供测试与诊断使用）。
     /// </summary>
     public int ImageMessageCount => _history.Count(m => m.Contents.OfType<DataContent>().Any());
+
+    /// <summary>
+    /// 当前语义压缩后的工作记忆正文（未触发压缩时为空字符串）。
+    /// </summary>
+    public string CompactedMemory => _compactedMemory;
+
+    /// <summary>
+    /// 本会话已成功执行的语义压缩次数。
+    /// </summary>
+    public int CompactionCount => _compactionCount;
 
     /// <summary>
     /// 记录两次 LLM 调用之间由状态机自动执行的步骤（确定性校验或回退策略），
@@ -133,10 +166,16 @@ public sealed class SmartLlmSession : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         ct.ThrowIfCancellationRequested();
 
-        // 1. 先剥离历史消息中的旧截图，并按滑动窗口裁剪超长历史（保持 System + 严格交替的 User/Assistant），
-        //    确保本轮请求就能看到刚归档的早期摘要
+        // 1. 先剥离历史消息中的旧截图，并在历史达到窗口上限时执行 LLM 批量语义压缩（或本地降级裁剪）
         StripImagesFromHistory();
-        TrimHistoryIfNeeded();
+        if (_enableSemanticCompaction)
+        {
+            await CompactHistoryIfNeededAsync(timeout, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            TrimHistoryIfNeeded();
+        }
 
         // 2. 合并待告知模型的系统步骤与早期裁剪摘要，构造本轮完整用户文本
         var bufferedEvents = _pendingSystemEvents.Count > 0
@@ -234,20 +273,29 @@ public sealed class SmartLlmSession : IDisposable
     }
 
     /// <summary>
-    /// 构造本次发往模型的消息列表：若有被裁剪的早期摘要，动态附加到 System 消息副本中，避免污染持久化历史。
+    /// 构造本次发往模型的消息列表：若有语义压缩工作记忆或早期摘要，动态附加到 System 消息副本中，避免污染持久化历史。
     /// </summary>
     private IReadOnlyList<ChatMessage> BuildRequestMessages()
     {
-        if (_archivedSummaries.Count == 0)
+        if (string.IsNullOrWhiteSpace(_compactedMemory) && _archivedSummaries.Count == 0)
         {
             return _history;
         }
 
         var sb = new StringBuilder(_history[0].Text ?? string.Empty);
-        sb.Append("\n\n【早期轮次已压缩摘要】\n");
-        foreach (var item in _archivedSummaries)
+        if (!string.IsNullOrWhiteSpace(_compactedMemory))
         {
-            sb.Append("- ").Append(item).Append('\n');
+            sb.Append("\n\n【工作记忆（长会话自动语义压缩）】\n");
+            sb.AppendLine(_compactedMemory);
+        }
+
+        if (_archivedSummaries.Count > 0)
+        {
+            sb.Append("\n\n【早期轮次已压缩摘要】\n");
+            foreach (var item in _archivedSummaries)
+            {
+                sb.Append("- ").Append(item).Append('\n');
+            }
         }
 
         var messages = new List<ChatMessage>(_history.Count)
@@ -260,6 +308,94 @@ public sealed class SmartLlmSession : IDisposable
         }
 
         return messages;
+    }
+
+    /// <summary>
+    /// 当历史轮次达到窗口上限时，批量将最早的一半对话交给 LLM 做结构化语义压缩，
+    /// 合并进工作记忆后移除旧消息；压缩异常或超时时自动降级到本地裁剪，绝不中断主任务。
+    /// </summary>
+    private async Task CompactHistoryIfNeededAsync(TimeSpan timeout, CancellationToken ct)
+    {
+        var completedTurns = (_history.Count - 1) / 2;
+        if (completedTurns < _maxHistoryTurns)
+        {
+            return;
+        }
+
+        var turnsToCompact = Math.Max(1, completedTurns / 2);
+        var messagesToCompact = turnsToCompact * 2;
+        if (_history.Count < 1 + messagesToCompact)
+        {
+            return;
+        }
+
+        var transcript = new StringBuilder();
+        if (!string.IsNullOrWhiteSpace(_compactedMemory))
+        {
+            transcript.AppendLine("【已有工作记忆】");
+            transcript.AppendLine(_compactedMemory);
+            transcript.AppendLine();
+        }
+
+        if (_archivedSummaries.Count > 0)
+        {
+            transcript.AppendLine("【早期降级摘要】");
+            foreach (var item in _archivedSummaries)
+            {
+                transcript.Append("- ").AppendLine(item);
+            }
+
+            transcript.AppendLine();
+        }
+
+        transcript.AppendLine("【待压缩的早期操作记录】");
+        for (var i = 1; i <= messagesToCompact; i += 2)
+        {
+            var turnIndex = (i + 1) / 2;
+            var userText = Truncate((_history[i].Text ?? string.Empty).Replace('\n', ' ').Trim(), 260);
+            var assistantText = Truncate((_history[i + 1].Text ?? string.Empty).Replace('\n', ' ').Trim(), 200);
+            transcript.Append("Turn ").Append(turnIndex).Append(" 状态：").AppendLine(userText);
+            transcript.Append("Turn ").Append(turnIndex).Append(" 决策：").AppendLine(assistantText);
+        }
+
+        var compactMessages = new List<ChatMessage>
+        {
+            new(ChatRole.System,
+                "你是长会话上下文压缩器。请将「已有工作记忆」与「待压缩的早期操作记录」合并为一份简洁精准的中文工作记忆（不超过 350 字），保留：1.总目标；2.已完成事项；3.失败或跳过的事项及原因；4.当前状态与下一步计划。不要输出 JSON 或寒暄。"),
+            new(ChatRole.User, transcript.ToString()),
+        };
+
+        var compactTimeout = SmartLlmClient.ClampTimeout(timeout);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
+        {
+            timeoutCts.CancelAfter(compactTimeout);
+            var response = await _client.GetResponseAsync(
+                compactMessages,
+                new ChatOptions { Temperature = 0 },
+                timeoutCts.Token).ConfigureAwait(false);
+            var summary = (response.Text ?? string.Empty).Trim();
+            if (!string.IsNullOrWhiteSpace(summary))
+            {
+                _compactedMemory = Truncate(summary, MaxCompactedMemoryLength);
+                _archivedSummaries.Clear();
+                _compactionCount++;
+                _history.RemoveRange(1, messagesToCompact);
+                _logger.LogInformation("长会话语义压缩完成（第 {Count} 次，压缩 {Turns} 轮，剩余历史 {Remain} 条）",
+                    _compactionCount, turnsToCompact, _history.Count);
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            _logger.LogWarning(e, "长会话语义压缩失败，降级为本地滑动窗口裁剪");
+        }
+
+        TrimHistoryIfNeeded();
     }
 
     /// <summary>

@@ -690,4 +690,56 @@ public sealed class SmartAgentLoopTests
         Assert.Equal("wait", logs[5].Decision!.Split('(')[0]);
         Assert.Contains("[校验]", logs[11].Decision);
     }
+
+    [Fact]
+    public async Task RunAsync_ActiveTimedChallenge_SkipsAutomaticVerification()
+    {
+        // 限时挑战倒计时进行中（左侧含“剩余时间”），满 6 步或 auto_fight 后都不应插队读取冒险之证打断挑战
+        var readCount = 0;
+        var inChallenge = true;
+        var executed = new List<string>();
+        var decisions = new Queue<SmartDecision>(
+        [
+            MakeDecision("auto_fight", new JObject { ["seconds"] = 20 }),
+            MakeDecision("walk_toward_objective", new JObject { ["seconds"] = 8, ["sprint"] = true }),
+            MakeDecision("walk_toward_objective", new JObject { ["seconds"] = 8, ["sprint"] = true })
+        ]);
+        var loop = new SmartAgentLoop(DefaultLimits, new FakeLogger());
+
+        var result = await loop.RunAsync(
+            _ => MakeObservation(
+                commissions: readCount >= 2 ? MakeCommissions(4) : MakeCommissions(0),
+                tracker: inChallenge
+                    ? new TrackerObservation("剩余时间：58秒 抵达终点", 80, 0.5, 0.35)
+                    : new TrackerObservation("追踪", 10, 0.5, 0.35)),
+            _ => Task.FromResult<(SmartDecision?, string?)>(
+                decisions.Count > 0 ? (decisions.Dequeue(), "raw") : (MakeDecision("read_commissions"), "raw")),
+            (decision, ct) =>
+            {
+                executed.Add(decision.Tool);
+                if (decision.Tool == "read_commissions")
+                {
+                    readCount++;
+                }
+                else if (executed.Count >= 4)
+                {
+                    inChallenge = false;
+                }
+
+                return Task.FromResult(Ok());
+            },
+            null,
+            CancellationToken.None);
+
+        Assert.True(result.Success);
+        // auto_fight 紧跟在限时挑战中，没有插入校验 read_commissions，直到最后一步才读委托页完成
+        Assert.Equal(
+        [
+            "read_commissions",
+            "auto_fight",
+            "walk_toward_objective",
+            "walk_toward_objective",
+            "read_commissions"
+        ], executed);
+    }
 }

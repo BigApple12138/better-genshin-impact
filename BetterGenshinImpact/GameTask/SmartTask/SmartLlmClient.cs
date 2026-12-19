@@ -65,13 +65,15 @@ public static class SmartLlmClient
     /// <param name="systemPrompt">固定系统提示词。</param>
     /// <param name="logger">日志。</param>
     /// <param name="maxHistoryTurns">最大保留历史对话轮数。</param>
+    /// <param name="enableSemanticCompaction">是否在历史超限时启用 LLM 批量语义压缩。</param>
     /// <returns>可复用的多轮长会话实例。</returns>
     public static SmartLlmSession CreateSession(
         AllConfig config,
         string? modelNameOverride,
         string systemPrompt,
         ILogger logger,
-        int maxHistoryTurns = SmartLlmSession.DefaultMaxHistoryTurns)
+        int maxHistoryTurns = SmartLlmSession.DefaultMaxHistoryTurns,
+        bool enableSemanticCompaction = false)
     {
         ArgumentNullException.ThrowIfNull(logger);
         ResolveClientParts(config, modelNameOverride, out var provider, out var endpoint, out var apiKey, out var modelName);
@@ -88,7 +90,7 @@ public static class SmartLlmClient
             ? AutoComboBuildTask.CreateAnthropicChatClient(llm, endpoint, modelName)
             : AutoComboBuildTask.CreateOpenAiCompatibleChatClient(llm, endpoint!, modelName);
 
-        return new SmartLlmSession(client, systemPrompt, logger, maxHistoryTurns);
+        return new SmartLlmSession(client, systemPrompt, logger, maxHistoryTurns, enableSemanticCompaction);
     }
 
     /// <summary>

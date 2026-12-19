@@ -269,4 +269,17 @@ public sealed class SmartSkillTests
         Assert.False(PressKeySkill.TryResolveKey("Alt+F4", out _));
         Assert.False(PressKeySkill.TryResolveKey("", out _));
     }
+
+    [Theory]
+    [InlineData(false, 5.0, false)]
+    [InlineData(false, null, false)]
+    [InlineData(true, 10.0, true)]
+    [InlineData(true, 15.0, true)]
+    [InlineData(true, 15.1, false)]
+    [InlineData(true, 60.0, false)]
+    [InlineData(true, null, true)]
+    public void WalkTowardObjective_ShouldStopOnF_RespectsFlagAndDistance(bool stopOnF, double? distance, bool expected)
+    {
+        Assert.Equal(expected, WalkTowardObjectiveSkill.ShouldStopOnF(stopOnF, distance));
+    }
 }

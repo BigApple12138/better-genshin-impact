@@ -15,6 +15,21 @@ public partial class AutoGeniusInvokationConfig : ObservableObject
 
     [ObservableProperty] private int _sleepDelay = 0;
 
+    /// <summary>
+    /// 智能酒馆挑战单轮最多进行的对局场数。
+    /// </summary>
+    [ObservableProperty] private int _tavernMaxMatches = 10;
+
+    /// <summary>
+    /// 智能酒馆挑战是否在友好对局满星后继续挑战高难度的「认真胜负」。
+    /// </summary>
+    [ObservableProperty] private bool _tavernIncludeSeriousShowdown = false;
+
+    /// <summary>
+    /// 智能酒馆挑战单局自动打牌最长超时秒数。
+    /// </summary>
+    [ObservableProperty] private int _tavernDuelTimeoutSeconds = 420;
+
     public List<Rect> DefaultCharacterCardRects { get; set; } =
     [
         new(667, 632, 165, 282),

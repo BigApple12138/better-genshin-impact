@@ -41,9 +41,25 @@ public sealed class SmartFallbackPolicyTests
     }
 
     [Fact]
-    public void Decide_InteractionPromptVisible_ReturnsInteract()
+    public void Decide_InteractionPromptVisibleNearTarget_ReturnsInteract()
     {
-        // F 交互提示优先于追踪距离与移动
+        // 目标附近（≤20m）的 F 交互提示优先触发交互
+        var obs = MakeObservation(
+            SmartUiState.MainUi,
+            new TrackerObservation("与 NPC 对话", 8, 0.5, 0.5),
+            prompt: true);
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("interact", decision!.Tool);
+        Assert.Empty(decision.Args.Properties());
+    }
+
+    [Fact]
+    public void Decide_InteractionPromptVisibleFarFromTarget_IgnoresLootAndTeleports()
+    {
+        // 距离目标超过 20m 时路边的 F 提示多为薄荷/晶蝶，不应误按 F，应继续传送
         var obs = MakeObservation(
             SmartUiState.MainUi,
             new TrackerObservation("追踪", 500, 0.5, 0.5),
@@ -52,8 +68,92 @@ public sealed class SmartFallbackPolicyTests
         var decision = SmartFallbackPolicy.Decide(obs);
 
         Assert.NotNull(decision);
-        Assert.Equal("interact", decision!.Tool);
-        Assert.Empty(decision.Args.Properties());
+        Assert.Equal("teleport_near_objective", decision!.Tool);
+    }
+
+    [Fact]
+    public void Decide_CombatCommissionNearTarget_ReturnsAutoFightEvenWithFPrompt()
+    {
+        // 战斗类委托靠近目标时直接进入自动战斗，忽略地面掉落物 F 提示
+        var obs = MakeObservation(
+            SmartUiState.MainUi,
+            new TrackerObservation("持盾的危机 消灭所有魔物 0/5", 14, 0.5, 0.5),
+            prompt: true);
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("auto_fight", decision!.Tool);
+        Assert.Equal(45, decision.Args["seconds"]!.Value<int>());
+    }
+
+    [Fact]
+    public void Decide_ActiveTimedChallenge_SprintsAndDoesNotTeleportOrInteract()
+    {
+        // 限时挑战倒计时期间禁止传送和误按路边 F，行走时自动开启冲刺
+        var obs = MakeObservation(
+            SmartUiState.MainUi,
+            new TrackerObservation("剩余时间：62秒 抵达终点", 180, 0.5, 0.4),
+            prompt: true);
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("walk_toward_objective", decision!.Tool);
+        Assert.True(decision.Args["sprint"]!.Value<bool>());
+        Assert.Null(decision.Args["stop_on_f"]);
+    }
+
+    [Fact]
+    public void Decide_DialogueCommissionWalking_EnablesStopOnF()
+    {
+        // 对话类委托朝目标行走时启用 stop_on_f，方便靠近 NPC 停下交互
+        var obs = MakeObservation(
+            SmartUiState.MainUi,
+            new TrackerObservation("与艾琳对话", 25, 0.5, 0.4));
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("walk_toward_objective", decision!.Tool);
+        Assert.True(decision.Args["stop_on_f"]!.Value<bool>());
+    }
+
+    [Fact]
+    public void Decide_CombatInZoneWithoutDistanceMeters_ReturnsAutoFight()
+    {
+        // 进入怪区后左侧显示“消灭所有魔物 0/5”且无距离米数、上步为 read_commissions 校验时，仍应直接进战斗
+        var obs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Tracker = new TrackerObservation("持盾的危机 消灭所有魔物 0/5", null, 0.5, 0.5),
+            InteractionPromptVisible = true,
+            LastTool = "read_commissions",
+            LastToolCode = "ok"
+        };
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("auto_fight", decision!.Tool);
+        Assert.Equal(45, decision.Args["seconds"]!.Value<int>());
+    }
+
+    [Fact]
+    public void Decide_OtherUiAfterWait_ReturnsReturnMainUi()
+    {
+        // OtherUi 弹窗等待一次后仍停留在弹窗，应主动 return_main_ui 脱困
+        var obs = new GameObservation
+        {
+            UiState = SmartUiState.OtherUi,
+            LastTool = "wait",
+            LastToolCode = "ok"
+        };
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("return_main_ui", decision!.Tool);
     }
 
     [Fact]
