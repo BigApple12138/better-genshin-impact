@@ -228,4 +228,38 @@ public static class SmartArgumentReader
         }
         return (int)value;
     }
+
+    /// <summary>
+    /// 从 <paramref name="args"/> 的 <paramref name="name"/> 字段读取非空字符串（去首尾空白）；
+    /// 缺失、非字符串或空白时返回 <paramref name="fallback"/>。
+    /// </summary>
+    public static string String(JObject args, string name, string fallback = "")
+    {
+        if (args[name] is not JValue { Type: JTokenType.String } token)
+        {
+            return fallback;
+        }
+
+        var value = token.Value<string>()?.Trim();
+        return string.IsNullOrEmpty(value) ? fallback : value;
+    }
+
+    /// <summary>
+    /// 从 <paramref name="args"/> 的 <paramref name="name"/> 字段读取布尔值；
+    /// 兼容布尔字面量与 "true"/"false" 字符串，缺失或无法解析时返回 <paramref name="fallback"/>。
+    /// </summary>
+    public static bool Bool(JObject args, string name, bool fallback = false)
+    {
+        if (args[name] is not { } token)
+        {
+            return fallback;
+        }
+
+        return token.Type switch
+        {
+            JTokenType.Boolean => token.Value<bool>(),
+            JTokenType.String when bool.TryParse(token.Value<string>()?.Trim(), out var parsed) => parsed,
+            _ => fallback
+        };
+    }
 }

@@ -10,6 +10,7 @@ using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
 using BetterGenshinImpact.GameTask.SoloTask;
 using Microsoft.Extensions.Logging;
+using Newtonsoft.Json;
 
 namespace BetterGenshinImpact.GameTask.SmartTask;
 
@@ -125,6 +126,9 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
             TaskControl.Logger.LogWarning(e, "智能每日委托：创建运行日志目录失败，本次运行不记录决策日志与截图");
         }
 
+        // 创建多轮长会话：整轮运行内复用连接与对话历史，保证模型记住已尝试的策略与委托进度
+        using var llmSession = SmartLlmClient.CreateSession(_config, modelName, SmartPrompt.SystemPrompt, TaskControl.Logger);
+
         try
         {
             // 观察回调：按请求中的已运行时间反推开始时刻，供 GameObserver 换算耗时；再用请求耗时覆盖保证与循环一致
@@ -137,7 +141,7 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
                 return observation;
             }
 
-            // 决策回调：仅在循环预算内调用；截取当前画面发给 LLM，解析失败或请求失败返回 null 决策走回退
+            // 决策回调：仅在循环预算内调用；截取当前画面通过多轮长会话发给 LLM，解析失败或请求失败返回 null 决策走回退
             async Task<(SmartDecision? Decision, string? RawReply)> DecideAsync(GameObservation observation)
             {
                 // a. 开启截图时截取当前画面并压缩为 JPEG（普通异常时降级为纯文本观察，取消与停止向上抛出）
@@ -161,12 +165,11 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
                     runLogger.SaveScreenshot(observation.StepsUsed + 1, jpeg);
                 }
 
-                // c. 发起多模态决策请求；超时与请求异常由客户端转换为错误说明，用户取消向上抛出
+                // c. 通过多轮长会话发起多模态决策请求；超时与请求异常由会话回滚并转换为错误说明，用户取消向上抛出
                 var userPrompt = SmartPrompt.BuildUserPrompt(observation, registry.Names,
                     sendScreenshots && jpeg != null);
                 var timeout = TimeSpan.FromSeconds(Math.Max(0, llmTimeoutSeconds));
-                var llmResult = await SmartLlmClient.AskAsync(_config, modelName, SmartPrompt.SystemPrompt,
-                    userPrompt, jpeg, timeout, TaskControl.Logger, ct).ConfigureAwait(false);
+                var llmResult = await llmSession.AskAsync(userPrompt, jpeg, timeout, ct).ConfigureAwait(false);
                 if (llmResult.Error != null)
                 {
                     TaskControl.Logger.LogWarning("智能每日委托：LLM 请求失败（{Error}），转用确定性回退", llmResult.Error);
@@ -189,7 +192,7 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
                 var skill = registry.Find(decision.Tool);
                 if (skill == null)
                 {
-                    TaskControl.Logger.LogWarning("智能每日委托：未知工具 {Tool}", decision.Tool);
+                    TaskControl.Logger.LogWarning("智能委托：未知工具 {Tool}", decision.Tool);
                     return new SmartToolResult(false, "unknown_tool", $"未注册的工具：{decision.Tool}");
                 }
 
@@ -207,8 +210,14 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
                     result = new SmartToolResult(false, "exception", $"{decision.Tool} 执行异常：{e.Message}");
                 }
 
-                // 记录最近动作摘要，只保留最近若干条避免上下文过大
-                session.RecentActions.Add($"{decision.Tool} -> {result.Code}");
+                // 记录最近动作摘要（含参数与简短结果说明），只保留最近若干条避免上下文过大
+                var argsText = decision.Args.Count == 0
+                    ? string.Empty
+                    : decision.Args.ToString(Formatting.None);
+                var actionSummary = string.IsNullOrEmpty(argsText)
+                    ? $"{decision.Tool} -> {result.Code}: {Truncate(result.Message, 80)}"
+                    : $"{decision.Tool}({argsText}) -> {result.Code}: {Truncate(result.Message, 80)}";
+                session.RecentActions.Add(actionSummary);
                 if (session.RecentActions.Count > MaxRecentActions)
                 {
                     session.RecentActions.RemoveRange(0, session.RecentActions.Count - MaxRecentActions);
@@ -235,9 +244,10 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
                 };
             }
 
-            // 3. 运行状态机循环（完成 4/4、超时、无法决策或取消时结束）
+            // 3. 运行状态机循环（完成 4/4、超时、无法决策或取消时结束），并把系统自动步骤同步进长会话
             var result = await loop.RunAsync(Observe, DecideAsync, ExecuteAsync, log, ct,
-                logDirectory: runLogger?.RunDirectory).ConfigureAwait(false);
+                logDirectory: runLogger?.RunDirectory,
+                onSystemStep: llmSession.RecordSystemEvent).ConfigureAwait(false);
             TaskControl.Logger.LogInformation("智能每日委托结束：{Message}", result.Message);
 
             // 4. 映射循环结果：消息已包含完成数、步数、LLM 次数与日志目录

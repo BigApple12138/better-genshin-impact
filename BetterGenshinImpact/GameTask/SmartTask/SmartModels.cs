@@ -134,6 +134,11 @@ public class GameObservation
     /// 最近执行过的动作摘要列表，按时间顺序排列。
     /// </summary>
     public IReadOnlyList<string> RecentActions { get; set; } = [];
+
+    /// <summary>
+    /// 状态机检测到的卡滞警告（例如连续重复同一动作且无进展）；正常推进时为 null。
+    /// </summary>
+    public string? StuckWarning { get; set; }
 }
 
 /// <summary>

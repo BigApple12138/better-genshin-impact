@@ -7,6 +7,7 @@ using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
@@ -17,8 +18,8 @@ using Vanara.PInvoke;
 namespace BetterGenshinImpact.GameTask.SmartTask.Skills;
 
 /// <summary>
-/// walk_toward_objective：实时闭环识别蓝色追踪标记并调整视角向前行走，定时读取追踪距离判断是否到达。
-/// 视角调整与前进逻辑移植自旧自动追踪任务（AutoTrackTask）的标记跟随思路，但改用运行环境超时与延时。
+/// walk_toward_objective：实时闭环识别紫色追踪标记并调整视角向前行走，定时读取追踪距离、F 交互提示与对话界面判断是否到达；
+/// 丢标记时先旋转视角扫视一圈，距离停滞时尝试跳跃脱困。
 /// </summary>
 public sealed class WalkTowardObjectiveSkill : ISmartSkill
 {
@@ -43,9 +44,15 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     private const int LoopDelayMs = 120;
 
     /// <summary>
-    /// 未找到蓝色追踪标记的累计次数上限，达到后判定标记丢失。
+    /// 未找到紫色追踪标记的累计次数上限，达到后先尝试扫视，仍未找到则判定标记丢失。
     /// </summary>
     private const int LostMarkerThreshold = 3;
+
+    /// <summary>
+    /// 丢标记时水平扫视一圈的分段步数与单步鼠标水平移动量。
+    /// </summary>
+    private const int ScanSweepSteps = 8;
+    private const int ScanSweepMoveX = 360;
 
     /// <summary>
     /// 两次读取追踪距离之间的间隔（毫秒）。
@@ -56,6 +63,11 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     /// 判定到达目标的追踪距离阈值（米）。
     /// </summary>
     private const double ArriveDistanceMeters = 5.0;
+
+    /// <summary>
+    /// 行走中判定距离停滞触发跳跃脱困的间隔（毫秒）。
+    /// </summary>
+    private const double JumpUnstuckIntervalMs = 2200;
 
     /// <summary>
     /// 按 V 重新开启任务追踪后等待标记出现的延时（毫秒）。
@@ -76,7 +88,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     public string Name => "walk_toward_objective";
 
     /// <inheritdoc />
-    public string Description => "朝当前追踪标记调整视角并向前行走；参数 seconds 为持续时间（1~15，默认 8）。结果码：arrived / progressed / lost_marker / timeout。";
+    public string Description => "朝当前追踪标记调整视角并向前行走，自动检测 F 提示与对话提前结束，丢标记时会环视寻找；参数 seconds 为持续时间（1~15，默认 8）。结果码：arrived / progressed / lost_marker / timeout。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
@@ -98,7 +110,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
         {
             ct.ThrowIfCancellationRequested();
 
-            // 1. 看不到蓝色追踪标记时先按 V 重新开启任务追踪
+            // 1. 看不到紫色追踪标记时先按 V 重新开启任务追踪
             if (!HasBlueTrackPoint(runtime))
             {
                 InputHub.Foreground.SimulateAction(GIActions.QuestNavigation);
@@ -109,22 +121,37 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             var totalMs = seconds * 1000;
             var wDown = false;
             var lostCount = 0;
+            var scannedForMarker = false;
             double? initialDistance = null;
             double? lastDistance = null;
+            double? lastProgressDistance = null;
+            var lastProgressMs = 0d;
+            var lastJumpMs = 0d;
             var nextDistanceCheckMs = 0d;
 
             try
             {
-                // 2. 限时闭环：截屏找标记 → 调整视角 → 趋于对齐时按住 W 前进
+                // 2. 限时闭环：先检对话/F 提示 → 截屏找标记 → 调整视角 → 趋于对齐时按住 W 前进
                 while (stopwatch.Elapsed.TotalMilliseconds < totalMs)
                 {
                     ct.ThrowIfCancellationRequested();
                     using var ra = runtime.CaptureToRectArea();
+
+                    // 2.1 已进入对话或出现 F 交互提示：立刻视为到达，避免冲过 NPC 或忽略交互
+                    if (Bv.IsInTalkUi(ra))
+                    {
+                        return new SmartToolResult(true, "arrived", "行走过程中已进入对话界面，停止前进");
+                    }
+                    if (Bv.FindF(ra))
+                    {
+                        return new SmartToolResult(true, "arrived", "行走过程中已检测到 F 交互提示，停止前进");
+                    }
+
                     var centerX = FindBlueTrackPointCenterX(ra);
 
                     if (centerX == null)
                     {
-                        // 标记不存在累计达到上限即判定丢失，停止前进
+                        // 标记不存在：先松开前进键，达到阈值时先水平扫视一圈寻找背后目标，仍找不到再判丢失
                         lostCount++;
                         if (wDown)
                         {
@@ -134,11 +161,23 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
 
                         if (lostCount >= LostMarkerThreshold)
                         {
-                            return new SmartToolResult(false, "lost_marker", $"累计 {lostCount} 次未找到蓝色追踪标记，停止前进");
+                            if (!scannedForMarker)
+                            {
+                                scannedForMarker = true;
+                                var foundDuringSweep = await SweepForMarkerAsync(runtime, ct).ConfigureAwait(false);
+                                if (foundDuringSweep)
+                                {
+                                    lostCount = 0;
+                                    continue;
+                                }
+                            }
+
+                            return new SmartToolResult(false, "lost_marker", $"累计 {lostCount} 次且环视一周后仍未找到紫色追踪标记，停止前进");
                         }
                     }
                     else
                     {
+                        lostCount = 0;
                         // 按标记与画面中心的水平偏差调整视角，趋于对齐时按住 W 前进
                         var (moveX, aligned) = ComputeSteering(centerX.Value, ra.Width);
                         if (moveX != 0)
@@ -158,7 +197,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         }
                     }
 
-                    // 3. 每 500ms 读取一次追踪距离：≤5m 判定到达，并记录初始/最终距离用于判断是否有推进
+                    // 3. 每 500ms 读取一次追踪距离：≤5m 判定到达，并检测距离停滞尝试跳跃脱困
                     var elapsedMs = stopwatch.Elapsed.TotalMilliseconds;
                     if (elapsedMs >= nextDistanceCheckMs)
                     {
@@ -171,6 +210,19 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             if (distance <= ArriveDistanceMeters)
                             {
                                 return new SmartToolResult(true, "arrived", $"已到达目标附近（追踪距离 {distance:0.#}m）");
+                            }
+
+                            if (lastProgressDistance == null || distance < lastProgressDistance.Value - 1.0)
+                            {
+                                lastProgressDistance = distance;
+                                lastProgressMs = elapsedMs;
+                            }
+                            else if (wDown && elapsedMs - lastProgressMs >= JumpUnstuckIntervalMs
+                                     && elapsedMs - lastJumpMs >= JumpUnstuckIntervalMs)
+                            {
+                                // 距离长时间未缩短，按空格跳跃尝试越过矮墙或石块
+                                InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_SPACE);
+                                lastJumpMs = elapsedMs;
                             }
                         }
                     }
@@ -240,5 +292,28 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     private static double? FindBlueTrackPointCenterX(ImageRegion ra)
     {
         return QuestMarkerDetector.FindPixelCenter(ra)?.X;
+    }
+
+    /// <summary>
+    /// 丢失追踪标记时水平旋转视角扫视一周，寻找视野外（如角色背后）的紫色追踪标记。
+    /// </summary>
+    /// <param name="runtime">运行环境。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>扫视过程中重新找到标记、F 提示或进入对话返回 true，否则返回 false。</returns>
+    private static async Task<bool> SweepForMarkerAsync(GameRuntime runtime, CancellationToken ct)
+    {
+        for (var i = 0; i < ScanSweepSteps; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            InputHub.Foreground.Mouse.MoveMouseBy(ScanSweepMoveX, 0);
+            await runtime.Delay(LoopDelayMs, ct).ConfigureAwait(false);
+            using var scanRa = runtime.CaptureToRectArea();
+            if (FindBlueTrackPointCenterX(scanRa) != null || Bv.FindF(scanRa) || Bv.IsInTalkUi(scanRa))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

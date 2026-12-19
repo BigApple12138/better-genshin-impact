@@ -44,19 +44,34 @@ public static class SmartFallbackPolicy
             return new SmartDecision("walk_toward_objective", new JObject { ["seconds"] = 8 }, "回退：向追踪标记前进");
         }
 
-        // 5. 主界面且无其他信号：重新读取委托页刷新进度
+        // 5. 主界面且无其他信号：若已有未完成候选委托且上一步未刚尝试追踪，优先追踪委托避免死循环读页
         if (obs.UiState == SmartUiState.MainUi)
         {
+            if (obs.Commissions is { Recognized: true, Entries.Count: > 0 }
+                && obs.LastTool != "track_commission")
+            {
+                var entry = obs.Commissions.Entries[Math.Abs(obs.StepsUsed) % obs.Commissions.Entries.Count];
+                return new SmartDecision(
+                    "track_commission",
+                    new JObject { ["index"] = entry.Index },
+                    $"回退：主界面无追踪标记，尝试追踪候选委托 [{entry.Name}]");
+            }
+
             return new SmartDecision("read_commissions", new JObject(), "回退：主界面读取委托进度");
         }
 
-        // 6. 对话结束/转场瞬间可能识别为 Unknown 或 OtherUi：短暂等待后重新观察，避免直接判定失败
+        // 6. 大地图或冒险之证委托页：安全退出返回主界面，避免滞留在弹窗或大地图中无法推进
+        if (obs.UiState is SmartUiState.BigMap or SmartUiState.HandbookCommission)
+        {
+            return new SmartDecision("return_main_ui", new JObject(), "回退：退出大地图/委托页返回主界面");
+        }
+
+        // 7. 对话结束/转场瞬间可能识别为 Unknown 或 OtherUi：短暂等待后重新观察，避免直接判定失败
         if (obs.UiState is SmartUiState.Unknown or SmartUiState.OtherUi)
         {
             return new SmartDecision("wait", new JObject { ["seconds"] = 2 }, "回退：界面状态暂未识别，等待后重新观察");
         }
 
-        // 7. 大地图/委托页等界面无法确定性推进，交给模型决定
         return null;
     }
 }

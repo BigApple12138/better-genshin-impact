@@ -22,7 +22,10 @@ public sealed class SmartSkillTests
         "auto_dialogue",
         "auto_fight",
         "attack",
-        "wait"
+        "wait",
+        "return_main_ui",
+        "click_point",
+        "press_key"
     ];
 
     [Fact]
@@ -245,5 +248,25 @@ public sealed class SmartSkillTests
         Assert.False(embedded.AutoReExploreEnabled);
         // 默认配置保持关闭，不影响其他自定义配置场景
         Assert.False(new AutoSkipConfig().LoadBuiltInKeywords);
+    }
+
+    [Fact]
+    public void ClickPoint_MapNormalizedToPixel_MapsAndClampsCorrectly()
+    {
+        Assert.Equal((0, 0), ClickPointSkill.MapNormalizedToPixel(0, 0, 1920, 1080));
+        Assert.Equal((1919, 1079), ClickPointSkill.MapNormalizedToPixel(1000, 1000, 1920, 1080));
+        Assert.Equal((960, 540), ClickPointSkill.MapNormalizedToPixel(500, 500, 1920, 1080));
+        Assert.Equal((0, 1079), ClickPointSkill.MapNormalizedToPixel(-50, 1500, 1920, 1080));
+    }
+
+    [Fact]
+    public void PressKey_TryResolveKey_AcceptsWhitelistAndRejectsUnsafeKeys()
+    {
+        Assert.True(PressKeySkill.TryResolveKey("Escape", out _));
+        Assert.True(PressKeySkill.TryResolveKey("space", out _));
+        Assert.True(PressKeySkill.TryResolveKey("f", out _));
+        Assert.False(PressKeySkill.TryResolveKey("F3", out _));
+        Assert.False(PressKeySkill.TryResolveKey("Alt+F4", out _));
+        Assert.False(PressKeySkill.TryResolveKey("", out _));
     }
 }

@@ -86,8 +86,8 @@ public sealed class SmartAgentLoopTests
                 if (decision.Tool == "read_commissions")
                 {
                     readCount++;
-                    // 第 1 次（初始）与第 2 次（track 后校验）为 0/4，第 3 次（对话后校验）为 4/4
-                    currentCommissions = readCount >= 3 ? MakeCommissions(4) : MakeCommissions(0);
+                    // 第 1 次（初始）为 0/4，第 2 次（auto_dialogue 结束后的校验）为 4/4；track_commission 后不再强制校验
+                    currentCommissions = readCount >= 2 ? MakeCommissions(4) : MakeCommissions(0);
                 }
 
                 return Task.FromResult(Ok());
@@ -99,7 +99,7 @@ public sealed class SmartAgentLoopTests
         Assert.False(result.Partial);
         Assert.False(result.TimedOut);
         Assert.Equal(4, result.DoneCount);
-        Assert.Equal(7, result.Steps);
+        Assert.Equal(6, result.Steps);
         Assert.Equal(4, result.LlmCalls);
         Assert.Null(result.LogDirectory);
         Assert.Contains("4/4", result.Message);
@@ -107,29 +107,26 @@ public sealed class SmartAgentLoopTests
         [
             "read_commissions",
             "track_commission",
-            "read_commissions",
             "walk_toward_objective",
             "interact",
             "auto_dialogue",
             "read_commissions"
         ], executed);
-        Assert.Equal(7, requests.Count);
+        Assert.Equal(6, requests.Count);
         Assert.Equal(1, requests[0].Steps);
         Assert.Equal(0, requests[0].LlmCalls);
         Assert.Equal("ok", requests[0].LastToolResult?.Code);
 
         // 每一步都记日志，校验读取带 [校验] 标记，LLM 步带原始回复
-        Assert.Equal(7, logs.Count);
-        Assert.Equal([1, 2, 3, 4, 5, 6, 7], logs.Select(entry => entry.Step).ToList());
+        Assert.Equal(6, logs.Count);
+        Assert.Equal([1, 2, 3, 4, 5, 6], logs.Select(entry => entry.Step).ToList());
         Assert.Null(logs[0].LlmReply);
         Assert.Contains("read_commissions", logs[0].Decision);
         Assert.Equal(rawReply, logs[1].LlmReply);
         Assert.Contains("track_commission", logs[1].Decision);
-        Assert.Null(logs[2].LlmReply);
-        Assert.Contains("[校验]", logs[2].Decision);
-        Assert.Contains("read_commissions", logs[6].Decision);
-        Assert.Contains("[校验]", logs[6].Decision);
-        Assert.Contains("ok", logs[6].ToolResult);
+        Assert.Contains("read_commissions", logs[5].Decision);
+        Assert.Contains("[校验]", logs[5].Decision);
+        Assert.Contains("ok", logs[5].ToolResult);
         Assert.All(logs, entry => Assert.True(entry.ElapsedSeconds >= 0));
     }
 
@@ -240,7 +237,7 @@ public sealed class SmartAgentLoopTests
 
         var result = await loop.RunAsync(
             _ => MakeObservation(
-                commissions: readCount >= 3 ? MakeCommissions(4) : MakeCommissions(0),
+                commissions: readCount >= 2 ? MakeCommissions(4) : MakeCommissions(0),
                 tracker: trackerVisible ? new TrackerObservation("跟随目标", 20, 0.5, 0.4) : null),
             _ =>
             {
@@ -272,16 +269,15 @@ public sealed class SmartAgentLoopTests
         [
             "read_commissions",
             "track_commission",
-            "read_commissions",
             "walk_toward_objective",
             "read_commissions"
         ], executed);
-        Assert.Equal(5, logs.Count);
-        Assert.Equal("raw", logs[3].LlmReply);
-        Assert.Contains("walk_toward_objective", logs[3].Decision);
-        Assert.Null(logs[4].LlmReply);
-        Assert.Contains("[回退]", logs[4].Decision);
-        Assert.Contains("read_commissions", logs[4].Decision);
+        Assert.Equal(4, logs.Count);
+        Assert.Equal("raw", logs[2].LlmReply);
+        Assert.Contains("walk_toward_objective", logs[2].Decision);
+        Assert.Null(logs[3].LlmReply);
+        Assert.Contains("[回退]", logs[3].Decision);
+        Assert.Contains("read_commissions", logs[3].Decision);
     }
 
     [Fact]
@@ -370,7 +366,7 @@ public sealed class SmartAgentLoopTests
         var loop = new SmartAgentLoop(DefaultLimits, new FakeLogger());
 
         var result = await loop.RunAsync(
-            _ => MakeObservation(SmartUiState.BigMap, MakeCommissions(0)),
+            _ => MakeObservation((SmartUiState)999, MakeCommissions(0)),
             _ => Task.FromResult<(SmartDecision?, string?)>((null, "乱码")),
             (decision, ct) =>
             {
@@ -389,7 +385,6 @@ public sealed class SmartAgentLoopTests
         Assert.Equal(0, result.DoneCount);
         Assert.Equal("logs/run-fail", result.LogDirectory);
         Assert.Contains("无法继续决策", result.Message);
-        Assert.Contains("BigMap", result.Message);
         Assert.Equal(["read_commissions"], executed);
         Assert.Single(logs);
     }

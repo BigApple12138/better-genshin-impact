@@ -58,6 +58,40 @@ public static class SmartLlmClient
     }
 
     /// <summary>
+    /// 创建一个绑定单次任务生命周期的多轮长会话客户端；配置不完整时抛出异常（调用方应先用 <see cref="ValidateConfiguration"/> 校验）。
+    /// </summary>
+    /// <param name="config">配置根。</param>
+    /// <param name="modelNameOverride">可选的模型覆盖（通常取智能委托配置的模型名）；留空使用自动连招配置里的模型。</param>
+    /// <param name="systemPrompt">固定系统提示词。</param>
+    /// <param name="logger">日志。</param>
+    /// <param name="maxHistoryTurns">最大保留历史对话轮数。</param>
+    /// <returns>可复用的多轮长会话实例。</returns>
+    public static SmartLlmSession CreateSession(
+        AllConfig config,
+        string? modelNameOverride,
+        string systemPrompt,
+        ILogger logger,
+        int maxHistoryTurns = SmartLlmSession.DefaultMaxHistoryTurns)
+    {
+        ArgumentNullException.ThrowIfNull(logger);
+        ResolveClientParts(config, modelNameOverride, out var provider, out var endpoint, out var apiKey, out var modelName);
+
+        var llm = new AutoComboBuildConfig
+        {
+            Provider = provider,
+            PlanningLlmEndpoint = endpoint?.ToString() ?? string.Empty,
+            ApiKey = apiKey,
+            ModelName = modelName,
+        };
+
+        var client = provider == AutoComboLlmProvider.Anthropic
+            ? AutoComboBuildTask.CreateAnthropicChatClient(llm, endpoint, modelName)
+            : AutoComboBuildTask.CreateOpenAiCompatibleChatClient(llm, endpoint!, modelName);
+
+        return new SmartLlmSession(client, systemPrompt, logger, maxHistoryTurns);
+    }
+
+    /// <summary>
     /// 发起一次 LLM 决策请求：系统提示词 + 用户提示词，可选附带一张 JPEG 截图。
     /// </summary>
     /// <param name="config">配置根。</param>

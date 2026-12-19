@@ -117,7 +117,8 @@ public sealed class SmartAgentLoop
         Action<SmartLogEntry>? log,
         CancellationToken ct,
         Func<TimeSpan>? elapsed = null,
-        string? logDirectory = null)
+        string? logDirectory = null,
+        Action<string>? onSystemStep = null)
     {
         ArgumentNullException.ThrowIfNull(observe);
         ArgumentNullException.ThrowIfNull(decide);
@@ -134,6 +135,10 @@ public sealed class SmartAgentLoop
         var doneCount = 0;
         var stepsSinceVerification = 0;
         SmartToolResult? lastResult = null;
+        string? lastActionSignature = null;
+        var consecutiveSameAction = 0;
+        double? lastKnownDistance = null;
+        var stepsWithoutDistanceProgress = 0;
 
         _logger.LogDebug("智能委托状态机开始：MaxLlmCalls={MaxLlmCalls}，MaxMinutes={MaxMinutes}，PlanOnly={PlanOnly}",
             maxLlmCalls, _limits.MaxMinutes, _limits.PlanOnly);
@@ -162,7 +167,47 @@ public sealed class SmartAgentLoop
                 Math.Round(Math.Max(0d, clock().TotalSeconds), 3)));
         }
 
-        // 执行一个步骤：调用工具（空结果兜底）→ 计步 → 观察 → 记日志
+        // 更新卡滞计数并在检测到重复停滞时写入 StuckWarning，逼迫长会话中的 LLM 切换策略
+        void UpdateStuckState(SmartDecision decision, SmartToolResult result, GameObservation observation)
+        {
+            var signature = $"{decision.Tool}:{decision.Args.ToString(Formatting.None)}";
+            if (signature == lastActionSignature && (!result.Success || decision.Tool is "wait" or "walk_toward_objective" or "read_commissions" or "track_commission"))
+            {
+                consecutiveSameAction++;
+            }
+            else
+            {
+                lastActionSignature = signature;
+                consecutiveSameAction = 1;
+            }
+
+            var currentDistance = observation.Tracker?.DistanceMeters;
+            if (currentDistance != null && lastKnownDistance != null && currentDistance.Value >= lastKnownDistance.Value - 1.0)
+            {
+                stepsWithoutDistanceProgress++;
+            }
+            else if (currentDistance != null)
+            {
+                stepsWithoutDistanceProgress = 0;
+            }
+            if (currentDistance != null)
+            {
+                lastKnownDistance = currentDistance;
+            }
+
+            if (consecutiveSameAction >= 2)
+            {
+                observation.StuckWarning =
+                    $"已连续 {consecutiveSameAction} 次执行相同操作 {decision.Tool}({decision.Args.ToString(Formatting.None)}) 且结果仍为 {result.Code}，请立刻切换策略（例如改用 click_point 直接点击画面按钮、press_key 脱困、return_main_ui 或切换其他委托）。";
+            }
+            else if (stepsWithoutDistanceProgress >= 3)
+            {
+                observation.StuckWarning =
+                    $"追踪距离已连续 {stepsWithoutDistanceProgress} 步未缩短（当前 {currentDistance:0.#}m），可能被地形阻挡或界面卡住，请结合截图改用 teleport_near_objective、press_key（如 Space/A/D 绕障）或 click_point。";
+            }
+        }
+
+        // 执行一个步骤：调用工具（空结果兜底）→ 计步 → 观察 → 卡滞更新 → 记日志
         async Task<GameObservation> ExecuteStepAsync(
             SmartDecision decision,
             string? rawReply,
@@ -175,7 +220,17 @@ public sealed class SmartAgentLoop
             steps++;
             stepsSinceVerification++;
             var observation = ObserveCurrent();
-            EmitLog(observation, rawReply, FormatDecision(decision, tag), FormatToolResult(result));
+            UpdateStuckState(decision, result, observation);
+            var decisionText = FormatDecision(decision, tag);
+            var toolResultText = FormatToolResult(result);
+            EmitLog(observation, rawReply, decisionText, toolResultText);
+
+            // 非 LLM 发起的确定性步骤（如初始读取、自动校验、回退策略）同步告知长会话，避免上下文断层
+            if (!string.IsNullOrEmpty(tag) || rawReply == null)
+            {
+                onSystemStep?.Invoke($"第 {steps} 步 {decisionText} => {toolResultText}");
+            }
+
             return observation;
         }
 
@@ -294,9 +349,10 @@ public sealed class SmartAgentLoop
                 }
             }
 
-            // 3.3 自动校验：关键工具结束后，或距上次读取委托页满 6 步时，确定性重新读取委托页；
+            // 3.3 自动校验：关键完成类工具（对话/战斗）结束后，或距上次读取委托页满 6 步时，确定性重新读取委托页；
+            //     不再在 track_commission 后立刻强制读取，避免刚追踪完又开关冒险之证并覆盖 LastToolMessage。
             //     仅在主界面执行，避免在对话等界面按 ESC 返回主界面破坏对话（交由下一轮决策重新观察）
-            var keyToolFinished = decision.Tool is "auto_dialogue" or "auto_fight" or "track_commission";
+            var keyToolFinished = decision.Tool is "auto_dialogue" or "auto_fight";
             if (!keyToolFinished && stepsSinceVerification < VerificationIntervalSteps)
             {
                 continue;

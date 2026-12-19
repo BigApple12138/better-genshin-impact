@@ -24,7 +24,7 @@ public sealed class SmartSkillRegistry
     /// </summary>
     public SmartSkillRegistry()
     {
-        // 技能均为无状态对象，可安全跨多次执行复用；白名单顺序与设计文档表格一致
+        // 技能均为无状态对象，可安全跨多次执行复用；前 9 项为高层确定性技能，后 3 项为通用逃生舱工具
         _all = new ISmartSkill[]
         {
             new ReadCommissionsSkill(),
@@ -35,7 +35,10 @@ public sealed class SmartSkillRegistry
             new AutoDialogueSkill(),
             new AutoFightSkill(),
             new AttackSkill(),
-            new WaitSkill()
+            new WaitSkill(),
+            new ReturnMainUiSkill(),
+            new ClickPointSkill(),
+            new PressKeySkill()
         };
         Names = _all.Select(skill => skill.Name).ToList().AsReadOnly();
         _byName = _all.ToDictionary(skill => skill.Name, StringComparer.Ordinal);

@@ -159,12 +159,39 @@ public sealed class SmartFallbackPolicyTests
     [Theory]
     [InlineData(SmartUiState.BigMap)]
     [InlineData(SmartUiState.HandbookCommission)]
-    public void Decide_BlockingUiStatesWithoutSignals_ReturnsNull(SmartUiState ui)
+    public void Decide_BlockingUiStatesWithoutSignals_ReturnsReturnMainUi(SmartUiState ui)
     {
-        // 大地图/委托页等界面无法确定性推进，交给模型决定
+        // 大地图/委托页卡住时确定性回退到 return_main_ui，避免返回 null 导致状态机直接中止
         var obs = MakeObservation(ui);
 
-        Assert.Null(SmartFallbackPolicy.Decide(obs));
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("return_main_ui", decision!.Tool);
+        Assert.Empty(decision.Args.Properties());
+    }
+
+    [Fact]
+    public void Decide_MainUiWithKnownCommissionsAndNoMarker_TracksNextCommission()
+    {
+        // 主界面无追踪标记但已知候选委托列表时，优先回退到 track_commission 而不是死循环 read_commissions
+        var obs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Commissions = new CommissionList(
+                true,
+                1,
+                4,
+                [new CommissionEntry(0, "攀高危险", "攀高危险"), new CommissionEntry(1, "圆滚滚的大团骚乱", "圆滚滚的大团骚乱")],
+                "每日委托奖励 1/4"),
+            StepsUsed = 1
+        };
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("track_commission", decision!.Tool);
+        Assert.Equal(1, decision.Args["index"]!.Value<int>());
     }
 
     [Fact]
