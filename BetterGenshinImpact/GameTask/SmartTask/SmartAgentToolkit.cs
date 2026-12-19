@@ -65,9 +65,24 @@ public sealed class SmartDuplicateActionGuard
     private const int DefaultRepeatThreshold = 3;
 
     /// <summary>
+    /// 用于检测 2~3 步往返死循环（A→B→A→B 或 A→B→C→A→B→C）的最近签名窗口上限。
+    /// </summary>
+    private const int RecentHistoryCapacity = 8;
+
+    /// <summary>
+    /// click_point 坐标分桶网格大小（归一化 0~1000 坐标）：按 20 网格粗分，容忍视觉微抖且避免 15 网格跨桶边界漏检。
+    /// </summary>
+    private const int ClickBucketSize = 20;
+
+    /// <summary>
     /// 连续重复阈值。
     /// </summary>
     private readonly int _repeatThreshold;
+
+    /// <summary>
+    /// 最近执行的规范化动作签名滑动窗口。
+    /// </summary>
+    private readonly List<string> _recentSignatures = new();
 
     /// <summary>
     /// 上一次动作的规范化签名。
@@ -92,7 +107,7 @@ public sealed class SmartDuplicateActionGuard
     /// 记录一次决策并返回可选的纠偏提示文本。
     /// </summary>
     /// <param name="decision">刚执行的模型决策。</param>
-    /// <returns>达到重复阈值时返回给模型看的中文纠偏提示，否则返回 null。</returns>
+    /// <returns>达到重复阈值或检测到往返死循环时返回给模型看的中文纠偏提示，否则返回 null。</returns>
     public string? Observe(SmartDecision decision)
     {
         ArgumentNullException.ThrowIfNull(decision);
@@ -117,16 +132,69 @@ public sealed class SmartDuplicateActionGuard
             _consecutiveCount = 1;
         }
 
+        _recentSignatures.Add(signature);
+        if (_recentSignatures.Count > RecentHistoryCapacity)
+        {
+            _recentSignatures.RemoveAt(0);
+        }
+
         if (_consecutiveCount >= _repeatThreshold)
         {
             return $"你已连续 {_consecutiveCount} 次执行相同或相近区域的操作 {signature}，界面可能未响应或坐标有偏差。请先调用 ocr_screen 确认目标按钮的精确归一化坐标，或改用 scroll / drag_point / press_key，不要继续重复盲点。";
+        }
+
+        var cyclePeriod = DetectCyclePeriod(_recentSignatures);
+        if (cyclePeriod > 0)
+        {
+            var cycleDesc = string.Join(" → ", _recentSignatures.Skip(_recentSignatures.Count - cyclePeriod));
+            return $"检测到你正在重复 {cyclePeriod} 步往返死循环（{cycleDesc}），说明当前点击路径或界面判断有误。请立刻停止往返操作，先调用 ocr_screen 确认画面文字与精确归一化坐标，或按 Escape 退出当前界面后重新判断。";
         }
 
         return null;
     }
 
     /// <summary>
-    /// 构造动作签名：对 click_point 按 15 网格粗分桶，避免 1~10 格的视觉微抖绕过重复检测。
+    /// 检测最近动作序列尾部是否形成周期为 2（A→B→A→B）或 3（A→B→C→A→B→C）的往返循环。
+    /// </summary>
+    /// <param name="history">最近的动作签名序列。</param>
+    /// <returns>命中循环时返回周期长度（2 或 3），否则返回 0。</returns>
+    private static int DetectCyclePeriod(IReadOnlyList<string> history)
+    {
+        for (var period = 2; period <= 3; period++)
+        {
+            if (history.Count < period * 2)
+            {
+                continue;
+            }
+
+            var start = history.Count - period * 2;
+            var allEqual = true;
+            var hasDistinct = false;
+            for (var i = 0; i < period; i++)
+            {
+                if (!string.Equals(history[start + i], history[start + period + i], StringComparison.Ordinal))
+                {
+                    allEqual = false;
+                    break;
+                }
+
+                if (i > 0 && !string.Equals(history[start + i], history[start], StringComparison.Ordinal))
+                {
+                    hasDistinct = true;
+                }
+            }
+
+            if (allEqual && hasDistinct)
+            {
+                return period;
+            }
+        }
+
+        return 0;
+    }
+
+    /// <summary>
+    /// 构造动作签名：对 click_point 按 20 网格粗分桶，避免 1~10 格的视觉微抖或跨桶边界绕过重复检测。
     /// </summary>
     /// <param name="decision">模型决策。</param>
     /// <returns>用于重复比较的规范化签名。</returns>
@@ -138,7 +206,7 @@ public sealed class SmartDuplicateActionGuard
             var y = SmartArgumentReader.Int(decision.Args, "y", 0, 1000, -1);
             if (x >= 0 && y >= 0)
             {
-                return $"click_point:bucket({x / 15},{y / 15})";
+                return $"click_point:bucket({x / ClickBucketSize},{y / ClickBucketSize})";
             }
         }
 
@@ -147,11 +215,12 @@ public sealed class SmartDuplicateActionGuard
     }
 
     /// <summary>
-    /// 重置重复计数（例如取得实质进展后调用）。
+    /// 重置重复计数与循环窗口（例如取得实质进展后调用）。
     /// </summary>
     public void Reset()
     {
         _lastSignature = null;
         _consecutiveCount = 0;
+        _recentSignatures.Clear();
     }
 }

@@ -419,6 +419,36 @@ public class SmartTavernChallengeTests
     }
 
     /// <summary>
+    /// 在两个动作之间反复往返（A→B→A→B，例如误点菜单项与关闭面板循环）时，SmartDuplicateActionGuard 应触发纠偏提示。
+    /// </summary>
+    [Fact]
+    public void DuplicateActionGuard_TwoStepPingPongCycle_TriggersNudge()
+    {
+        var guard = new SmartDuplicateActionGuard(repeatThreshold: 3);
+
+        Assert.Null(guard.Observe(new SmartDecision("click_point", new JObject { ["x"] = 772, ["y"] = 384 }, "误点牌手等级")));
+        Assert.Null(guard.Observe(new SmartDecision("click_point", new JObject { ["x"] = 972, ["y"] = 228 }, "关闭面板")));
+        Assert.Null(guard.Observe(new SmartDecision("click_point", new JObject { ["x"] = 776, ["y"] = 388 }, "再次误点牌手等级")));
+        var nudge = guard.Observe(new SmartDecision("click_point", new JObject { ["x"] = 976, ["y"] = 232 }, "再次关闭面板"));
+
+        Assert.NotNull(nudge);
+        Assert.Contains("2 步往返死循环", nudge);
+        Assert.Contains("ocr_screen", nudge);
+    }
+
+    /// <summary>
+    /// 系统提示词应明确禁止在小王子菜单误用 auto_dialogue，并明确区分 0/1 认真胜负卡片。
+    /// </summary>
+    [Fact]
+    public void SystemPrompt_ContainsSeriousShowdownAndMenuOcrRules()
+    {
+        Assert.Contains("严禁在与小王子对话选菜单时调用 auto_dialogue", SmartTavernPrompt.SystemPrompt);
+        Assert.Contains("ocr_screen", SmartTavernPrompt.SystemPrompt);
+        Assert.Contains("0/1", SmartTavernPrompt.SystemPrompt);
+        Assert.Contains("红盾星标", SmartTavernPrompt.SystemPrompt);
+    }
+
+    /// <summary>
     /// 结果映射应正确区分成功、达到上限部分完成与无进度失败。
     /// </summary>
     [Fact]

@@ -230,14 +230,48 @@ public sealed class SmartTavernChallengeLoop
     private readonly ILogger _logger;
 
     /// <summary>
-    /// 创建智能酒馆挑战循环。
+    /// 日志与总结中显示的任务名（如「智能酒馆挑战」或「智能七日历练」）。
+    /// </summary>
+    private readonly string _taskDisplayName;
+
+    /// <summary>
+    /// 记录目标战果的内置工具名（如 record_boss_result 或 record_guest_result）。
+    /// </summary>
+    private readonly string _recordToolName;
+
+    /// <summary>
+    /// 记录目标战果工具的目标参数名（如 boss 或 guest）。
+    /// </summary>
+    private readonly string _recordTargetArgName;
+
+    /// <summary>
+    /// 日志与提示中显示的目标类别名（如 Boss 或 来客）。
+    /// </summary>
+    private readonly string _targetDisplayName;
+
+    /// <summary>
+    /// 创建智能七圣召唤挑战循环。
     /// </summary>
     /// <param name="limits">运行限制配置。</param>
     /// <param name="logger">日志器。</param>
-    public SmartTavernChallengeLoop(SmartTavernLimits limits, ILogger logger)
+    /// <param name="taskDisplayName">任务显示名称，默认「智能酒馆挑战」。</param>
+    /// <param name="recordToolName">记录目标结果的工具名，默认 record_boss_result。</param>
+    /// <param name="recordTargetArgName">记录目标结果的参数名，默认 boss。</param>
+    /// <param name="targetDisplayName">目标类别显示名，默认 Boss。</param>
+    public SmartTavernChallengeLoop(
+        SmartTavernLimits limits,
+        ILogger logger,
+        string taskDisplayName = "智能酒馆挑战",
+        string recordToolName = ToolRecordBossResult,
+        string recordTargetArgName = "boss",
+        string targetDisplayName = "Boss")
     {
         _limits = limits ?? throw new ArgumentNullException(nameof(limits));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _taskDisplayName = string.IsNullOrWhiteSpace(taskDisplayName) ? "智能酒馆挑战" : taskDisplayName;
+        _recordToolName = string.IsNullOrWhiteSpace(recordToolName) ? ToolRecordBossResult : recordToolName;
+        _recordTargetArgName = string.IsNullOrWhiteSpace(recordTargetArgName) ? "boss" : recordTargetArgName;
+        _targetDisplayName = string.IsNullOrWhiteSpace(targetDisplayName) ? "Boss" : targetDisplayName;
     }
 
     /// <summary>
@@ -294,7 +328,7 @@ public sealed class SmartTavernChallengeLoop
             if (elapsed >= TimeSpan.FromMinutes(maxMinutes))
             {
                 var summary = $"已达到最长运行时间上限（{maxMinutes} 分钟），本轮共打牌 {matchesPlayed} 场（正常结束 {matchesSucceeded} 场）";
-                _logger.LogInformation("智能酒馆挑战：{Summary}", summary);
+                _logger.LogInformation("{Task}：{Summary}", _taskDisplayName, summary);
                 return BuildResult(SmartTavernLoopOutcome.LimitReached, summary, matchesPlayed, matchesSucceeded,
                     stepsUsed, llmCallsUsed, completedBosses, skippedBosses);
             }
@@ -302,7 +336,7 @@ public sealed class SmartTavernChallengeLoop
             if (maxLlmCalls > 0 && llmCallsUsed >= maxLlmCalls)
             {
                 var summary = $"已达到 LLM 决策次数上限（{maxLlmCalls} 次），本轮共打牌 {matchesPlayed} 场（正常结束 {matchesSucceeded} 场）";
-                _logger.LogInformation("智能酒馆挑战：{Summary}", summary);
+                _logger.LogInformation("{Task}：{Summary}", _taskDisplayName, summary);
                 return BuildResult(SmartTavernLoopOutcome.LimitReached, summary, matchesPlayed, matchesSucceeded,
                     stepsUsed, llmCallsUsed, completedBosses, skippedBosses);
             }
@@ -310,15 +344,15 @@ public sealed class SmartTavernChallengeLoop
             if (matchesPlayed >= maxMatches && postLimitCleanupSteps >= MaxPostLimitCleanupSteps)
             {
                 var summary = $"已达到本轮最大挑战场数上限（{matchesPlayed}/{maxMatches} 场，正常结束 {matchesSucceeded} 场）";
-                _logger.LogInformation("智能酒馆挑战：{Summary}", summary);
+                _logger.LogInformation("{Task}：{Summary}", _taskDisplayName, summary);
                 return BuildResult(SmartTavernLoopOutcome.MaxMatchesReached, summary, matchesPlayed, matchesSucceeded,
                     stepsUsed, llmCallsUsed, completedBosses, skippedBosses);
             }
 
             if (maxStepsWithoutProgress > 0 && stepsWithoutProgress >= maxStepsWithoutProgress)
             {
-                var summary = $"连续 {stepsWithoutProgress} 步未进入新牌局或推进 Boss 进度，判定界面卡死并停止（已完成 {matchesSucceeded}/{matchesPlayed} 场）";
-                _logger.LogWarning("智能酒馆挑战：{Summary}", summary);
+                var summary = $"连续 {stepsWithoutProgress} 步未进入新牌局或推进 {_targetDisplayName} 进度，判定界面卡死并停止（已完成 {matchesSucceeded}/{matchesPlayed} 场）";
+                _logger.LogWarning("{Task}：{Summary}", _taskDisplayName, summary);
                 return BuildResult(SmartTavernLoopOutcome.NoDecision, summary, matchesPlayed, matchesSucceeded,
                     stepsUsed, llmCallsUsed, completedBosses, skippedBosses);
             }
@@ -359,7 +393,7 @@ public sealed class SmartTavernChallengeLoop
                 if (consecutiveFailures >= MaxConsecutiveDecisionFailures)
                 {
                     var summary = $"连续 {consecutiveFailures} 次未能获得有效 LLM 决策，任务停止（已完成 {matchesSucceeded}/{matchesPlayed} 场）";
-                    _logger.LogWarning("智能酒馆挑战：{Summary}", summary);
+                    _logger.LogWarning("{Task}：{Summary}", _taskDisplayName, summary);
                     return BuildResult(SmartTavernLoopOutcome.NoDecision, summary, matchesPlayed, matchesSucceeded,
                         stepsUsed, llmCallsUsed, completedBosses, skippedBosses);
                 }
@@ -378,7 +412,7 @@ public sealed class SmartTavernChallengeLoop
                 var reasonCode = SmartArgumentReader.String(decision.Args, "reason") ?? "all_completed";
                 var modelSummary = SmartArgumentReader.String(decision.Args, "summary");
                 var summary = string.IsNullOrWhiteSpace(modelSummary)
-                    ? $"智能酒馆挑战结束（{reasonCode}）：本轮共打牌 {matchesPlayed} 场（正常结束 {matchesSucceeded} 场），完成 {completedBosses.Count} 个 Boss，跳过 {skippedBosses.Count} 个 Boss"
+                    ? $"{_taskDisplayName}结束（{reasonCode}）：本轮共打牌 {matchesPlayed} 场（正常结束 {matchesSucceeded} 场），完成 {completedBosses.Count} 个{_targetDisplayName}，跳过 {skippedBosses.Count} 个{_targetDisplayName}"
                     : modelSummary;
 
                 logStep?.Invoke(new SmartLogEntry(
@@ -395,7 +429,7 @@ public sealed class SmartTavernChallengeLoop
                         ? SmartTavernLoopOutcome.MaxMatchesReached
                         : SmartTavernLoopOutcome.Completed);
 
-                _logger.LogInformation("智能酒馆挑战：{Summary}", summary);
+                _logger.LogInformation("{Task}：{Summary}", _taskDisplayName, summary);
                 return BuildResult(outcome, summary, matchesPlayed, matchesSucceeded,
                     stepsUsed, llmCallsUsed, completedBosses, skippedBosses);
             }
@@ -412,7 +446,7 @@ public sealed class SmartTavernChallengeLoop
                 {
                     currentPlan = planText.Length <= 400 ? planText : planText[..400] + "...";
                     lastResult = new SmartToolResult(true, "plan_updated", "已更新工作计划");
-                    _logger.LogInformation("智能酒馆挑战：更新计划 -> {Plan}", currentPlan);
+                    _logger.LogInformation("{Task}：更新计划 -> {Plan}", _taskDisplayName, currentPlan);
                 }
 
                 lastTool = decision.Tool;
@@ -433,16 +467,18 @@ public sealed class SmartTavernChallengeLoop
                 continue;
             }
 
-            // 2. 记录 Boss 战果/跳过名单
-            if (string.Equals(decision.Tool, ToolRecordBossResult, StringComparison.Ordinal))
+            // 2. 记录目标（Boss / 来客）战果或跳过名单
+            if (string.Equals(decision.Tool, _recordToolName, StringComparison.Ordinal))
             {
-                var boss = SmartArgumentReader.String(decision.Args, "boss");
+                var boss = SmartArgumentReader.String(decision.Args, _recordTargetArgName)
+                    ?? SmartArgumentReader.String(decision.Args, "boss")
+                    ?? SmartArgumentReader.String(decision.Args, "guest");
                 var bossOutcome = SmartArgumentReader.String(decision.Args, "outcome") ?? "completed";
                 var note = SmartArgumentReader.String(decision.Args, "note") ?? string.Empty;
 
                 if (string.IsNullOrWhiteSpace(boss))
                 {
-                    lastResult = new SmartToolResult(false, "invalid_args", "record_boss_result 缺少 boss 名称");
+                    lastResult = new SmartToolResult(false, "invalid_args", $"{_recordToolName} 缺少 {_recordTargetArgName} 名称");
                     stepsWithoutProgress++;
                     var invalidNudge = duplicateGuard.Observe(decision);
                     if (invalidNudge != null)
@@ -461,7 +497,7 @@ public sealed class SmartTavernChallengeLoop
                         var added = AddUnique(skippedBosses, trimmedBoss);
                         changed = removed || added;
                         lastResult = changed
-                            ? new SmartToolResult(true, "boss_skipped", $"已将「{trimmedBoss}」加入跳过名单{(string.IsNullOrWhiteSpace(note) ? "" : "：" + note)}")
+                            ? new SmartToolResult(true, "target_skipped", $"已将「{trimmedBoss}」加入跳过名单{(string.IsNullOrWhiteSpace(note) ? "" : "：" + note)}")
                             : new SmartToolResult(true, "already_recorded", $"「{trimmedBoss}」已在跳过名单中，无需重复记录");
                     }
                     else
@@ -470,13 +506,13 @@ public sealed class SmartTavernChallengeLoop
                         var added = AddUnique(completedBosses, trimmedBoss);
                         changed = removed || added;
                         lastResult = changed
-                            ? new SmartToolResult(true, "boss_completed", $"已记录完成「{trimmedBoss}」{(string.IsNullOrWhiteSpace(note) ? "" : "：" + note)}")
+                            ? new SmartToolResult(true, "target_completed", $"已记录完成「{trimmedBoss}」{(string.IsNullOrWhiteSpace(note) ? "" : "：" + note)}")
                             : new SmartToolResult(true, "already_recorded", $"「{trimmedBoss}」已在完成名单中，无需重复记录");
                     }
 
                     if (changed)
                     {
-                        _logger.LogInformation("智能酒馆挑战：{Detail}", lastResult.Message);
+                        _logger.LogInformation("{Task}：{Detail}", _taskDisplayName, lastResult.Message);
                     }
 
                     // 仅首次记录某 Boss 时重置无进展计数；重复记录或反复在 completed/skipped 之间切换不重置，防止绕过卡死熔断
@@ -519,14 +555,14 @@ public sealed class SmartTavernChallengeLoop
             if (matchesPlayed >= maxMatches && string.Equals(decision.Tool, ToolPlayTcgDuel, StringComparison.Ordinal))
             {
                 var summary = $"已达到本轮最大挑战场数上限（{matchesPlayed}/{maxMatches} 场，正常结束 {matchesSucceeded} 场）";
-                _logger.LogInformation("智能酒馆挑战：{Summary}", summary);
+                _logger.LogInformation("{Task}：{Summary}", _taskDisplayName, summary);
                 return BuildResult(SmartTavernLoopOutcome.MaxMatchesReached, summary, matchesPlayed, matchesSucceeded,
                     stepsUsed, llmCallsUsed, completedBosses, skippedBosses);
             }
 
             // 4. 执行普通游戏技能
-            _logger.LogInformation("智能酒馆挑战：第 {Step} 步 -> {Tool}（{Reason}）",
-                stepsUsed, decision.Tool, decision.Reason ?? "无说明");
+            _logger.LogInformation("{Task}：第 {Step} 步 -> {Tool}（{Reason}）",
+                _taskDisplayName, stepsUsed, decision.Tool, decision.Reason ?? "无说明");
 
             lastTool = decision.Tool;
             lastResult = await executeSkillAsync(decision, ct).ConfigureAwait(false);
@@ -534,7 +570,7 @@ public sealed class SmartTavernChallengeLoop
             var duplicateNudge = duplicateGuard.Observe(decision);
             if (duplicateNudge != null)
             {
-                _logger.LogWarning("智能酒馆挑战：检测到连续重复动作，已向长会话注入自纠偏提示");
+                _logger.LogWarning("{Task}：检测到连续重复或往返死循环动作，已向长会话注入自纠偏提示", _taskDisplayName);
                 recordSystemEvent?.Invoke(duplicateNudge);
             }
 
@@ -553,7 +589,7 @@ public sealed class SmartTavernChallengeLoop
                     consecutiveDuelFailures++;
                     if (consecutiveDuelFailures >= 2)
                     {
-                        recordSystemEvent?.Invoke("自动打牌已连续失败或超时 2 次，建议退出当前对局并用 record_boss_result(outcome=\"skipped\") 跳过当前 Boss，切换到下一个未满星关卡。");
+                        recordSystemEvent?.Invoke($"自动打牌已连续失败或超时 2 次，建议退出当前对局并用 {_recordToolName}(outcome=\"skipped\") 跳过当前{_targetDisplayName}，切换到下一个目标。");
                     }
                 }
 
