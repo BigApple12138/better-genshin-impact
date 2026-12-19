@@ -1,0 +1,79 @@
+using BetterGenshinImpact.GameTask.SmartTask;
+using OpenCvSharp;
+
+namespace BetterGenshinImpact.UnitTest.GameTaskTests.SmartTaskTests;
+
+/// <summary>
+/// 紫色任务追踪标记检测器的纯逻辑测试（用合成图像验证颜色/尺寸/区域过滤）。
+/// </summary>
+public sealed class QuestMarkerDetectorTests
+{
+    /// <summary>
+    /// 追踪标记紫色（BGR，对应截图采样 RGB 195,154,255）。
+    /// </summary>
+    private static readonly Scalar MarkerPurpleBgr = new(255, 154, 195);
+
+    /// <summary>
+    /// 构造深色背景的合成游戏画面。
+    /// </summary>
+    private static Mat CreateFrame()
+    {
+        var mat = new Mat(720, 1280, MatType.CV_8UC3, new Scalar(42, 32, 24));
+        return mat;
+    }
+
+    /// <summary>
+    /// 在指定中心绘制一个菱形色块，模拟追踪目标标记。
+    /// </summary>
+    private static void DrawDiamond(Mat mat, int centerX, int centerY, int radius)
+    {
+        var points = new[]
+        {
+            new Point(centerX, centerY - radius),
+            new Point(centerX + radius, centerY),
+            new Point(centerX, centerY + radius),
+            new Point(centerX - radius, centerY)
+        };
+        Cv2.FillPoly(mat, [points], MarkerPurpleBgr, LineTypes.AntiAlias);
+    }
+
+    [Fact]
+    public void DetectPixelCenter_PurpleDiamondInPlayArea_ReturnsCenter()
+    {
+        using var frame = CreateFrame();
+        DrawDiamond(frame, 240, 315, 14);
+
+        var center = QuestMarkerDetector.DetectPixelCenter(frame);
+
+        Assert.NotNull(center);
+        Assert.InRange(center!.Value.X, 238, 242);
+        Assert.InRange(center.Value.Y, 313, 317);
+    }
+
+    [Fact]
+    public void DetectPixelCenter_DiamondInsideMinimap_IsIgnored()
+    {
+        // 小地图内部的紫色图标不是主界面追踪标记
+        using var frame = CreateFrame();
+        DrawDiamond(frame, 100, 80, 12);
+
+        Assert.Null(QuestMarkerDetector.DetectPixelCenter(frame));
+    }
+
+    [Fact]
+    public void DetectPixelCenter_TooLargePurpleHudIcon_IsRejected()
+    {
+        // 元素爆发等右侧 HUD 紫色圆形图标尺寸远大于标记，应被尺寸过滤拒绝
+        using var frame = CreateFrame();
+        Cv2.Circle(frame, new Point(820, 560), 32, MarkerPurpleBgr, -1);
+
+        Assert.Null(QuestMarkerDetector.DetectPixelCenter(frame));
+    }
+
+    [Fact]
+    public void DetectPixelCenter_EmptyMat_ReturnsNull()
+    {
+        using var empty = new Mat();
+        Assert.Null(QuestMarkerDetector.DetectPixelCenter(empty));
+    }
+}

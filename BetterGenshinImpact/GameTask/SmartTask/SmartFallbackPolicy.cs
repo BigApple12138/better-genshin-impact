@@ -30,8 +30,10 @@ public static class SmartFallbackPolicy
             return new SmartDecision("interact", new JObject(), "回退：检测到 F 交互提示");
         }
 
-        // 3. 追踪目标距离过远：传送到目标附近
-        if (obs.Tracker?.DistanceMeters > 150)
+        // 3. 追踪目标距离过远且上次不是传送失败：传送到目标附近
+        //    传送失败后回退为直接向追踪标记行走，避免反复开关地图浪费时间
+        var teleportJustFailed = obs.LastTool == "teleport_near_objective" && obs.LastToolCode == "teleport_failed";
+        if (obs.Tracker?.DistanceMeters > 150 && !teleportJustFailed)
         {
             return new SmartDecision("teleport_near_objective", new JObject(), "回退：追踪目标超过 150 米，传送至附近");
         }

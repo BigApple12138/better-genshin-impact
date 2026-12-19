@@ -157,4 +157,19 @@ public sealed class SmartDecisionParserTests
         Assert.Equal(10, SmartArgumentReader.Int(args, "big", 1, 10, 2));
         Assert.Equal(1, SmartArgumentReader.Int(args, "nbig", 1, 10, 2));
     }
+
+    [Fact]
+    public void Parse_MultipleJsonObjects_ReturnsFirstValidDecision()
+    {
+        // 模型偶尔连续输出多个 JSON 对象（实测出现过），应取第一个合法决策而不是整段解析失败
+        var reply =
+            "{\"tool\":\"walk_toward_objective\",\"args\":{\"seconds\":3},\"reason\":\"先靠近\"}\n\n" +
+            "{\"tool\":\"walk_toward_objective\",\"args\":{},\"reason\":\"重复输出\"}";
+
+        var decision = SmartDecisionParser.Parse(reply, new HashSet<string> { "walk_toward_objective", "wait" });
+
+        Assert.NotNull(decision);
+        Assert.Equal("walk_toward_objective", decision!.Tool);
+        Assert.Equal(3, SmartArgumentReader.Int(decision.Args, "seconds", 1, 15, 8));
+    }
 }

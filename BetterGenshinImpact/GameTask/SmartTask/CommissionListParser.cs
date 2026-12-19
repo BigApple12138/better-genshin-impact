@@ -86,13 +86,19 @@ public static class CommissionListParser
     }
 
     /// <summary>
-    /// 提取委托进度：优先在含标题标签的行里匹配，否则找首个独立成行的 x/y。
+    /// 提取委托进度：优先在含标题标签的行里匹配，否则找独立成行的 x/y。
+    /// 委托页同时存在“本周砺行进度 0/5”等其它计数，因此优先采用分母为当日委托总数（4）的结果；
+    /// 没有 x/4 时才退回首个可用计数，避免把周进度误当成每日委托进度。
     /// </summary>
     private static bool TryParseProgress(IReadOnlyList<string> lines, string dailyRewardsLabel, out int done, out int total)
     {
         done = 0;
         total = 0;
+        var hasFallback = false;
+        var fallbackDone = 0;
+        var fallbackTotal = 0;
 
+        // 1. 标题行（含“每日委托奖励”标签）优先
         if (!string.IsNullOrEmpty(dailyRewardsLabel))
         {
             foreach (var line in lines)
@@ -102,13 +108,26 @@ public static class CommissionListParser
                     continue;
                 }
                 var titled = ProgressPattern.Match(line);
-                if (titled.Success)
+                if (!titled.Success || !TrySet(titled, out var d, out var t))
                 {
-                    return TrySet(titled, out done, out total);
+                    continue;
+                }
+                if (t == DefaultTotal)
+                {
+                    done = d;
+                    total = t;
+                    return true;
+                }
+                if (!hasFallback)
+                {
+                    hasFallback = true;
+                    fallbackDone = d;
+                    fallbackTotal = t;
                 }
             }
         }
 
+        // 2. 标题行未命中分母 4 时，扫描独立进度行（同样优先分母 4，并排除“本周”周进度行）
         foreach (var line in lines)
         {
             if (string.IsNullOrEmpty(line))
@@ -116,13 +135,43 @@ public static class CommissionListParser
                 continue;
             }
             var standalone = StandaloneProgressPattern.Match(line);
-            if (standalone.Success)
+            if (!standalone.Success || !TrySet(standalone, out var d, out var t))
             {
-                return TrySet(standalone, out done, out total);
+                continue;
+            }
+            if (t == DefaultTotal)
+            {
+                done = d;
+                total = t;
+                return true;
+            }
+            if (!hasFallback && !IsWeeklyProgressLine(line))
+            {
+                hasFallback = true;
+                fallbackDone = d;
+                fallbackTotal = t;
             }
         }
 
+        if (hasFallback)
+        {
+            done = fallbackDone;
+            total = fallbackTotal;
+            return true;
+        }
         return false;
+    }
+
+    /// <summary>
+    /// 判断独立进度行是否属于周进度（如“本周砺行进度 0/5”），避免误当每日委托进度。
+    /// </summary>
+    /// <param name="line">OCR 行文本。</param>
+    /// <returns>是周进度行返回 true。</returns>
+    private static bool IsWeeklyProgressLine(string line)
+    {
+        return line.Contains("本周", StringComparison.Ordinal)
+               || line.Contains("周", StringComparison.Ordinal)
+               || line.Contains("weekly", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

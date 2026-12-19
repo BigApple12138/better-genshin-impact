@@ -179,4 +179,25 @@ public sealed class CommissionListParserTests
         Assert.True(list.Recognized);
         Assert.Equal(["SomeCommission"], list.Entries.Select(e => e.Name).ToArray());
     }
+
+    [Fact]
+    public void Parse_WeeklyProgressBeforeDaily_UsesDailyFourProgress()
+    {
+        // 实机委托页顶部存在“本周砺行进度 0/5”，若 OCR 把标题和数字分行，不能把周进度当成每日委托进度
+        string[] lines =
+        [
+            "本周砺行进度",
+            "0/5",
+            "每日委托奖励",
+            "0/4",
+            "持盾的危机",
+            "临危受命"
+        ];
+
+        var list = CommissionListParser.Parse(lines, string.Join("\n", lines), RewardsLabel, ClaimedLabel);
+
+        Assert.True(list.Recognized);
+        Assert.Equal(0, list.DoneCount);
+        Assert.Equal(4, list.Total);
+    }
 }

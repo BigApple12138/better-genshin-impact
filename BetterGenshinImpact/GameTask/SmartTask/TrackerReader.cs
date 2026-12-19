@@ -112,16 +112,13 @@ public sealed class TrackerReader
 
         var distance = ParseDistance(text);
 
-        // 3. 定位蓝色追踪标记并归一化其中心坐标（以整帧宽高为基准）
+        // 3. 定位追踪目标标记（紫色菱形任务标记）并归一化其中心坐标（以整帧宽高为基准）
         double? markerX = null;
         double? markerY = null;
-        using (var markerRa = ra.Find(ElementRecognition.Get("BlueTrackPoint", ra)))
+        if (ra.Width > 0 && ra.Height > 0 && QuestMarkerDetector.FindPixelCenter(ra) is { } markerCenter)
         {
-            if (markerRa.IsExist() && ra.Width > 0 && ra.Height > 0)
-            {
-                markerX = (markerRa.X + markerRa.Width / 2.0) / ra.Width;
-                markerY = (markerRa.Y + markerRa.Height / 2.0) / ra.Height;
-            }
+            markerX = markerCenter.X / (double)ra.Width;
+            markerY = markerCenter.Y / (double)ra.Height;
         }
 
         // 4. 文本与标记都未找到视为当前没有追踪信息

@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Numerics;
 using System.Text.RegularExpressions;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.GameTask.SmartTask;
@@ -37,7 +39,7 @@ public static class SmartDecisionParser
 
         try
         {
-            // 去掉 Markdown 代码围栏，再截取第一个 { 到最后一个 } 之间的 JSON 对象
+            // 去掉 Markdown 代码围栏，先截取第一个 { 到最后一个 } 之间的单对象 JSON 尝试解析
             var cleaned = CodeFencePattern.Replace(reply, "");
             var start = cleaned.IndexOf('{');
             var end = cleaned.LastIndexOf('}');
@@ -46,38 +48,100 @@ public static class SmartDecisionParser
                 return null;
             }
 
-            var root = JObject.Parse(cleaned[start..(end + 1)]);
-
-            // 工具名必须是字符串、非空且在调用方给定的白名单内
-            if (root["tool"] is not JValue { Type: JTokenType.String } toolToken)
+            try
             {
-                return null;
+                var root = JObject.Parse(cleaned[start..(end + 1)]);
+                if (TryBuildDecision(root, allowedTools, out var single))
+                {
+                    return single;
+                }
             }
-            var tool = toolToken.Value<string>()?.Trim();
-            if (string.IsNullOrEmpty(tool) || !allowedTools.Contains(tool))
+            catch (JsonException)
             {
-                return null;
-            }
-
-            // 参数必须是对象，否则视为空参数
-            var args = root["args"] as JObject ?? new JObject();
-
-            // 理由只作为日志/提示数据，截断避免异常长文本
-            var reason = root["reason"] is JValue { Type: JTokenType.String } reasonToken
-                ? reasonToken.Value<string>() ?? ""
-                : "";
-            if (reason.Length > MaxReasonLength)
-            {
-                reason = reason[..MaxReasonLength];
+                // 模型偶尔连续输出多个 JSON 对象；单对象切片解析失败时按多内容流式解析
             }
 
-            return new SmartDecision(tool, args, reason);
+            // 兼容模型重复/连续输出多个 JSON 对象：按顺序读取，返回第一个合法决策
+            using var stringReader = new StringReader(cleaned);
+            using var reader = new JsonTextReader(stringReader) { SupportMultipleContent = true };
+            while (true)
+            {
+                try
+                {
+                    if (!reader.Read())
+                    {
+                        break;
+                    }
+                }
+                catch (JsonReaderException)
+                {
+                    break;
+                }
+
+                if (reader.TokenType != JsonToken.StartObject)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var root = JObject.Load(reader);
+                    if (TryBuildDecision(root, allowedTools, out var decision))
+                    {
+                        return decision;
+                    }
+                }
+                catch (JsonReaderException)
+                {
+                    break;
+                }
+            }
+
+            return null;
         }
         catch (Exception)
         {
             // 非法 JSON、类型异常等一律视为无效决策
             return null;
         }
+    }
+
+    /// <summary>
+    /// 校验并构造单个 JSON 对象的决策：工具名必须是非空字符串且在白名单内，参数要求为对象。
+    /// </summary>
+    /// <param name="root">待校验的 JSON 对象。</param>
+    /// <param name="allowedTools">允许调用的工具白名单。</param>
+    /// <param name="decision">解析成功的决策。</param>
+    /// <returns>合法返回 true，否则返回 false。</returns>
+    private static bool TryBuildDecision(JObject root, IReadOnlySet<string> allowedTools, out SmartDecision? decision)
+    {
+        decision = null;
+
+        // 工具名必须是字符串、非空且在调用方给定的白名单内
+        if (root["tool"] is not JValue { Type: JTokenType.String } toolToken)
+        {
+            return false;
+        }
+        var tool = toolToken.Value<string>()?.Trim();
+        if (string.IsNullOrEmpty(tool) || !allowedTools.Contains(tool))
+        {
+            return false;
+        }
+
+        // 参数必须是对象，否则视为空参数
+        var args = root["args"] as JObject ?? new JObject();
+
+        // 理由只作为日志/提示数据，截断避免异常长文本
+        var reason = root["reason"] is JValue { Type: JTokenType.String } reasonToken
+            ? reasonToken.Value<string>() ?? ""
+            : "";
+        if (reason.Length > MaxReasonLength)
+        {
+            reason = reason[..MaxReasonLength];
+        }
+
+        decision = new SmartDecision(tool, args, reason);
+        return true;
     }
 }
 

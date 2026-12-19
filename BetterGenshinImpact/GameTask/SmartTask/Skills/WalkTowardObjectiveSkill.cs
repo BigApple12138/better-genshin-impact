@@ -233,13 +233,12 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     }
 
     /// <summary>
-    /// 在当前截图中查找蓝色追踪标记并返回其中心横坐标。
+    /// 在当前截图中查找紫色追踪目标标记并返回其中心横坐标。
     /// </summary>
     /// <param name="ra">整帧截图区域。</param>
     /// <returns>标记中心横坐标；未找到时返回 null。</returns>
     private static double? FindBlueTrackPointCenterX(ImageRegion ra)
     {
-        using var markerRa = ra.Find(ElementRecognition.Get("BlueTrackPoint", ra));
-        return markerRa.IsExist() ? markerRa.X + markerRa.Width / 2.0 : null;
+        return QuestMarkerDetector.FindPixelCenter(ra)?.X;
     }
 }

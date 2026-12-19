@@ -174,4 +174,22 @@ public sealed class SmartFallbackPolicyTests
     {
         Assert.Throws<ArgumentNullException>(() => SmartFallbackPolicy.Decide(null!));
     }
+
+    [Fact]
+    public void Decide_TeleportJustFailed_FallsBackToWalk()
+    {
+        // 传送刚刚失败时不再立刻重复传送，改向追踪标记行走，避免反复开关地图
+        var obs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Tracker = new TrackerObservation("追踪", 500, 0.5, 0.5),
+            LastTool = "teleport_near_objective",
+            LastToolCode = "teleport_failed"
+        };
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("walk_toward_objective", decision!.Tool);
+    }
 }

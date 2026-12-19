@@ -70,6 +70,8 @@ public sealed class ReadCommissionsSkill : ISmartSkill
             });
             TaskControl.Logger.LogInformation("智能委托：读取委托页 {Done}/{Total}，候选 {Count} 条",
                 list.DoneCount, list.Total, list.Entries.Count);
+            TaskControl.Logger.LogInformation("智能委托：委托页 OCR 摘录：{Text}",
+                Excerpt(capture.OcrText.Replace('\n', '|'), MaxOcrExcerptLength));
             return new SmartToolResult(true, "ok",
                 $"已读取每日委托进度 {list.DoneCount}/{list.Total}，候选委托 {list.Entries.Count} 条", data);
         }

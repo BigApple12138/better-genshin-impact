@@ -33,7 +33,7 @@ public sealed record CommissionPageCapture(CommissionList List, string OcrText, 
 /// </summary>
 /// <param name="Index">候选序号，与 <see cref="CommissionEntry.Index"/> 对齐。</param>
 /// <param name="Text">该行的 OCR 文本。</param>
-/// <param name="Region">该行在画面中的区域，供点击使用；调用方负责释放其持有的图像内存。</param>
+/// <param name="Region">该行右侧“追踪”图钉按钮的可点击区域；调用方负责释放其持有的图像内存。</param>
 public sealed record ObservedCommissionRow(int Index, string Text, ImageRegion Region);
 
 /// <summary>
@@ -214,7 +214,20 @@ public sealed class CommissionPageReader
                             }
 
                             usedRegions.Add(i);
-                            rows.Add(new ObservedCommissionRow(entry.Index, regions[i].Text.Trim(), regions[i].ToImageRegion()));
+                            // 点击目标改为行右侧的“追踪”图钉按钮：旧实现点击 OCR 文本行不会切换追踪目标。
+                            // 图钉按钮在委托页内容区右侧边缘附近（1080P 下约在帧宽 - 365px 处），垂直对齐委托文本行中心。
+                            var frameScale = ra.Height / 1080.0;
+                            var pinCenterX = ra.Width - (int)Math.Round(365 * frameScale);
+                            var pinCenterY = regions[i].Y + regions[i].Height / 2;
+                            var halfSize = Math.Max(6, (int)Math.Round(12 * frameScale));
+                            var pinRect = ClampToImage(
+                                new Rect(pinCenterX - halfSize, pinCenterY - halfSize, halfSize * 2, halfSize * 2),
+                                ra.Width, ra.Height);
+                            if (pinRect.Width <= 0 || pinRect.Height <= 0)
+                            {
+                                continue;
+                            }
+                            rows.Add(new ObservedCommissionRow(entry.Index, regions[i].Text.Trim(), ra.DeriveCrop(pinRect)));
                             break;
                         }
                     }

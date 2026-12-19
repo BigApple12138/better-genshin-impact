@@ -82,7 +82,7 @@ public sealed class TrackCommissionSkill : ISmartSkill
 
             // 3. 点击目标行并等待追踪生效
             var clickedText = target.Text.Trim();
-            TaskControl.Logger.LogInformation("智能委托：点击委托行 [{Text}]（index={Index}）", clickedText, index);
+            TaskControl.Logger.LogInformation("智能委托：点击委托行 [{Text}] 的追踪按钮（index={Index}）", clickedText, index);
             target.Region.Click();
             await runtime.Delay(AfterClickDelayMs, ct);
             await runtime.Delay(TrackWaitDelayMs, ct);
@@ -99,14 +99,16 @@ public sealed class TrackCommissionSkill : ISmartSkill
             }
 
             // 5. 读取追踪信息，更新会话中最近追踪的委托名；追踪文本为空时退回点击的行文本
+            string? trackedText;
             using (var mainCapture = runtime.CaptureToRectArea())
             {
                 var observation = new TrackerReader().Read(mainCapture);
-                var trackedText = observation?.Text?.Trim();
+                trackedText = observation?.Text?.Trim();
                 session.LastTrackedName = string.IsNullOrEmpty(trackedText) ? clickedText : trackedText;
             }
 
-            return new SmartToolResult(true, "ok", $"已点击并追踪委托 [{clickedText}]");
+            return new SmartToolResult(true, "ok",
+                $"已点击委托 [{clickedText}] 的追踪按钮；当前追踪：{(string.IsNullOrEmpty(trackedText) ? "未识别到追踪文本" : trackedText)}");
         }
         catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
         {
