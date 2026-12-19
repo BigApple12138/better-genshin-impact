@@ -50,7 +50,13 @@ public static class SmartFallbackPolicy
             return new SmartDecision("read_commissions", new JObject(), "回退：主界面读取委托进度");
         }
 
-        // 6. 其他界面（大地图、未知、加载等）无法确定性推进
+        // 6. 对话结束/转场瞬间可能识别为 Unknown 或 OtherUi：短暂等待后重新观察，避免直接判定失败
+        if (obs.UiState is SmartUiState.Unknown or SmartUiState.OtherUi)
+        {
+            return new SmartDecision("wait", new JObject { ["seconds"] = 2 }, "回退：界面状态暂未识别，等待后重新观察");
+        }
+
+        // 7. 大地图/委托页等界面无法确定性推进，交给模型决定
         return null;
     }
 }

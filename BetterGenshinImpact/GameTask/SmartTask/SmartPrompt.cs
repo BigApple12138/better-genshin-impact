@@ -23,7 +23,8 @@ public static class SmartPrompt
         "5. 无法推进时使用 wait 等待重试，或在 reason 中说明卡住原因；不要尝试打开商城、祈愿，或出售、购买、消耗原石/脆弱树脂。\n" +
         "6. 不要输出解释、Markdown 代码块或 JSON 之外的任何文字。\n" +
         "7. 同一工具返回失败（如 teleport_failed）后不要原样重复调用；最多重试一次，之后必须换策略：teleport_near_objective 失败后改用 walk_toward_objective；walk 长时间超时/无法接近时改用 track_commission 重新确认追踪或 interact/auto_dialogue/auto_fight。\n" +
-        "8. track_commission 返回的“当前追踪”文字若与点击的委托不符，说明追踪未切换：不要直接前往旧目标，应重新 track_commission 或先 read_commissions 确认委托列表。";
+        "8. track_commission 返回的“当前追踪”文字若与点击的委托不符，说明该按钮没有切换追踪目标：不要反复调用 track_commission，直接按当前追踪目标继续执行（它通常也是另一条未完成的每日委托），完成后再处理其它委托。\n" +
+        "9. 界面状态为 Unknown/OtherUi（如对话刚结束、转场中）时不代表卡死，可先 wait 1~2 秒再观察；靠近 NPC 后若没有追踪标记但距离很近，直接 interact 进入对话。";
 
     /// <summary>
     /// 工具用法说明：告知模型每个工具的参数、截断范围与典型结果码，避免编造参数名。

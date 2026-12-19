@@ -143,12 +143,25 @@ public sealed class SmartFallbackPolicyTests
 
     [Theory]
     [InlineData(SmartUiState.Unknown)]
+    [InlineData(SmartUiState.OtherUi)]
+    public void Decide_UnknownOrOtherUi_WaitsAndReobserves(SmartUiState ui)
+    {
+        // 对话结束/转场瞬间可能识别为 Unknown/OtherUi，短暂等待后重新观察，避免直接判定失败
+        var obs = MakeObservation(ui);
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("wait", decision!.Tool);
+        Assert.Equal(2, SmartArgumentReader.Int(decision.Args, "seconds", 1, 10, 1));
+    }
+
+    [Theory]
     [InlineData(SmartUiState.BigMap)]
     [InlineData(SmartUiState.HandbookCommission)]
-    [InlineData(SmartUiState.OtherUi)]
-    public void Decide_OtherUiStatesWithoutSignals_ReturnsNull(SmartUiState ui)
+    public void Decide_BlockingUiStatesWithoutSignals_ReturnsNull(SmartUiState ui)
     {
-        // 无法推进的界面返回 null，由状态机判定失败
+        // 大地图/委托页等界面无法确定性推进，交给模型决定
         var obs = MakeObservation(ui);
 
         Assert.Null(SmartFallbackPolicy.Decide(obs));

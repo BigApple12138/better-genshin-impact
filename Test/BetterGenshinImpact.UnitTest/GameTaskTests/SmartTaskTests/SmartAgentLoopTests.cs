@@ -370,7 +370,7 @@ public sealed class SmartAgentLoopTests
         var loop = new SmartAgentLoop(DefaultLimits, new FakeLogger());
 
         var result = await loop.RunAsync(
-            _ => MakeObservation(SmartUiState.Unknown, MakeCommissions(0)),
+            _ => MakeObservation(SmartUiState.BigMap, MakeCommissions(0)),
             _ => Task.FromResult<(SmartDecision?, string?)>((null, "乱码")),
             (decision, ct) =>
             {
@@ -389,7 +389,7 @@ public sealed class SmartAgentLoopTests
         Assert.Equal(0, result.DoneCount);
         Assert.Equal("logs/run-fail", result.LogDirectory);
         Assert.Contains("无法继续决策", result.Message);
-        Assert.Contains("Unknown", result.Message);
+        Assert.Contains("BigMap", result.Message);
         Assert.Equal(["read_commissions"], executed);
         Assert.Single(logs);
     }
