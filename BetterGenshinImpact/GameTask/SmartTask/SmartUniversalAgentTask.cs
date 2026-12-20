@@ -31,7 +31,7 @@ public sealed class SmartUniversalAgentParam
     /// <summary>
     /// 本次运行允许的最长分钟数。
     /// </summary>
-    public int MaxMinutes { get; set; } = 30;
+    public int MaxMinutes { get; set; } = 0;
 }
 
 /// <summary>
@@ -97,7 +97,7 @@ public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam
 
         var systemPrompt = BuildSystemPrompt(skills.Values, registry, smartConfig.EnableHumanTakeover);
         var maxSteps = Math.Clamp(param?.MaxSteps ?? 60, 5, 200);
-        var maxMinutes = Math.Clamp(param?.MaxMinutes ?? smartConfig.MaxMinutes, 5, 180);
+        var maxMinutes = Math.Max(0, param?.MaxMinutes ?? 0);
         var timeout = TimeSpan.FromSeconds(Math.Clamp(smartConfig.LlmTimeoutSeconds, 5, 120));
 
         SmartRunLogger? runLogger = null;

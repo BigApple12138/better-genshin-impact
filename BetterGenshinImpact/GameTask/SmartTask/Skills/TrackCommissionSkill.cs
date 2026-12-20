@@ -80,12 +80,14 @@ public sealed class TrackCommissionSkill : ISmartSkill
                 return new SmartToolResult(false, "not_found", $"委托页上未找到序号 {index} 的委托行");
             }
 
-            // 3. 点击目标行并等待追踪生效
+            // 3. 点击目标行并等待大地图打开；若大地图右下角出现「追踪」按钮则点击以真正切换追踪目标
             var clickedText = target.Text.Trim();
             TaskControl.Logger.LogInformation("智能委托：点击委托行 [{Text}] 的追踪按钮（index={Index}）", clickedText, index);
             target.Region.Click();
             await runtime.Delay(AfterClickDelayMs, ct);
             await runtime.Delay(TrackWaitDelayMs, ct);
+
+            var mapTrackResult = await TryClickBigMapTrackButtonAsync(runtime, clickedText, ct);
 
             // 4. 仍在委托页/大地图等可关闭界面时按 ESC 返回主界面；对话界面不按 ESC 以免退出对话
             var uiCheck = await EnsureMainUiAsync(runtime, ct);
@@ -107,8 +109,16 @@ public sealed class TrackCommissionSkill : ISmartSkill
                 session.LastTrackedName = string.IsNullOrEmpty(trackedText) ? clickedText : trackedText;
             }
 
+            var mapTrackNote = mapTrackResult switch
+            {
+                BigMapTrackResult.Clicked => "（已点击大地图「追踪」按钮）",
+                BigMapTrackResult.AlreadyTracked => "（大地图显示已在追踪）",
+                BigMapTrackResult.ButtonNotFound => "（警告：大地图右下角未识别到「追踪」按钮，追踪目标可能未切换）",
+                _ => string.Empty
+            };
+
             return new SmartToolResult(true, "ok",
-                $"已点击委托 [{clickedText}] 的追踪按钮；当前追踪：{(string.IsNullOrEmpty(trackedText) ? "未识别到追踪文本" : trackedText)}");
+                $"已点击委托 [{clickedText}] 的追踪按钮{mapTrackNote}；当前追踪：{(string.IsNullOrEmpty(trackedText) ? "未识别到追踪文本" : trackedText)}");
         }
         catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
         {
@@ -160,6 +170,94 @@ public sealed class TrackCommissionSkill : ISmartSkill
     }
 
     /// <summary>
+    /// 判断大地图右下角 OCR 文本对应的追踪按钮动作：
+    /// 含“取消追踪”表示已在追踪该委托（不可再次点击以免取消）；含“追踪”或英文 Track 则应点击。
+    /// </summary>
+    internal static TrackButtonAction ClassifyTrackButtonText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return TrackButtonAction.None;
+        }
+
+        var compact = new string(text.Where(c => !char.IsWhiteSpace(c)).ToArray());
+        if (compact.Contains("取消追踪", StringComparison.Ordinal)
+            || compact.Contains("Cancel", StringComparison.OrdinalIgnoreCase)
+            || compact.Contains("StopTracking", StringComparison.OrdinalIgnoreCase))
+        {
+            return TrackButtonAction.AlreadyTracked;
+        }
+
+        if (compact.Contains("追踪", StringComparison.Ordinal)
+            || compact.Equals("Track", StringComparison.OrdinalIgnoreCase))
+        {
+            return TrackButtonAction.Click;
+        }
+
+        return TrackButtonAction.None;
+    }
+
+    /// <summary>
+    /// 点击委托行后若进入了大地图详情面板，则识别并点击右下角「追踪」按钮，真正将主界面追踪切换到目标委托。
+    /// 若首次扫描未命中且仍在非主界面，等待 400ms 后重试一次以兼容详情面板滑入动画。
+    /// </summary>
+    private static async Task<BigMapTrackResult> TryClickBigMapTrackButtonAsync(GameRuntime runtime, string commissionName, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            if (attempt > 0)
+            {
+                await runtime.Delay(400, ct);
+            }
+
+            using var capture = runtime.CaptureToRectArea();
+            if (Bv.IsInMainUi(capture) || Bv.IsInTalkUi(capture))
+            {
+                return BigMapTrackResult.NotBigMap;
+            }
+
+            // 大地图右侧详情面板底部的「追踪」按钮位于归一化坐标 x:[700..1000], y:[850..1000]
+            var roi = OcrScreenSkill.ComputePixelRect(700, 850, 1000, 1000, capture.Width, capture.Height);
+            if (roi.Width <= 0 || roi.Height <= 0)
+            {
+                return BigMapTrackResult.ButtonNotFound;
+            }
+
+            var regions = capture.FindMulti(BetterGenshinImpact.Core.Recognition.RecognitionObject.Ocr(roi));
+            try
+            {
+                foreach (var region in regions)
+                {
+                    var action = ClassifyTrackButtonText(region.Text);
+                    if (action == TrackButtonAction.AlreadyTracked)
+                    {
+                        TaskControl.Logger.LogInformation("智能委托：委托 [{Text}] 已处于追踪状态（检测到「{Btn}」），无需重复点击", commissionName, region.Text.Trim());
+                        return BigMapTrackResult.AlreadyTracked;
+                    }
+
+                    if (action == TrackButtonAction.Click)
+                    {
+                        TaskControl.Logger.LogInformation("智能委托：点击大地图右下角「{Btn}」按钮以追踪 [{Text}]", region.Text.Trim(), commissionName);
+                        region.Click();
+                        await runtime.Delay(600, ct);
+                        return BigMapTrackResult.Clicked;
+                    }
+                }
+            }
+            finally
+            {
+                foreach (var region in regions)
+                {
+                    region.Dispose();
+                }
+            }
+        }
+
+        TaskControl.Logger.LogWarning("智能委托：点击委托行 [{Text}] 后在大地图右下角未识别到「追踪」或「取消追踪」按钮", commissionName);
+        return BigMapTrackResult.ButtonNotFound;
+    }
+
+    /// <summary>
     /// 判断结束流程时是否允许关闭委托页（按 ESC 返回主界面）。
     /// </summary>
     /// <param name="isMainUi">当前是否已在主界面。</param>
@@ -169,6 +267,21 @@ public sealed class TrackCommissionSkill : ISmartSkill
     {
         // 主界面无需关闭；对话界面禁止关闭，交由上层决策处理
         return !isMainUi && !isTalkUi;
+    }
+
+    internal enum TrackButtonAction
+    {
+        None,
+        Click,
+        AlreadyTracked
+    }
+
+    private enum BigMapTrackResult
+    {
+        NotBigMap,
+        Clicked,
+        AlreadyTracked,
+        ButtonNotFound
     }
 
     /// <summary>

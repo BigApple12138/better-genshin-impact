@@ -299,7 +299,7 @@ public sealed class SmartTavernChallengeLoop
 
         var maxMatches = Math.Max(1, _limits.MaxMatches);
         var maxLlmCalls = _limits.MaxLlmCalls;
-        var maxMinutes = Math.Max(1, _limits.MaxMinutes);
+        var maxMinutes = Math.Max(0, _limits.MaxMinutes);
         var stopwatch = Stopwatch.StartNew();
         TimeSpan GetElapsed() => elapsedProvider?.Invoke() ?? stopwatch.Elapsed;
 
@@ -325,7 +325,7 @@ public sealed class SmartTavernChallengeLoop
             ct.ThrowIfCancellationRequested();
 
             var elapsed = GetElapsed();
-            if (elapsed >= TimeSpan.FromMinutes(maxMinutes))
+            if (maxMinutes > 0 && elapsed >= TimeSpan.FromMinutes(maxMinutes))
             {
                 var summary = $"已达到最长运行时间上限（{maxMinutes} 分钟），本轮共打牌 {matchesPlayed} 场（正常结束 {matchesSucceeded} 场）";
                 _logger.LogInformation("{Task}：{Summary}", _taskDisplayName, summary);

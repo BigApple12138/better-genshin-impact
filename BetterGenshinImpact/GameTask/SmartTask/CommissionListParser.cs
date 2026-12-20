@@ -15,7 +15,14 @@ public static class CommissionListParser
     /// 委托名中需要排除的奖励/提示/冒险之证界面干扰类关键词。
     /// </summary>
     private static readonly Regex NoiseKeywords = new(
-        "原石|摩拉|冒险阅历|好感|奖励|委托|完成|领取|限时|剩余|本周|砺行|进度|追踪|前往|见闻|讨伐|秘境|指南",
+        "原石|摩拉|冒险阅历|好感|奖励|委托|完成|领取|限时|剩余|本周|砺行|进度|追踪|前往|见闻|讨伐|秘境|指南|原粹树脂|树脂消耗|历练点|长效历练|查看详情|凯瑟琳|冒险家协会",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// 冒险之证委托页顶部的地区下拉框文本（整行精确匹配，避免误伤包含地区字的真实委托名）。
+    /// </summary>
+    private static readonly Regex RegionHeaderNames = new(
+        "^(蒙德|璃月|稻妻|须弥|枫丹|纳塔|至冬|随机)$",
         RegexOptions.Compiled);
 
     /// <summary>
@@ -228,7 +235,7 @@ public static class CommissionListParser
             {
                 continue;
             }
-            if (NoiseKeywords.IsMatch(name))
+            if (NoiseKeywords.IsMatch(name) || RegionHeaderNames.IsMatch(name))
             {
                 continue;
             }

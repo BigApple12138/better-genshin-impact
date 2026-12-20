@@ -13,8 +13,8 @@ namespace BetterGenshinImpact.GameTask.SmartTask;
 /// <summary>
 /// 智能每日委托状态机的运行预算与模式。
 /// </summary>
-/// <param name="MaxLlmCalls">单轮允许调用 LLM 的最大次数；达到后只走确定性回退。</param>
-/// <param name="MaxMinutes">整轮允许运行的最长分钟数；到时后停止并返回部分完成/失败。</param>
+/// <param name="MaxLlmCalls">单轮允许调用 LLM 的最大次数；小于 0 表示不限制，0 表示跳过 LLM 仅走回退，大于 0 达到后转回退。</param>
+/// <param name="MaxMinutes">整轮允许运行的最长分钟数；小于等于 0 表示不限制。</param>
 /// <param name="LlmTimeoutSeconds">单次 LLM 请求超时秒数；由调用方的 decide 委托自行处理，循环只计数不参与超时控制。</param>
 /// <param name="PlanOnly">试运行模式：只读取委托页并调用一次 LLM 输出计划，不执行任何决策工具。</param>
 public sealed record SmartAgentLimits(int MaxLlmCalls, int MaxMinutes, int LlmTimeoutSeconds, bool PlanOnly);
@@ -76,6 +76,16 @@ public sealed class SmartAgentLoop
     private const string ReadCommissionsTool = "read_commissions";
 
     /// <summary>
+    /// 连续无进展回退步数熔断阈值：防止回退策略在追踪/读页间无限死循环。
+    /// </summary>
+    private const int MaxConsecutiveFallbackStallSteps = 12;
+
+    /// <summary>
+    /// 连续未推进委托完成数的最大步数熔断阈值：防止不限时长与不限 LLM 次数时陷入无限空转。
+    /// </summary>
+    private const int MaxStepsWithoutCommissionProgress = 45;
+
+    /// <summary>
     /// 运行预算与模式。
     /// </summary>
     private readonly SmartAgentLimits _limits;
@@ -124,16 +134,19 @@ public sealed class SmartAgentLoop
         ArgumentNullException.ThrowIfNull(decide);
         ArgumentNullException.ThrowIfNull(execute);
 
-        // 时间预算与 LLM 预算（负数按 0 处理）
+        // 时间预算（<=0 不限）与 LLM 预算（<0 不限，0 跳过 LLM，>0 按上限计）
         var clock = CreateClock(elapsed);
         var maxDuration = TimeSpan.FromMinutes(Math.Max(0, _limits.MaxMinutes));
-        var maxLlmCalls = Math.Max(0, _limits.MaxLlmCalls);
+        var maxLlmCalls = _limits.MaxLlmCalls;
+        var llmCalls = 0;
+        bool HasLlmBudget() => maxLlmCalls < 0 || llmCalls < maxLlmCalls;
 
         // 跨步骤累计状态
         var steps = 0;
-        var llmCalls = 0;
         var doneCount = 0;
         var stepsSinceVerification = 0;
+        var consecutiveFallbackStall = 0;
+        var stepsSinceCommissionProgress = 0;
         SmartToolResult? lastResult = null;
         string? lastActionSignature = null;
         var consecutiveSameAction = 0;
@@ -286,7 +299,7 @@ public sealed class SmartAgentLoop
             string? rawReply = null;
             SmartDecision? planned = null;
             var fromFallback = false;
-            if (llmCalls < maxLlmCalls)
+            if (HasLlmBudget())
             {
                 llmCalls++;
                 (planned, rawReply) = await decide(observation).ConfigureAwait(false);
@@ -327,7 +340,7 @@ public sealed class SmartAgentLoop
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            if (clock() >= maxDuration)
+            if (maxDuration > TimeSpan.Zero && clock() >= maxDuration)
             {
                 return TimeoutResult();
             }
@@ -336,7 +349,7 @@ public sealed class SmartAgentLoop
             SmartDecision? decision = null;
             string? rawReply = null;
             string? tag = null;
-            if (llmCalls < maxLlmCalls)
+            if (HasLlmBudget())
             {
                 llmCalls++;
                 (decision, rawReply) = await decide(observation).ConfigureAwait(false);
@@ -346,7 +359,7 @@ public sealed class SmartAgentLoop
                 decision = SmartFallbackPolicy.Decide(observation);
                 if (decision == null)
                 {
-                    var reason = llmCalls < maxLlmCalls
+                    var reason = HasLlmBudget()
                         ? "LLM 未返回有效决策"
                         : "LLM 调用次数已达上限";
                     var message = $"无法继续决策（第 {steps + 1} 步，界面 {observation.UiState}，委托 {doneCount}/{RequiredCommissions}）：{reason}且无可用回退；日志目录：{logDirectory ?? "未记录"}";
@@ -358,6 +371,7 @@ public sealed class SmartAgentLoop
 
             // 3.2 执行决策并观察；若本步是决策选择的 read_commissions 则按进度判定完成，
             //     并重置自动校验计数，避免下一步立刻重复读取委托页
+            var prevDoneCount = doneCount;
             observation = await ExecuteStepAsync(decision, rawReply, tag).ConfigureAwait(false);
             if (decision.Tool == ReadCommissionsTool)
             {
@@ -366,6 +380,43 @@ public sealed class SmartAgentLoop
                 {
                     return CompleteResult();
                 }
+            }
+
+            if (doneCount > prevDoneCount)
+            {
+                stepsSinceCommissionProgress = 0;
+            }
+            else
+            {
+                stepsSinceCommissionProgress++;
+            }
+
+            // 连续无进展回退熔断：避免回退策略在 track_commission / read_commissions 间无限死循环
+            var madeProgress = tag != "[回退]"
+                || doneCount > prevDoneCount
+                || (lastResult?.Success == true
+                    && decision.Tool is "walk_toward_objective" or "auto_dialogue" or "auto_fight" or "interact");
+            if (madeProgress)
+            {
+                consecutiveFallbackStall = 0;
+            }
+            else
+            {
+                consecutiveFallbackStall++;
+                if (consecutiveFallbackStall >= MaxConsecutiveFallbackStallSteps)
+                {
+                    var message = $"连续 {consecutiveFallbackStall} 步回退仍无委托进展，已熔断停止（已完成 {doneCount}/{RequiredCommissions}），共 {steps} 步、调用 LLM {llmCalls} 次；日志目录：{logDirectory ?? "未记录"}";
+                    _logger.LogWarning("智能委托状态机熔断停止：{Message}", message);
+                    return new SmartAgentLoopResult(false, doneCount > 0, message, steps, llmCalls, doneCount, logDirectory);
+                }
+            }
+
+            // 全局无进展熔断：即使 LLM 持续返回合法 JSON，连续 45 步未推进完成数也强制止损
+            if (stepsSinceCommissionProgress >= MaxStepsWithoutCommissionProgress)
+            {
+                var message = $"连续 {stepsSinceCommissionProgress} 步未推进每日委托完成进度，已触发无进展熔断（已完成 {doneCount}/{RequiredCommissions}），共 {steps} 步、调用 LLM {llmCalls} 次；日志目录：{logDirectory ?? "未记录"}";
+                _logger.LogWarning("智能委托状态机无进展熔断：{Message}", message);
+                return new SmartAgentLoopResult(false, doneCount > 0, message, steps, llmCalls, doneCount, logDirectory);
             }
 
             // 3.3 自动校验：关键完成类工具（对话/战斗）结束后，或距上次读取委托页满 6 步时，确定性重新读取委托页；
@@ -383,16 +434,22 @@ public sealed class SmartAgentLoop
             }
 
             ct.ThrowIfCancellationRequested();
-            if (clock() >= maxDuration)
+            if (maxDuration > TimeSpan.Zero && clock() >= maxDuration)
             {
                 return TimeoutResult();
             }
+            var verifyPrevDone = doneCount;
             var verifyDecision = new SmartDecision(ReadCommissionsTool, new JObject(), "自动校验委托进度");
             observation = await ExecuteStepAsync(verifyDecision, null, "[校验]").ConfigureAwait(false);
             stepsSinceVerification = 0;
             if (UpdateDoneCount(observation, ref doneCount))
             {
                 return CompleteResult();
+            }
+            if (doneCount > verifyPrevDone)
+            {
+                consecutiveFallbackStall = 0;
+                stepsSinceCommissionProgress = 0;
             }
         }
     }

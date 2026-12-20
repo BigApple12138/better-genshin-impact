@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Numerics;
 using System.Text.RegularExpressions;
@@ -25,6 +26,20 @@ public static class SmartDecisionParser
     private static readonly Regex CodeFencePattern = new(@"```(?:json)?", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>
+    /// 兼容 DeepSeek 原生 DSML 工具调用格式：&lt;｜DSML｜ invoke name="..."&gt;...&lt;/｜DSML｜ invoke&gt;。
+    /// </summary>
+    private static readonly Regex DsmlInvokePattern = new(
+        @"<[｜|]DSML[｜|]\s*invoke\s+name=""([^""]+)""[^>]*>(.*?)</[｜|]DSML[｜|]\s*invoke>",
+        RegexOptions.Compiled | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// 匹配 DSML 参数标签：&lt;｜DSML｜ parameter name="..." ...&gt;...&lt;/｜DSML｜ parameter&gt;。
+    /// </summary>
+    private static readonly Regex DsmlParameterPattern = new(
+        @"<[｜|]DSML[｜|]\s*parameter\s+name=""([^""]+)""[^>]*>(.*?)</[｜|]DSML[｜|]\s*parameter>",
+        RegexOptions.Compiled | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+
+    /// <summary>
     /// 解析模型回复为决策；任何非法内容（无 JSON、工具不在白名单等）返回 null。
     /// </summary>
     /// <param name="reply">LLM 原始回复文本。</param>
@@ -45,7 +60,7 @@ public static class SmartDecisionParser
             var end = cleaned.LastIndexOf('}');
             if (start < 0 || end <= start)
             {
-                return null;
+                return TryParseDsmlInvoke(reply, allowedTools, out var dsmlOnly) ? dsmlOnly : null;
             }
 
             try
@@ -97,7 +112,8 @@ public static class SmartDecisionParser
                 }
             }
 
-            return null;
+            // 标准 JSON 解析均未命中时，兜底解析 DeepSeek 原生 DSML 工具调用 XML
+            return TryParseDsmlInvoke(reply, allowedTools, out var dsmlDecision) ? dsmlDecision : null;
         }
         catch (Exception)
         {
@@ -142,6 +158,78 @@ public static class SmartDecisionParser
 
         decision = new SmartDecision(tool, args, reason);
         return true;
+    }
+
+    /// <summary>
+    /// 解析 DeepSeek 原生 DSML 工具调用格式，兼容 args 嵌套 JSON 与扁平参数两种写法。
+    /// </summary>
+    private static bool TryParseDsmlInvoke(string reply, IReadOnlySet<string> allowedTools, out SmartDecision? decision)
+    {
+        decision = null;
+        foreach (Match invokeMatch in DsmlInvokePattern.Matches(reply))
+        {
+            var tool = invokeMatch.Groups[1].Value.Trim();
+            if (string.IsNullOrEmpty(tool) || !allowedTools.Contains(tool))
+            {
+                continue;
+            }
+
+            var body = invokeMatch.Groups[2].Value;
+            var args = new JObject();
+            var reason = "";
+            foreach (Match paramMatch in DsmlParameterPattern.Matches(body))
+            {
+                var paramName = paramMatch.Groups[1].Value.Trim();
+                var rawValue = paramMatch.Groups[2].Value.Trim();
+                if (string.Equals(paramName, "args", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        if (JToken.Parse(rawValue) is JObject parsedArgs)
+                        {
+                            args = parsedArgs;
+                        }
+                    }
+                    catch (JsonException)
+                    {
+                        // 非合法 JSON 对象时忽略，保持空参数
+                    }
+                }
+                else if (string.Equals(paramName, "reason", StringComparison.OrdinalIgnoreCase))
+                {
+                    reason = rawValue;
+                }
+                else if (!string.IsNullOrEmpty(paramName))
+                {
+                    if (long.TryParse(rawValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var intVal))
+                    {
+                        args[paramName] = intVal;
+                    }
+                    else if (double.TryParse(rawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out var doubleVal))
+                    {
+                        args[paramName] = doubleVal;
+                    }
+                    else if (bool.TryParse(rawValue, out var boolVal))
+                    {
+                        args[paramName] = boolVal;
+                    }
+                    else
+                    {
+                        args[paramName] = rawValue;
+                    }
+                }
+            }
+
+            if (reason.Length > MaxReasonLength)
+            {
+                reason = reason[..MaxReasonLength];
+            }
+
+            decision = new SmartDecision(tool, args, reason);
+            return true;
+        }
+
+        return false;
     }
 }
 

@@ -81,7 +81,8 @@ public class SmartWeeklyGuestTask : ISoloTask<NoParam, NoData>
         var tcgConfig = _config.AutoGeniusInvokationConfig;
 
         var modelName = smartConfig.ModelName;
-        var maxMinutes = Math.Max(5, smartConfig.MaxMinutes);
+        // 七日历练单场打牌耗时较长，不设硬性总时长与 LLM 步数上限，由最大场数/无进展熔断/手动停止兜底
+        const int maxMinutes = 0;
         const int maxLlmCalls = 0;
         var llmTimeoutSeconds = smartConfig.LlmTimeoutSeconds;
         var maxMatches = Math.Clamp(Math.Min(DefaultWeeklyMaxMatches, Math.Max(1, tcgConfig.TavernMaxMatches)), 1, 10);

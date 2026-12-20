@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
@@ -317,5 +318,110 @@ public sealed class SmartAgentPlatformTests
         // 单字 OCR 噪声（如“小”）不应误匹配多字目标名“小王子”
         var noiseOnly = new[] { new ScanForTargetSkill.ScanOcrCandidate(500, 300, "小") };
         Assert.False(ScanForTargetSkill.TryFindMatchingCandidate(noiseOnly, "小王子", out _));
+    }
+
+    [Fact]
+    public void TrackCommissionSkill_ClassifyTrackButtonText_DistinguishesTrackAndCancelTrack()
+    {
+        Assert.Equal(TrackCommissionSkill.TrackButtonAction.Click, TrackCommissionSkill.ClassifyTrackButtonText("追踪"));
+        Assert.Equal(TrackCommissionSkill.TrackButtonAction.Click, TrackCommissionSkill.ClassifyTrackButtonText("F 追踪"));
+        Assert.Equal(TrackCommissionSkill.TrackButtonAction.Click, TrackCommissionSkill.ClassifyTrackButtonText("Track"));
+        Assert.Equal(TrackCommissionSkill.TrackButtonAction.AlreadyTracked, TrackCommissionSkill.ClassifyTrackButtonText("取消追踪"));
+        Assert.Equal(TrackCommissionSkill.TrackButtonAction.AlreadyTracked, TrackCommissionSkill.ClassifyTrackButtonText("Stop Tracking"));
+        Assert.Equal(TrackCommissionSkill.TrackButtonAction.None, TrackCommissionSkill.ClassifyTrackButtonText("冰凉凉的大团危机！"));
+    }
+
+    [Fact]
+    public void CommissionListParser_FiltersRegionHeadersAndEncounterPointNoise()
+    {
+        string[] lines =
+        [
+            "蒙德",
+            "每日委托奖励 0/4",
+            "冰凉凉的大团危机！",
+            "原粹树脂消耗",
+            "长效历练点",
+            "查看详情",
+            "临危受命"
+        ];
+
+        var list = CommissionListParser.Parse(lines, string.Join("\n", lines), "每日委托奖励", "今日奖励已领取");
+
+        Assert.True(list.Recognized);
+        Assert.Equal(0, list.DoneCount);
+        Assert.Equal(["冰凉凉的大团危机！", "临危受命"], list.Entries.Select(e => e.Name).ToArray());
+    }
+
+    [Fact]
+    public void SmartDecisionParser_ParsesDeepSeekDsmlInvokeFormat()
+    {
+        var allowed = new HashSet<string>(StringComparer.Ordinal) { "click_point", "track_commission" };
+        var dsml = """<｜DSML｜ invoke name="click_point"><｜DSML｜ parameter name="args" string="false">{"x": 966, "y": 232}</｜DSML｜ parameter><｜DSML｜ parameter name="reason" string="true">点击退出猫尾酒馆</｜DSML｜ parameter></｜DSML｜ invoke>""";
+
+        var decision = SmartDecisionParser.Parse(dsml, allowed);
+
+        Assert.NotNull(decision);
+        Assert.Equal("click_point", decision!.Tool);
+        Assert.Equal(966, decision.Args["x"]!.Value<int>());
+        Assert.Equal(232, decision.Args["y"]!.Value<int>());
+        Assert.Equal("点击退出猫尾酒馆", decision.Reason);
+    }
+
+    [Fact]
+    public async Task SmartAgentLoop_ConsecutiveFallbackStall_TripsCircuitBreakerInsteadOfInfiniteLoop()
+    {
+        var loop = new SmartAgentLoop(new SmartAgentLimits(MaxLlmCalls: 0, MaxMinutes: 0, LlmTimeoutSeconds: 20, PlanOnly: false), NullLogger.Instance);
+        var commissions = new CommissionList(
+            true,
+            0,
+            4,
+            [new CommissionEntry(0, "冰凉凉的大团危机！", "冰凉凉的大团危机！")],
+            "每日委托奖励 0/4");
+
+        var result = await loop.RunAsync(
+            req => new GameObservation
+            {
+                UiState = SmartUiState.MainUi,
+                Commissions = commissions,
+                StepsUsed = req.Steps,
+                LastTool = req.LastToolResult == null ? null : "track_commission"
+            },
+            _ => Task.FromResult<(SmartDecision?, string?)>((null, null)),
+            (_, _) => Task.FromResult(new SmartToolResult(true, "ok", "已点击")),
+            null,
+            CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Contains("熔断", result.Message);
+        Assert.True(result.Steps <= 20);
+    }
+
+    [Fact]
+    public async Task SmartAgentLoop_UnlimitedLlmCallsWithoutCommissionProgress_TripsGlobalStallBreaker()
+    {
+        var loop = new SmartAgentLoop(new SmartAgentLimits(MaxLlmCalls: -1, MaxMinutes: 0, LlmTimeoutSeconds: 20, PlanOnly: false), NullLogger.Instance);
+        var commissions = new CommissionList(
+            true,
+            0,
+            4,
+            [new CommissionEntry(0, "冰凉凉的大团危机！", "冰凉凉的大团危机！")],
+            "每日委托奖励 0/4");
+
+        var result = await loop.RunAsync(
+            req => new GameObservation
+            {
+                UiState = SmartUiState.MainUi,
+                Commissions = commissions,
+                StepsUsed = req.Steps
+            },
+            _ => Task.FromResult<(SmartDecision?, string?)>(
+                (new SmartDecision("click_point", new JObject { ["x"] = 500, ["y"] = 500 }, "重试"), "{\"tool\":\"click_point\"}")),
+            (_, _) => Task.FromResult(new SmartToolResult(true, "ok", "已点击")),
+            null,
+            CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Contains("无进展熔断", result.Message);
+        Assert.True(result.LlmCalls >= 45);
     }
 }

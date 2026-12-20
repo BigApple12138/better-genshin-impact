@@ -143,7 +143,7 @@ public partial class AgentConsolePageViewModel : ObservableObject, IViewModel, I
         {
             Goal = goal,
             MaxSteps = 60,
-            MaxMinutes = Math.Clamp(Config.SmartTaskConfig.MaxMinutes, 5, 180)
+            MaxMinutes = 0
         };
         var parameters = JObject.Parse(SoloTaskJson.Serialize(param, typeof(SmartUniversalAgentParam)));
         await StartSoloTaskAsync(SmartUniversalAgentTask.TaskId, $"通用目标：{goal}", parameters);

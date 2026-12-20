@@ -20,7 +20,7 @@ public sealed record SmartAgentProfile(
     string SystemPrompt,
     IReadOnlyCollection<string> AllowedTools,
     int MaxSteps = 60,
-    int MaxMinutes = 30,
+    int MaxMinutes = 0,
     int MaxConsecutiveFailures = 5,
     int MaxStepsWithoutProgress = 20,
     bool EnableDualModelRouting = false,
@@ -134,7 +134,7 @@ public sealed class SmartAgentRuntime
         var stopwatch = elapsed == null ? Stopwatch.StartNew() : null;
         TimeSpan Elapsed() => elapsed?.Invoke() ?? stopwatch!.Elapsed;
 
-        var maxDuration = TimeSpan.FromMinutes(Math.Max(1, _profile.MaxMinutes));
+        var maxDuration = _profile.MaxMinutes > 0 ? TimeSpan.FromMinutes(_profile.MaxMinutes) : TimeSpan.Zero;
         var maxSteps = Math.Max(1, _profile.MaxSteps);
         var guard = new SmartDuplicateActionGuard(repeatThreshold: 3);
 
@@ -157,7 +157,7 @@ public sealed class SmartAgentRuntime
             {
                 ct.ThrowIfCancellationRequested();
 
-                if (Elapsed() >= maxDuration)
+                if (maxDuration > TimeSpan.Zero && Elapsed() >= maxDuration)
                 {
                     var msg = $"已达到最大运行时间 {_profile.MaxMinutes} 分钟，安全停止。";
                     _hub.EndRun(msg);

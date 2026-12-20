@@ -77,8 +77,8 @@ public class SmartTavernChallengeTask : ISoloTask<NoParam, NoData>
         var tcgConfig = _config.AutoGeniusInvokationConfig;
 
         var modelName = smartConfig.ModelName;
-        var maxMinutes = Math.Max(5, smartConfig.MaxMinutes);
-        // 长会话已具备旧图剥离与滑动窗口自动压缩，酒馆挑战不硬性限制 LLM 步数，由最大场数/超时/连续失败熔断兜底
+        // 长会话已具备旧图剥离与滑动窗口自动压缩，酒馆挑战不设硬性总时长与 LLM 步数上限，由最大场数/无进展熔断/手动停止兜底
+        const int maxMinutes = 0;
         const int maxLlmCalls = 0;
         var llmTimeoutSeconds = smartConfig.LlmTimeoutSeconds;
         var maxMatches = Math.Clamp(tcgConfig.TavernMaxMatches, 1, 50);

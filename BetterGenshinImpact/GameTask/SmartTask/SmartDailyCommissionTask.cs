@@ -82,8 +82,9 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
         var modelName = smartConfig.ModelName;
         var sendScreenshots = smartConfig.SendScreenshots;
         var planOnly = smartConfig.PlanOnly;
-        var maxMinutes = smartConfig.MaxMinutes;
-        var maxLlmCalls = smartConfig.MaxLlmCalls;
+        // 智能每日委托不设硬性总时长与 LLM 次数上限，由 4/4 完成判定、卡滞熔断或用户手动停止控制
+        const int maxMinutes = 0;
+        const int maxLlmCalls = -1;
         var llmTimeoutSeconds = smartConfig.LlmTimeoutSeconds;
 
         // 0. 配置校验：服务商、服务地址、密钥或模型名不完整时无法请求 LLM 决策，直接返回失败
