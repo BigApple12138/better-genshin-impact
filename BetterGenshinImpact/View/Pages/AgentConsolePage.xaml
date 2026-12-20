@@ -146,14 +146,35 @@
                                     Password="{Binding ViewModel.Config.SmartTaskConfig.ApiKey, Mode=TwoWay}" />
 
                     <TextBlock Grid.Row="3" Grid.Column="0" VerticalAlignment="Center" Text="主规划强模型" />
-                    <ui:TextBox Grid.Row="3" Grid.Column="1" Margin="0,0,0,8"
-                                PlaceholderText="用于首步规划、卡滞纠偏与接管恢复（留空复用自动连招模型）"
-                                Text="{Binding ViewModel.Config.SmartTaskConfig.ModelName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    <Grid Grid.Row="3" Grid.Column="1" Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ComboBox Grid.Column="0"
+                                  MinHeight="34"
+                                  Margin="0,0,8,0"
+                                  VerticalContentAlignment="Center"
+                                  IsEditable="True"
+                                  IsTextSearchEnabled="True"
+                                  ItemsSource="{Binding ViewModel.AvailableModels}"
+                                  Text="{Binding ViewModel.Config.SmartTaskConfig.ModelName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                  ToolTip="用于首步规划、卡滞纠偏与接管恢复（留空复用自动连招模型；可手动输入或点击右侧获取模型后下拉选择）" />
+                        <ui:Button Grid.Column="1"
+                                   Command="{Binding ViewModel.FetchModelListCommand}"
+                                   Content="获取模型" />
+                    </Grid>
 
                     <TextBlock Grid.Row="4" Grid.Column="0" VerticalAlignment="Center" Text="快视觉执行模型" />
-                    <ui:TextBox Grid.Row="4" Grid.Column="1" Margin="0,0,0,8"
-                                PlaceholderText="可选：常规视觉点击走低成本快模型，启用下方双模型路由生效"
-                                Text="{Binding ViewModel.Config.SmartTaskConfig.FastVisionModelName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    <ComboBox Grid.Row="4" Grid.Column="1"
+                              MinHeight="34"
+                              Margin="0,0,0,8"
+                              VerticalContentAlignment="Center"
+                              IsEditable="True"
+                              IsTextSearchEnabled="True"
+                              ItemsSource="{Binding ViewModel.AvailableModels}"
+                              Text="{Binding ViewModel.Config.SmartTaskConfig.FastVisionModelName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                              ToolTip="可选：常规视觉点击走低成本快模型，启用下方双模型路由生效（可手动输入或先点上方“获取模型”后下拉选择）" />
 
                     <TextBlock Grid.Row="5" Grid.Column="0" VerticalAlignment="Center" Text="启用双模型路由" />
                     <ui:ToggleSwitch Grid.Row="5" Grid.Column="1" Margin="0,0,0,8"
@@ -168,6 +189,12 @@
                                    Command="{Binding ViewModel.SaveConfigCommand}"
                                    Content="保存并校验配置"
                                    Icon="{ui:SymbolIcon Save24}" />
+                        <TextBlock Margin="12,0,0,0"
+                                   VerticalAlignment="Center"
+                                   FontSize="12"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                   Text="{Binding ViewModel.ModelFetchStatusText, Mode=OneWay}"
+                                   TextWrapping="Wrap" />
                     </StackPanel>
                 </Grid>
             </ui:CardExpander>
@@ -186,10 +213,18 @@
                                    Content="清空日志"
                                    Icon="{ui:SymbolIcon Delete24}" />
                     </Grid>
-                    <ListBox MaxHeight="320"
+                    <ListBox MinHeight="180"
+                             MaxHeight="360"
                              FontFamily="Consolas"
                              FontSize="12"
-                             ItemsSource="{Binding ViewModel.TraceLogs}" />
+                             ItemsSource="{Binding ViewModel.TraceLogs}"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding}" TextWrapping="Wrap" />
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
                 </StackPanel>
             </ui:Card>
         </StackPanel>

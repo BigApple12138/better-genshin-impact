@@ -100,13 +100,19 @@ public class SmartTavernChallengeTask : ISoloTask<NoParam, NoData>
             maxMatches,
             includeSerious ? "是" : "否");
 
-        // 1. 组装通用 Computer-Use 技能集 + 七圣召唤打牌技能 + 内置认知/控制工具
-        var skills = SmartAgentToolkit.BuildSkills(new PlayTcgDuelSkill());
+        // 1. 组装通用 Computer-Use 技能集 + 3D 走动/室内寻路 + 七圣召唤打牌技能 + 内置认知/控制工具
+        var skills = SmartAgentToolkit.BuildSkills(
+            new WalkToTrackedNpcSkill(),
+            new MoveCharacterSkill(),
+            new PlayTcgDuelSkill());
         var allowedToolsList = skills.Keys
             .Concat([SmartAgentToolkit.ToolUpdatePlan, SmartTavernChallengeLoop.ToolRecordBossResult, SmartTavernChallengeLoop.ToolFinishTask])
             .ToList();
         var allowedTools = allowedToolsList.ToHashSet(StringComparer.Ordinal);
         var skillSession = new SmartSkillSession();
+        var takeoverHub = App.GetService<SmartHumanTakeoverHub>() ?? SmartHumanTakeoverHub.Shared;
+        takeoverHub.BeginRun($"智能酒馆挑战（策略：{strategyName}，最多 {maxMatches} 场）");
+        var finalSummary = "智能酒馆挑战已结束。";
 
         // 独立日志目录 log/SmartTavern，避免与智能每日委托日志混写
         SmartRunLogger? runLogger = null;
@@ -211,9 +217,11 @@ public class SmartTavernChallengeTask : ISoloTask<NoParam, NoData>
                 }
             }
 
-            Action<SmartLogEntry>? logStep = runLogger == null
-                ? null
-                : entry => runLogger.LogStep(entry);
+            Action<SmartLogEntry> logStep = entry =>
+            {
+                runLogger?.LogStep(entry);
+                takeoverHub.PublishTrace(entry.Step, "TOOL", $"{entry.Decision} => {entry.ToolResult}");
+            };
 
             var loopResult = await loop.RunAsync(
                 DecideAsync,
@@ -225,12 +233,14 @@ public class SmartTavernChallengeTask : ISoloTask<NoParam, NoData>
             var summaryWithLog = runLogger == null
                 ? loopResult.Summary
                 : $"{loopResult.Summary}（日志：{runLogger.RunDirectory}）";
+            finalSummary = summaryWithLog;
             TaskControl.Logger.LogInformation("智能酒馆挑战结束：{Summary}", summaryWithLog);
 
             return MapLoopResult(loopResult, summaryWithLog);
         }
         finally
         {
+            takeoverHub.EndRun(finalSummary);
             runLogger?.Dispose();
         }
     }

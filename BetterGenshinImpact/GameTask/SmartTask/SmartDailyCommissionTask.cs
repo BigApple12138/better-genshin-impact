@@ -114,6 +114,9 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
         var allowedTools = registry.Names.ToHashSet(StringComparer.Ordinal);
         var limits = new SmartAgentLimits(maxLlmCalls, maxMinutes, llmTimeoutSeconds, planOnly);
         var loop = new SmartAgentLoop(limits, TaskControl.Logger);
+        var takeoverHub = App.GetService<SmartHumanTakeoverHub>() ?? SmartHumanTakeoverHub.Shared;
+        takeoverHub.BeginRun(planOnly ? "智能每日委托（试运行 PlanOnly）" : "智能每日委托");
+        var finalSummary = "智能每日委托已结束。";
 
         // 日志属于诊断信息：创建失败时降级为不记录，不中断任务
         SmartRunLogger? runLogger = null;
@@ -236,28 +239,28 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
                 return result;
             }
 
-            // 步骤日志回调：日志写入失败（含日志器已释放）不影响任务推进
-            Action<SmartLogEntry>? log = null;
-            if (runLogger != null)
+            // 步骤日志回调：同时落盘并推送到 Agent 控制台实时轨迹流；日志写入失败不影响任务推进
+            Action<SmartLogEntry> log = entry =>
             {
-                var stepLogger = runLogger;
-                log = entry =>
+                takeoverHub.PublishTrace(entry.Step, "TOOL", $"{entry.Decision} => {entry.ToolResult}");
+                if (runLogger != null)
                 {
                     try
                     {
-                        stepLogger.LogStep(entry);
+                        runLogger.LogStep(entry);
                     }
                     catch (Exception)
                     {
                         // 日志仅用于诊断，忽略写入异常
                     }
-                };
-            }
+                }
+            };
 
             // 3. 运行状态机循环（完成 4/4、超时、无法决策或取消时结束），并把系统自动步骤同步进长会话
             var result = await loop.RunAsync(Observe, DecideAsync, ExecuteAsync, log, ct,
                 logDirectory: runLogger?.RunDirectory,
                 onSystemStep: llmSession.RecordSystemEvent).ConfigureAwait(false);
+            finalSummary = result.Message;
             TaskControl.Logger.LogInformation("智能每日委托结束：{Message}", result.Message);
 
             // 4. 映射循环结果：消息已包含完成数、步数、LLM 次数与日志目录
@@ -265,6 +268,7 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
         }
         finally
         {
+            takeoverHub.EndRun(finalSummary);
             runLogger?.Dispose();
         }
     }

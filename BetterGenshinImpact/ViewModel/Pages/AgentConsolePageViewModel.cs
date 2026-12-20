@@ -1,5 +1,6 @@
 using System;
 using System.Collections.ObjectModel;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using BetterGenshinImpact.Core.Config;
@@ -12,6 +13,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
+using Wpf.Ui.Violeta.Controls;
 
 namespace BetterGenshinImpact.ViewModel.Pages;
 
@@ -47,6 +49,25 @@ public partial class AgentConsolePageViewModel : ObservableObject, IViewModel, I
     /// 实时 Agent 轨迹日志条目。
     /// </summary>
     public ObservableCollection<string> TraceLogs { get; } = [];
+
+    /// <summary>
+    /// 从当前服务商拉取到的可选模型列表，供主规划强模型与快视觉执行模型下拉选择。
+    /// </summary>
+    [ObservableProperty]
+    private ObservableCollection<string> _availableModels = [];
+
+    /// <summary>
+    /// 当前是否正在拉取模型列表（拉取期间禁用按钮避免重复请求）。
+    /// </summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(FetchModelListCommand))]
+    private bool _isFetchingModels;
+
+    /// <summary>
+    /// 模型拉取结果简短提示（显示在配置区按钮旁）。
+    /// </summary>
+    [ObservableProperty]
+    private string _modelFetchStatusText = string.Empty;
 
     /// <summary>
     /// 用户输入的自然语言任务目标。
@@ -215,16 +236,100 @@ public partial class AgentConsolePageViewModel : ObservableObject, IViewModel, I
     }
 
     /// <summary>
-    /// 立即持久化当前统一 LLM 与界面设置。
+    /// 拉取模型列表期间禁用按钮，避免重复发起网络请求。
+    /// </summary>
+    private bool CanFetchModelList() => !IsFetchingModels;
+
+    /// <summary>
+    /// 从当前服务商拉取可用模型列表，填充主规划强模型与快视觉执行模型下拉候选项。
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanFetchModelList))]
+    private async Task FetchModelListAsync()
+    {
+        IsFetchingModels = true;
+        ModelFetchStatusText = "正在拉取模型列表…";
+        var smart = Config.SmartTaskConfig;
+        var fallback = Config.AutoComboBuildConfig;
+        var provider = !string.IsNullOrWhiteSpace(smart.Provider) ? smart.Provider : fallback.Provider;
+        var endpoint = !string.IsNullOrWhiteSpace(smart.Endpoint) ? smart.Endpoint : fallback.PlanningLlmEndpoint;
+        var apiKey = !string.IsNullOrWhiteSpace(smart.ApiKey) ? smart.ApiKey : fallback.ApiKey;
+
+        try
+        {
+            var (models, correctedEndpoint) = await AutoComboModelListFetcher.FetchAsync(
+                provider, endpoint, apiKey, CancellationToken.None);
+
+            AvailableModels = new ObservableCollection<string>(models);
+
+            // 仅当用户在 Agent 控制台显式填写了 Endpoint 时回写规范地址，避免覆盖留空回退语义
+            if (!string.IsNullOrWhiteSpace(correctedEndpoint)
+                && !string.IsNullOrWhiteSpace(smart.Endpoint)
+                && smart.Endpoint != correctedEndpoint)
+            {
+                smart.Endpoint = correctedEndpoint;
+            }
+
+            var autoSelected = string.IsNullOrWhiteSpace(smart.ModelName) && models.Count > 0;
+            if (autoSelected)
+            {
+                smart.ModelName = models[0];
+            }
+
+            var msg = autoSelected
+                ? $"已获取 {models.Count} 个模型，已自动选择 {models[0]}"
+                : $"已获取 {models.Count} 个模型，可在下拉框中选择";
+            ModelFetchStatusText = msg;
+            StatusText = msg;
+            RunOnUiThread(() => Toast.Success(msg));
+        }
+        catch (Exception e)
+        {
+            _logger.LogError(e, "AgentGI 控制台拉取模型列表失败（服务商：{Provider}）", provider);
+            var errMsg = $"获取模型失败：{e.Message}";
+            ModelFetchStatusText = errMsg;
+            StatusText = errMsg;
+            RunOnUiThread(() => Toast.Error(errMsg));
+        }
+        finally
+        {
+            IsFetchingModels = false;
+        }
+    }
+
+    /// <summary>
+    /// 立即持久化当前统一 LLM 与界面设置，并通过按钮旁文字与 Toast 给出即时反馈。
     /// </summary>
     [RelayCommand]
     private void SaveConfig()
     {
-        _configService.Save();
-        var err = SmartLlmClient.ValidateConfiguration(Config, null);
-        StatusText = err == null
-            ? "配置已保存，LLM 配置校验通过。"
-            : $"配置已保存，但 LLM 尚不可用：{err}";
+        try
+        {
+            _configService.Save();
+            var err = SmartLlmClient.ValidateConfiguration(Config, null);
+            var stamp = DateTime.Now.ToString("HH:mm:ss");
+            if (err == null)
+            {
+                var msg = $"配置已保存，LLM 校验通过（{stamp}）";
+                StatusText = msg;
+                ModelFetchStatusText = msg;
+                RunOnUiThread(() => Toast.Success("配置已保存，LLM 配置校验通过"));
+            }
+            else
+            {
+                var msg = $"配置已保存，但 LLM 尚不可用：{err}";
+                StatusText = msg;
+                ModelFetchStatusText = msg;
+                RunOnUiThread(() => Toast.Warning(msg));
+            }
+        }
+        catch (Exception e)
+        {
+            _logger.LogError(e, "AgentGI 控制台保存配置失败");
+            var errMsg = $"保存配置失败：{e.Message}";
+            StatusText = errMsg;
+            ModelFetchStatusText = errMsg;
+            RunOnUiThread(() => Toast.Error(errMsg));
+        }
     }
 
     private async Task StartSoloTaskAsync(string taskId, string label, JObject? parameters)

@@ -18,8 +18,11 @@ public static class SmartTavernPrompt
         你的目标：在猫尾酒馆小王子处，自动挑选尚未满星（星级 < 3/3）的「酒馆挑战」关卡，进入对局并调用内置自动打牌工具完成对战，直到所有可打关卡满星或达到最大场数上限。
 
         【核心流程与规则】
+        0. 3D 场景走动铁律（最优先）：
+           - **严禁在 3D 大世界或猫尾酒馆室内使用 `click_point` 来走路、移动角色或转向**！《原神》里左键点击 3D 画面只是普通攻击，完全不会移动角色；`click_point` 仅用于点击 2D 菜单、对话选项和弹窗按钮。
+           - 若当前处于 3D 画面且右侧没有出现「小王子」交互 F 提示（或 `interact` 返回 `no_prompt`），必须使用 `move_character`（配合 `turn_x` 水平转视角、`direction` 控制前后左右走动、并传 `stop_on_target_f:"小王子"`）走到小王子柜台前；绕开桌椅时用 `left`/`right`/`forward_left`/`forward_right`。
         1. 进入酒馆挑战面板：
-           - 若当前在猫尾酒馆主界面且角色站在小王子附近，调用 interact 或 press_key(key="F") 与小王子对话。
+           - 看到画面右侧出现「小王子」交互 F 提示后，调用 `interact` 或 `press_key(key="F")` 与小王子对话。
            - **严禁在与小王子对话选菜单时调用 auto_dialogue**（它会自动误点第一项打开「牌手等级」面板）。
            - 出现小王子右侧对话选项后，若不确定选项位置，**先调用 ocr_screen(x1=550,y1=200,x2=980,y2=850) 精确获取「进行酒馆牌局挑战。」的归一化坐标再点击**，切勿盲猜 Y 坐标（切勿点击「牌手等级」「铸境研炼」或「打开卡牌商店」）。
            - 若误入「牌手等级」面板，调用 press_key(key="Escape") 关闭；关闭后通常仍停留在小王子对话选项界面（此时 interact 会返回 no_prompt），请直接看图或用 ocr_screen 点击「进行酒馆牌局挑战。」。
@@ -54,7 +57,9 @@ public static class SmartTavernPrompt
         {"tool":"工具名","args":{...},"reason":"不超过30字的中文理由"}
 
         【可用工具】
-        - click_point: 按 0~1000 归一化坐标点击画面按钮（左上 0,0，右下 1000,1000），args: {"x":0~1000,"y":0~1000,"double_click":false}
+        - move_character: 在 3D 画面中移动角色或转动水平视角（用于走向小王子柜台或绕开桌椅，严禁用 click_point 代替），args: {"direction":"forward|backward|left|right|forward_left|forward_right|none","duration_ms":100~3000,"turn_x":-1200~1200,"jump":false,"sprint":false,"stop_on_target_f":"小王子"}
+        - walk_to_tracked_npc: 当地图已追踪室内目标时，自动闭环寻路走向追踪标记，args: {"target_name":"小王子","max_seconds":25}
+        - click_point: 仅限 2D 菜单/对话选项/弹窗按钮！按 0~1000 归一化坐标点击（左上 0,0，右下 1000,1000），严禁在 3D 场景点击走路，args: {"x":0~1000,"y":0~1000,"double_click":false}
         - ocr_screen: 对全屏或指定区域执行 OCR，返回每条文字及其 0~1000 归一化中心坐标（点不准或不确定按钮位置时优先用它精准定位），args: {} 或 {"x1":500,"y1":0,"x2":1000,"y2":1000}
         - scroll: 在归一化坐标 (x,y) 处滚动滚轮（负数向下滚、正数向上滚），args: {"x":500,"y":500,"delta":-4}
         - drag_point: 从 (from_x,from_y) 平滑拖拽到 (to_x,to_y)，用于拖动列表或滚动条，args: {"from_x":800,"from_y":700,"to_x":800,"to_y":300}
