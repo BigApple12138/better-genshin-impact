@@ -10,6 +10,22 @@ using Microsoft.Extensions.Logging;
 namespace BetterGenshinImpact.GameTask.SmartTask;
 
 /// <summary>
+/// 双模型路由层级：强规划/纠偏模型 vs 快视觉执行模型。
+/// </summary>
+public enum SmartModelTier
+{
+    /// <summary>
+    /// 强模型：用于首步规划、卡滞/死循环纠偏、人工接管恢复与终局校验。
+    /// </summary>
+    Planner,
+
+    /// <summary>
+    /// 快视觉模型：用于常规界面点击与状态确认步骤，降低延迟与 Token 成本。
+    /// </summary>
+    FastExecutor
+}
+
+/// <summary>
 /// 一次智能委托 LLM 决策请求的结果：成功时包含模型原始回复，失败时包含面向用户的错误说明。
 /// </summary>
 /// <param name="Reply">模型原始回复文本；失败时为 null。</param>
@@ -204,10 +220,41 @@ public static class SmartLlmClient
     }
 
     /// <summary>
-    /// 解析服务商、端点、密钥与模型名；配置不完整或服务商不支持时抛出带说明的异常。
+    /// 按双模型路由层级解析应使用的模型名：未启用双模型路由或快模型留空时回退到主规划模型。
     /// </summary>
     /// <param name="config">配置根。</param>
-    /// <param name="modelNameOverride">可选的模型覆盖；留空使用自动连招配置里的模型。</param>
+    /// <param name="tier">期望的模型层级。</param>
+    /// <param name="explicitOverride">调用方显式指定的模型覆盖（非空时优先）。</param>
+    /// <returns>实际应请求的模型名（可能为空，由后续校验兜底）。</returns>
+    public static string ResolveModelName(AllConfig config, SmartModelTier tier, string? explicitOverride = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitOverride))
+        {
+            return explicitOverride.Trim();
+        }
+
+        var smart = config.SmartTaskConfig;
+        if (tier == SmartModelTier.FastExecutor
+            && smart.EnableDualModelRouting
+            && !string.IsNullOrWhiteSpace(smart.FastVisionModelName))
+        {
+            return smart.FastVisionModelName.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(smart.ModelName))
+        {
+            return smart.ModelName.Trim();
+        }
+
+        return config.AutoComboBuildConfig.ModelName?.Trim() ?? string.Empty;
+    }
+
+    /// <summary>
+    /// 解析服务商、端点、密钥与模型名：优先读取 <see cref="AllConfig.SmartTaskConfig"/> 的统一配置，
+    /// 留空字段自动回退复用 <see cref="AllConfig.AutoComboBuildConfig"/>；配置不完整或服务商不支持时抛出带说明的异常。
+    /// </summary>
+    /// <param name="config">配置根。</param>
+    /// <param name="modelNameOverride">可选的模型覆盖；留空按统一配置/自动连招配置解析。</param>
     /// <param name="provider">归一化后的服务商。</param>
     /// <param name="endpoint">解析后的服务地址；Anthropic 使用官方地址时为 null。</param>
     /// <param name="apiKey">LLM 密钥。</param>
@@ -215,24 +262,29 @@ public static class SmartLlmClient
     private static void ResolveClientParts(AllConfig config, string? modelNameOverride, out string provider,
         out Uri? endpoint, out string apiKey, out string modelName)
     {
+        var smart = config.SmartTaskConfig;
         var llm = config.AutoComboBuildConfig;
-        provider = AutoComboLlmProvider.Normalize(llm.Provider);
+
+        var rawProvider = !string.IsNullOrWhiteSpace(smart.Provider) ? smart.Provider : llm.Provider;
+        provider = AutoComboLlmProvider.Normalize(rawProvider);
         if (provider == AutoComboLlmProvider.FishRelief)
         {
-            throw new InvalidOperationException("发鱼站暂不支持智能每日委托，请改用 OpenAI 兼容端点或 Anthropic");
+            throw new InvalidOperationException("发鱼站暂不支持智能 Agent，请改用 OpenAI 兼容端点或 Anthropic");
         }
 
-        modelName = string.IsNullOrWhiteSpace(modelNameOverride) ? llm.ModelName : modelNameOverride.Trim();
+        modelName = ResolveModelName(config, SmartModelTier.Planner, modelNameOverride);
         if (string.IsNullOrWhiteSpace(modelName))
         {
-            throw new InvalidOperationException("未配置 LLM 模型名（可在智能每日委托或自动连招卡片中填写）");
+            throw new InvalidOperationException("未配置 LLM 模型名（请在 Agent 控制台或自动连招卡片中填写）");
         }
 
-        endpoint = AutoComboLlmEndpoint.Resolve(llm.PlanningLlmEndpoint, provider, out var isLoopback);
-        apiKey = llm.ApiKey;
+        var rawEndpoint = !string.IsNullOrWhiteSpace(smart.Endpoint) ? smart.Endpoint : llm.PlanningLlmEndpoint;
+        endpoint = AutoComboLlmEndpoint.Resolve(rawEndpoint, provider, out var isLoopback);
+
+        apiKey = !string.IsNullOrWhiteSpace(smart.ApiKey) ? smart.ApiKey : llm.ApiKey;
         if (string.IsNullOrWhiteSpace(apiKey) && AutoComboLlmEndpoint.RequiresApiKey(provider, isLoopback))
         {
-            throw new InvalidOperationException("未配置 LLM 密钥（请在自动连招卡片中填写）");
+            throw new InvalidOperationException("未配置 LLM 密钥（请在 Agent 控制台或自动连招卡片中填写）");
         }
     }
 

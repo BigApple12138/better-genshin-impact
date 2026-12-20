@@ -129,4 +129,11 @@ public partial class CommonConfig : ObservableObject
     /// </summary>
     [ObservableProperty]
     private string _redeemCodeGlobalFeedsUpdateVersion = string.Empty;
+
+    /// <summary>
+    /// 是否在侧边栏展示旧版/低频上游菜单（旧一条龙、旧全自动子菜单、测试页与辅助工具等）。
+    /// 默认关闭（AgentGI 精简模式），开启后无需重启即可切回全部经典入口，且不删除任何上游页面源码。
+    /// </summary>
+    [ObservableProperty]
+    private bool _showLegacyMenus;
 }

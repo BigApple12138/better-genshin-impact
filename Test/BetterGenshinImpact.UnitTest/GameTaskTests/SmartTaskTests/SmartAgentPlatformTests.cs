@@ -1,0 +1,297 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
+using BetterGenshinImpact.GameTask.SmartTask;
+using BetterGenshinImpact.GameTask.SmartTask.Skills;
+using Microsoft.Extensions.Logging.Abstractions;
+using Newtonsoft.Json.Linq;
+using Xunit;
+
+namespace BetterGenshinImpact.UnitTest.GameTaskTests.SmartTaskTests;
+
+/// <summary>
+/// AgentGI 平台核心能力单元测试：统一 LLM 配置与双模型路由、通用 Profile 驱动运行时、
+/// 人工接管（HITL）恢复、原生独立任务桥接防递归以及原神攻略 Playbook 清洗与对齐。
+/// </summary>
+public sealed class SmartAgentPlatformTests
+{
+    [Fact]
+    public void UnifiedLlmConfig_FallsBackToAutoComboAndSupportsDualModelRouting()
+    {
+        var config = new AllConfig();
+        config.AutoComboBuildConfig.Provider = AutoComboLlmProvider.Anthropic;
+        config.AutoComboBuildConfig.PlanningLlmEndpoint = "";
+        config.AutoComboBuildConfig.ApiKey = "legacy-key";
+        config.AutoComboBuildConfig.ModelName = "claude-sonnet-4";
+
+        // 1. 统一配置留空时完全向后兼容 AutoComboBuildConfig
+        Assert.Null(SmartLlmClient.ValidateConfiguration(config, null));
+        Assert.Equal("claude-sonnet-4", SmartLlmClient.ResolveModelName(config, SmartModelTier.Planner));
+        Assert.Equal("claude-sonnet-4", SmartLlmClient.ResolveModelName(config, SmartModelTier.FastExecutor));
+
+        // 2. 开启双模型路由并填写快视觉模型后，FastExecutor 走快模型，Planner 走强模型
+        config.SmartTaskConfig.ModelName = "claude-opus-4";
+        config.SmartTaskConfig.FastVisionModelName = "claude-haiku-4";
+        config.SmartTaskConfig.EnableDualModelRouting = true;
+
+        Assert.Equal("claude-opus-4", SmartLlmClient.ResolveModelName(config, SmartModelTier.Planner));
+        Assert.Equal("claude-haiku-4", SmartLlmClient.ResolveModelName(config, SmartModelTier.FastExecutor));
+
+        // 3. 关闭双模型路由时统一回退强模型
+        config.SmartTaskConfig.EnableDualModelRouting = false;
+        Assert.Equal("claude-opus-4", SmartLlmClient.ResolveModelName(config, SmartModelTier.FastExecutor));
+    }
+
+    [Fact]
+    public void ModelRoutingPolicy_EscalatesOnStartFailureStallResumeAndAuditBoundary()
+    {
+        Assert.Equal(SmartModelTier.Planner,
+            SmartModelRoutingPolicy.SelectTier(true, new SmartModelRoutingContext(0, false, false, false, 0)));
+        Assert.Equal(SmartModelTier.FastExecutor,
+            SmartModelRoutingPolicy.SelectTier(true, new SmartModelRoutingContext(1, false, false, false, 1)));
+        Assert.Equal(SmartModelTier.Planner,
+            SmartModelRoutingPolicy.SelectTier(true, new SmartModelRoutingContext(2, true, false, false, 2)));
+        Assert.Equal(SmartModelTier.Planner,
+            SmartModelRoutingPolicy.SelectTier(true, new SmartModelRoutingContext(2, false, true, false, 2)));
+        Assert.Equal(SmartModelTier.Planner,
+            SmartModelRoutingPolicy.SelectTier(true, new SmartModelRoutingContext(2, false, false, true, 2)));
+        Assert.Equal(SmartModelTier.Planner,
+            SmartModelRoutingPolicy.SelectTier(true, new SmartModelRoutingContext(9, false, false, false, SmartModelRoutingPolicy.MaxFastStepsBeforeAudit)));
+    }
+
+    [Fact]
+    public async Task SmartAgentRuntime_DualModelAndFinishTask_CompletesCleanly()
+    {
+        var hub = new SmartHumanTakeoverHub();
+        var profile = new SmartAgentProfile(
+            ProfileId: "test_profile",
+            Goal: "测试双模型执行闭环",
+            SystemPrompt: "test",
+            AllowedTools: ["update_plan", "click_point", "finish_task"],
+            MaxSteps: 10,
+            MaxMinutes: 5,
+            EnableDualModelRouting: true,
+            EnableHumanTakeover: false);
+
+        var runtime = new SmartAgentRuntime(profile, NullLogger.Instance, hub);
+        var seenTiers = new List<SmartModelTier>();
+        var callIndex = 0;
+
+        var result = await runtime.RunAsync(
+            decide: (step, prompt, tier, ct) =>
+            {
+                seenTiers.Add(tier);
+                callIndex++;
+                SmartDecision d = callIndex switch
+                {
+                    1 => new SmartDecision("update_plan", new JObject { ["plan"] = "先点击目标再结束" }, "规划"),
+                    2 => new SmartDecision("click_point", new JObject { ["x"] = 500, ["y"] = 500 }, "点击"),
+                    _ => new SmartDecision("finish_task", new JObject { ["status"] = "completed", ["summary"] = "全部完成" }, "结束")
+                };
+                return Task.FromResult<(SmartDecision?, string?, string?)>((d, "{}", null));
+            },
+            execute: (decision, ct) => Task.FromResult(new SmartToolResult(true, "ok", "clicked")),
+            log: null,
+            ct: CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal("全部完成", result.Message);
+        Assert.Equal(3, result.Steps);
+        Assert.Equal(SmartModelTier.Planner, seenTiers[0]);
+        Assert.Equal(SmartModelTier.FastExecutor, seenTiers[1]);
+    }
+
+    [Fact]
+    public async Task SmartAgentRuntime_StallTriggersHumanTakeoverAndRegroundsWithPlanner()
+    {
+        var hub = new SmartHumanTakeoverHub();
+        var profile = new SmartAgentProfile(
+            ProfileId: "hitl_test",
+            Goal: "测试卡滞人工接管",
+            SystemPrompt: "test",
+            AllowedTools: ["click_point", "finish_task"],
+            MaxSteps: 10,
+            MaxMinutes: 5,
+            MaxStepsWithoutProgress: 2,
+            EnableDualModelRouting: true,
+            EnableHumanTakeover: true);
+
+        var runtime = new SmartAgentRuntime(profile, NullLogger.Instance, hub);
+        var takeoverTriggered = false;
+        hub.CheckpointChanged += (_, cp) =>
+        {
+            if (cp != null)
+            {
+                takeoverTriggered = true;
+                _ = Task.Run(() => hub.ResolveTakeover(SmartTakeoverResolution.Resume));
+            }
+        };
+
+        var call = 0;
+        SmartModelTier? tierAfterResume = null;
+        string? promptAfterResume = null;
+
+        var result = await runtime.RunAsync(
+            decide: (step, prompt, tier, ct) =>
+            {
+                call++;
+                if (call <= 2)
+                {
+                    return Task.FromResult<(SmartDecision?, string?, string?)>(
+                        (new SmartDecision("click_point", new JObject { ["x"] = 100, ["y"] = 100 }, "卡住"), "{}", null));
+                }
+
+                tierAfterResume = tier;
+                promptAfterResume = prompt;
+                return Task.FromResult<(SmartDecision?, string?, string?)>(
+                    (new SmartDecision("finish_task", new JObject { ["status"] = "completed", ["summary"] = "接管后完成" }, "完成"), "{}", null));
+            },
+            execute: (decision, ct) => Task.FromResult(new SmartToolResult(false, "no_effect", "界面无变化")),
+            log: null,
+            ct: CancellationToken.None);
+
+        Assert.True(takeoverTriggered);
+        Assert.True(result.Success);
+        Assert.Equal(SmartModelTier.Planner, tierAfterResume);
+        Assert.Contains("USER_TAKEOVER_COMPLETED", promptAfterResume ?? string.Empty);
+    }
+
+    [Fact]
+    public async Task SmartAgentRuntime_DuplicateActionGuard_SuppressesExecutionAndEscalatesToPlanner()
+    {
+        var hub = new SmartHumanTakeoverHub();
+        var profile = new SmartAgentProfile(
+            ProfileId: "dup_guard_test",
+            Goal: "测试重复动作拦截",
+            SystemPrompt: "test",
+            AllowedTools: ["click_point", "finish_task"],
+            MaxSteps: 10,
+            MaxMinutes: 5,
+            MaxStepsWithoutProgress: 10,
+            EnableDualModelRouting: true,
+            EnableHumanTakeover: false);
+
+        var runtime = new SmartAgentRuntime(profile, NullLogger.Instance, hub);
+        var executedCount = 0;
+        var call = 0;
+        SmartModelTier? tierAfterSuppress = null;
+
+        var result = await runtime.RunAsync(
+            decide: (step, prompt, tier, ct) =>
+            {
+                call++;
+                if (call <= 3)
+                {
+                    return Task.FromResult<(SmartDecision?, string?, string?)>(
+                        (new SmartDecision("click_point", new JObject { ["x"] = 400, ["y"] = 400 }, "重复点"), "{}", null));
+                }
+
+                tierAfterSuppress = tier;
+                return Task.FromResult<(SmartDecision?, string?, string?)>(
+                    (new SmartDecision("finish_task", new JObject { ["status"] = "completed", ["summary"] = "拦截后成功切换" }, "结束"), "{}", null));
+            },
+            execute: (decision, ct) =>
+            {
+                executedCount++;
+                return Task.FromResult(new SmartToolResult(true, "ok", "clicked"));
+            },
+            log: null,
+            ct: CancellationToken.None);
+
+        Assert.True(result.Success);
+        // 第 3 次相同点击被守卫拦截，实际只执行了前 2 次
+        Assert.Equal(2, executedCount);
+        Assert.Equal(SmartModelTier.Planner, tierAfterSuppress);
+    }
+
+    [Fact]
+    public async Task RunSoloTaskSkill_BlocksRecursiveSmartTaskIds()
+    {
+        var skill = new RunSoloTaskSkill();
+        var res = await skill.ExecuteAsync(
+            null!,
+            new AllConfig(),
+            new SmartSkillSession(),
+            new JObject { ["task_id"] = "smart_universal_agent" },
+            CancellationToken.None);
+
+        Assert.False(res.Success);
+        Assert.Equal("blocked_recursive", res.Code);
+    }
+
+    [Fact]
+    public void QuestPlaybookToolkit_StripsDialogueBloatAndMatchesTracker()
+    {
+        var rawWiki = """
+            ==任务流程==
+            # 前往[[蒙德城|蒙德]]寻找[[凯瑟琳]]
+            # 击败 {{Enemy|丘丘暴徒|x=2}}
+            ==任务剧情==
+            {{Dialogue Start}}
+            派蒙：这里有好多好多废话对话，完全不应该浪费 token！
+            {{Dialogue End}}
+            ==画廊==
+            <gallery>
+            File:Test.png|截图
+            </gallery>
+            [[Category:魔神任务]]
+            """;
+
+        var cleaned = QuestPlaybookToolkit.StripWikitextBloat(rawWiki);
+        Assert.Contains("蒙德", cleaned);
+        Assert.Contains("丘丘暴徒", cleaned);
+        Assert.DoesNotContain("废话对话", cleaned);
+        Assert.DoesNotContain("Category", cleaned);
+
+        var playbook = new QuestPlaybook(
+            SchemaVersion: "1.0",
+            QuestId: "1001",
+            Title: "测试任务",
+            Source: new PlaybookSource("bwiki", "local-test", DateTimeOffset.UtcNow),
+            StartLocation: "蒙德",
+            PrereqQuests: [],
+            Steps:
+            [
+                new PlaybookStep("s1", PlaybookVerb.Navigate, "前往风起地与温迪对话", null, null, "tracker_changed", 60, ["s2"]),
+                new PlaybookStep("s2", PlaybookVerb.Combat, "击败来袭的丘丘人营地", null, null, "tracker_changed", 120, [])
+            ]);
+
+        Assert.Empty(QuestPlaybookToolkit.Validate(playbook));
+
+        var matched = QuestPlaybookToolkit.MatchStepByTrackerText(playbook, "击败来袭的丘丘人", new HashSet<string> { "s1" });
+        Assert.NotNull(matched);
+        Assert.Equal("s2", matched!.Id);
+    }
+
+    [Fact]
+    public void FetchQuestPlaybookSkill_ExtractsWikitextFromMediaWikiJson()
+    {
+        var url = FetchQuestPlaybookSkill.BuildApiUrl(false, "工作迫近");
+        Assert.Contains("formatversion=2", url);
+        Assert.Contains("action=query", url);
+
+        var json = """
+            {
+              "query": {
+                "pages": [
+                  {
+                    "title": "工作迫近",
+                    "revisions": [
+                      { "slots": { "main": { "content": "==任务流程==\n# 找凯瑟琳对话" } } }
+                    ]
+                  }
+                ]
+              }
+            }
+            """;
+
+        var wikitext = FetchQuestPlaybookSkill.ExtractWikitextFromMediaWikiJson(json);
+        Assert.Equal("==任务流程==\n# 找凯瑟琳对话", wikitext);
+
+        var missingJson = """{"query":{"pages":[{"missing":true}]}}""";
+        Assert.Null(FetchQuestPlaybookSkill.ExtractWikitextFromMediaWikiJson(missingJson));
+    }
+}

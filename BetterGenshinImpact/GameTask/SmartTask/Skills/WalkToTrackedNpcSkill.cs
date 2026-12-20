@@ -21,7 +21,8 @@ namespace BetterGenshinImpact.GameTask.SmartTask.Skills;
 
 /// <summary>
 /// walk_to_tracked_npc：室内/近距闭环追踪寻路技能（专为猫尾酒馆「七日历练」来客挑战等场景设计）。
-/// 实时识别金色/黄白色追踪标并调整视角前进；通过画面帧差检测是否卡在桌椅/吧台上并自动左右侧移绕障；
+/// 默认实时识别来客头顶的蓝色卡牌星标（竖长蓝色矩形，内含白色四角星），亦兼容金色/紫色追踪标；
+/// 通过画面帧差检测是否卡在桌椅/吧台上并自动左右侧移绕障；
 /// 出现 F 交互提示时用 OCR 校验交互文字，仅命中 target_name 时停步，自动忽略路过的「坐下」或其他 NPC。
 /// </summary>
 public sealed class WalkToTrackedNpcSkill : ISmartSkill
@@ -41,6 +42,12 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
     private const int InteractOcrCooldownMs = 350;
 
     /// <summary>
+    /// 七日历练来客头顶「蓝色卡牌星标」的 HSV 范围（OpenCV H 0~180），按实测截图校准（主色调 H≈110~113，S≈95~135，V≈115~235）。
+    /// </summary>
+    private static readonly Scalar BlueCardLower = new(100, 65, 95);
+    private static readonly Scalar BlueCardUpper = new(124, 255, 255);
+
+    /// <summary>
     /// 高饱和高亮金色追踪标的 HSV 范围（OpenCV H 0~180），收紧亮度与饱和度以过滤猫尾酒馆暖木墙、抱枕与暗黄灯笼。
     /// </summary>
     private static readonly Scalar GoldLower = new(18, 140, 210);
@@ -52,17 +59,26 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
     private const double MinPeakValue = 235;
 
     /// <summary>
-    /// 1080P 下金色追踪标的最小/最大边长与面积约束。
+    /// 1080P 下追踪标的最小/最大边长与面积约束。
     /// </summary>
     private const double MinSide1080 = 14;
     private const double MaxSide1080 = 72;
     private const double MinArea1080 = 100;
 
+    /// <summary>
+    /// 1080P 下蓝色竖版卡牌图标的尺寸约束（实测宽高比约 0.68~0.76）。
+    /// </summary>
+    private const double BlueCardMinWidth1080 = 20;
+    private const double BlueCardMaxWidth1080 = 96;
+    private const double BlueCardMinHeight1080 = 28;
+    private const double BlueCardMaxHeight1080 = 128;
+    private const double BlueCardMinArea1080 = 320;
+
     /// <inheritdoc />
     public string Name => "walk_to_tracked_npc";
 
     /// <inheritdoc />
-    public string Description => "在猫尾酒馆等室内场景中，朝金色追踪标闭环寻路走向目标 NPC；自动检测桌椅卡顿并左右绕障，且在出现 F 提示时用 OCR 校验名字（自动忽略「坐下」和其他 NPC）。参数 target_name（推荐填写目标来客名如「巴顿」）、seconds（2~18，默认 12）、marker_color（gold 或 any，默认 gold）。结果码：arrived_target / arrived / stuck_obstacle / lost_marker / timeout。";
+    public string Description => "在猫尾酒馆等室内场景中，朝来客头顶的蓝色卡牌星标（或指定金色/任意追踪标）闭环寻路走向目标 NPC；自动检测桌椅卡顿并左右绕障，且在出现 F 提示时用 OCR 校验名字（自动忽略「坐下」和其他 NPC）。参数 target_name（推荐填写目标来客名如「巴顿」）、seconds（2~18，默认 12）、marker_color（blue / gold / any，默认 blue）。结果码：arrived_target / arrived / stuck_obstacle / lost_marker / timeout。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
@@ -78,8 +94,7 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
 
         var targetName = (SmartArgumentReader.String(args, "target_name") ?? string.Empty).Trim();
         var seconds = SmartArgumentReader.Int(args, "seconds", MinSeconds, MaxSeconds, DefaultSeconds);
-        var markerColor = (SmartArgumentReader.String(args, "marker_color") ?? "gold").Trim().ToLowerInvariant();
-        var allowPurple = string.Equals(markerColor, "any", StringComparison.Ordinal);
+        var markerColor = (SmartArgumentReader.String(args, "marker_color") ?? "blue").Trim().ToLowerInvariant();
 
         var sw = Stopwatch.StartNew();
         var totalMs = seconds * 1000;
@@ -176,8 +191,8 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
                     prevThumb = currThumb;
                 }
 
-                // 4. 检测金色（或可选紫色）追踪标中心
-                var marker = FindTrackingMarkerCenter(ra, allowPurple);
+                // 4. 检测蓝色卡牌星标（或指定金色/任意）追踪标中心
+                var marker = FindTrackingMarkerCenter(ra, markerColor);
                 if (marker == null)
                 {
                     lostCount++;
@@ -189,7 +204,7 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
                         if (!scannedForMarker)
                         {
                             scannedForMarker = true;
-                            var sweep = await SweepForMarkerAsync(runtime, targetName, allowPurple, ct).ConfigureAwait(false);
+                            var sweep = await SweepForMarkerAsync(runtime, targetName, markerColor, ct).ConfigureAwait(false);
                             if (sweep.Arrived)
                             {
                                 return new SmartToolResult(true, "arrived_target", sweep.Message);
@@ -205,7 +220,7 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
                         return new SmartToolResult(
                             false,
                             "lost_marker",
-                            "环视一周后未找到金色追踪标。请检查是否尚未在「七日历练」点击「追踪」，或直接看图用 move_character 走向可见来客。");
+                            "环视一周后未找到蓝色卡牌星标。请检查是否已在「七日历练」点击「追踪」或按 M 确认酒馆内来客位置，也可直接看图用 move_character 走向可见来客。");
                     }
                 }
                 else
@@ -250,6 +265,101 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
             prevThumb?.Dispose();
             ReleaseW(ref wDown);
         }
+    }
+
+    /// <summary>
+    /// 在 BGR 图像中检测七日历练来客头顶的「蓝色卡牌星标」（竖长蓝色矩形，内含白色四角星），
+    /// 剔除左上小地图、上下 HUD、右侧队伍栏以及画面中央角色本体区域。
+    /// </summary>
+    /// <param name="bgr">整帧 BGR 图像。</param>
+    /// <returns>蓝色卡牌图标中心像素坐标；未找到返回 null。</returns>
+    public static Point? DetectBlueCardMarkerCenter(Mat bgr)
+    {
+        if (bgr == null || bgr.Empty() || bgr.Width <= 0 || bgr.Height <= 0)
+        {
+            return null;
+        }
+
+        var scale = bgr.Height / 1080.0;
+        var minW = Math.Max(8, BlueCardMinWidth1080 * scale);
+        var maxW = Math.Max(28, BlueCardMaxWidth1080 * scale);
+        var minH = Math.Max(12, BlueCardMinHeight1080 * scale);
+        var maxH = Math.Max(36, BlueCardMaxHeight1080 * scale);
+        var minArea = Math.Max(80, BlueCardMinArea1080 * scale * scale);
+
+        using var hsv = new Mat();
+        Cv2.CvtColor(bgr, hsv, ColorConversionCodes.BGR2HSV);
+
+        using var mask = new Mat();
+        Cv2.InRange(hsv, BlueCardLower, BlueCardUpper, mask);
+
+        // 用矩形闭运算把卡牌外框与内侧暗蓝底色合成为完整竖版矩形
+        using var kernel = Cv2.GetStructuringElement(MorphShapes.Rect, new Size(3, 3));
+        Cv2.MorphologyEx(mask, mask, MorphTypes.Close, kernel);
+
+        Cv2.FindContours(mask, out var contours, out _, RetrievalModes.External, ContourApproximationModes.ApproxSimple);
+        if (contours.Length == 0)
+        {
+            return null;
+        }
+
+        Point? bestCenter = null;
+        var bestScore = double.NegativeInfinity;
+
+        foreach (var contour in contours)
+        {
+            var area = Cv2.ContourArea(contour);
+            if (area < minArea)
+            {
+                continue;
+            }
+
+            var rect = Cv2.BoundingRect(contour);
+            if (rect.Width < minW || rect.Width > maxW || rect.Height < minH || rect.Height > maxH)
+            {
+                continue;
+            }
+
+            // 蓝色来客卡牌为明显竖长矩形（实测宽高比约 0.68~0.76）
+            var aspect = rect.Width / (double)rect.Height;
+            if (aspect < 0.55 || aspect > 0.92)
+            {
+                continue;
+            }
+
+            var fill = area / (rect.Width * (double)rect.Height);
+            if (fill < 0.45)
+            {
+                continue;
+            }
+
+            var cx = rect.X + rect.Width / 2.0;
+            var cy = rect.Y + rect.Height / 2.0;
+            var nx = cx / bgr.Width;
+            var ny = cy / bgr.Height;
+
+            // 排除左上小地图、顶栏、底栏、右侧队伍栏以及画面中央角色本体区域
+            if ((nx < 0.24 && ny < 0.28)
+                || ny < 0.08
+                || ny > 0.86
+                || nx > 0.88
+                || (nx is >= 0.42 and <= 0.58 && ny is >= 0.44 and <= 0.84))
+            {
+                continue;
+            }
+
+            // 越靠近画面水平中心、偏中上视野的来客图标得分越高
+            var centerBias = 1.0 - Math.Abs(nx - 0.5);
+            var upperBias = ny < 0.55 ? 1.2 : 0.85;
+            var score = area * centerBias * upperBias;
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestCenter = new Point((int)Math.Round(cx), (int)Math.Round(cy));
+            }
+        }
+
+        return bestCenter;
     }
 
     /// <summary>
@@ -465,20 +575,21 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
         return Cv2.Mean(diff).Val0;
     }
 
-    private static Point? FindTrackingMarkerCenter(ImageRegion ra, bool allowPurple)
+    private static Point? FindTrackingMarkerCenter(ImageRegion ra, string markerColor)
     {
         if (ra?.SrcMat == null || ra.SrcMat.Empty())
         {
             return null;
         }
 
-        var gold = DetectGoldMarkerCenter(ra.SrcMat);
-        if (gold != null)
+        return markerColor switch
         {
-            return gold;
-        }
-
-        return allowPurple ? QuestMarkerDetector.FindPixelCenter(ra) : null;
+            "gold" => DetectGoldMarkerCenter(ra.SrcMat),
+            "any" => DetectBlueCardMarkerCenter(ra.SrcMat)
+                     ?? DetectGoldMarkerCenter(ra.SrcMat)
+                     ?? QuestMarkerDetector.FindPixelCenter(ra),
+            _ => DetectBlueCardMarkerCenter(ra.SrcMat),
+        };
     }
 
     private static Mat? ExtractMotionThumbnail(Mat? bgr)
@@ -520,7 +631,7 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
     private static async Task<(bool Arrived, bool FoundMarker, string Message)> SweepForMarkerAsync(
         GameRuntime runtime,
         string targetName,
-        bool allowPurple,
+        string markerColor,
         CancellationToken ct)
     {
         for (var i = 0; i < ScanSweepSteps; i++)
@@ -549,7 +660,7 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
                 }
             }
 
-            if (FindTrackingMarkerCenter(scanRa, allowPurple) != null)
+            if (FindTrackingMarkerCenter(scanRa, markerColor) != null)
             {
                 return (false, true, string.Empty);
             }

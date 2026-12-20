@@ -1,0 +1,278 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.GameTask.SmartTask.Skills;
+using BetterGenshinImpact.GameTask.SoloTask;
+using Microsoft.Extensions.Logging;
+
+namespace BetterGenshinImpact.GameTask.SmartTask;
+
+/// <summary>
+/// 通用自然语言代理任务的运行参数。
+/// </summary>
+public sealed class SmartUniversalAgentParam
+{
+    /// <summary>
+    /// 用户下发的自然语言任务目标（例如“帮我推进当前追踪的剧情任务，遇到解谜先查攻略”）。
+    /// </summary>
+    public string Goal { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 本次运行允许执行的最大步数。
+    /// </summary>
+    public int MaxSteps { get; set; } = 60;
+
+    /// <summary>
+    /// 本次运行允许的最长分钟数。
+    /// </summary>
+    public int MaxMinutes { get; set; } = 30;
+}
+
+/// <summary>
+/// AgentGI 通用自然语言代理任务：接收任意自然语言目标，使用统一的 <see cref="SmartAgentRuntime"/>，
+/// 组合全部 Computer-Use 基础技能、BetterGI 原生独立任务桥接、联网攻略抓取与人工接管（HITL）闭环完成任务。
+/// </summary>
+[SoloTaskInfo(TaskId, "智能通用代理 (AgentGI)", Description = "输入任意自然语言目标，由 AgentGI 统一内核自动调度视觉操作、BetterGI 确定性任务与联网攻略完成", Group = "智能代理", Order = 505, WaitForMainUi = false)]
+public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam, NoData>
+{
+    /// <summary>
+    /// 稳定任务标识。
+    /// </summary>
+    public const string TaskId = "smart_universal_agent";
+
+    private readonly GameRuntime _runtime;
+    private readonly AllConfig _config;
+
+    /// <summary>
+    /// 创建通用自然语言代理任务。
+    /// </summary>
+    public SmartUniversalAgentTask(GameRuntime runtime, AllConfig config)
+    {
+        _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
+        _config = config ?? throw new ArgumentNullException(nameof(config));
+    }
+
+    /// <inheritdoc />
+    public async Task<SoloTaskResult<NoData>> RunAsync(SmartUniversalAgentParam param, CancellationToken ct)
+    {
+        var goal = param?.Goal?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(goal))
+        {
+            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, "请先在 Agent 控制台输入自然语言任务目标。");
+        }
+
+        var smartConfig = _config.SmartTaskConfig;
+        var plannerModel = SmartLlmClient.ResolveModelName(_config, SmartModelTier.Planner);
+        var configError = SmartLlmClient.ValidateConfiguration(_config, plannerModel);
+        if (configError != null)
+        {
+            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, $"LLM 配置不可用：{configError}");
+        }
+
+        ct.ThrowIfCancellationRequested();
+
+        var registry = App.GetService<SoloTaskRegistry>();
+        var takeoverHub = App.GetService<SmartHumanTakeoverHub>() ?? SmartHumanTakeoverHub.Shared;
+        var skills = SmartAgentToolkit.BuildSkills(
+            new MoveCharacterSkill(),
+            new WalkToTrackedNpcSkill(),
+            new AutoFightSkill(),
+            new AttackSkill(),
+            new PlayTcgDuelSkill(),
+            new SetGameTimeSkill(),
+            new RunSoloTaskSkill(registry),
+            new FetchQuestPlaybookSkill(),
+            new RequestHumanTakeoverSkill(takeoverHub));
+
+        var allowedTools = skills.Keys
+            .Concat([SmartAgentToolkit.ToolUpdatePlan, SmartAgentRuntime.ToolFinishTask])
+            .ToHashSet(StringComparer.Ordinal);
+
+        var systemPrompt = BuildSystemPrompt(skills.Values, registry, smartConfig.EnableHumanTakeover);
+        var maxSteps = Math.Clamp(param?.MaxSteps ?? 60, 5, 200);
+        var maxMinutes = Math.Clamp(param?.MaxMinutes ?? smartConfig.MaxMinutes, 5, 180);
+        var timeout = TimeSpan.FromSeconds(Math.Clamp(smartConfig.LlmTimeoutSeconds, 5, 120));
+
+        SmartRunLogger? runLogger = null;
+        try
+        {
+            runLogger = new SmartRunLogger(Global.Absolute(Path.Combine("log", "SmartAgent")));
+        }
+        catch (Exception ex)
+        {
+            TaskControl.Logger.LogWarning(ex, "AgentGI：创建决策日志目录失败，本次不保存日志与截图");
+        }
+
+        try
+        {
+            var profile = new SmartAgentProfile(
+                ProfileId: TaskId,
+                Goal: goal,
+                SystemPrompt: systemPrompt,
+                AllowedTools: allowedTools,
+                MaxSteps: maxSteps,
+                MaxMinutes: maxMinutes,
+                MaxConsecutiveFailures: 5,
+                MaxStepsWithoutProgress: 20,
+                EnableDualModelRouting: smartConfig.EnableDualModelRouting && !string.IsNullOrWhiteSpace(smartConfig.FastVisionModelName),
+                EnableHumanTakeover: smartConfig.EnableHumanTakeover);
+
+            var skillSession = new SmartSkillSession();
+            var recentActions = new System.Collections.Generic.List<string>();
+            var lastTier = SmartModelTier.Planner;
+            using var plannerSession = SmartLlmClient.CreateSession(
+                _config,
+                plannerModel,
+                systemPrompt,
+                TaskControl.Logger,
+                maxHistoryTurns: 18,
+                enableSemanticCompaction: true);
+
+            var runtimeLoop = new SmartAgentRuntime(profile, TaskControl.Logger, takeoverHub);
+            var result = await runtimeLoop.RunAsync(
+                decide: async (step, prompt, tier, token) =>
+                {
+                    skillSession.CurrentStep = step + 1;
+                    lastTier = tier;
+
+                    byte[]? jpeg = null;
+                    if (smartConfig.SendScreenshots)
+                    {
+                        using var frame = _runtime.CaptureToRectArea();
+                        jpeg = SmartScreenshot.ToJpeg(frame);
+                        if (jpeg != null)
+                        {
+                            runLogger?.SaveScreenshot(step + 1, jpeg);
+                        }
+                    }
+
+                    SmartLlmResult llmResult;
+                    if (tier == SmartModelTier.FastExecutor && profile.EnableDualModelRouting)
+                    {
+                        var fastPromptSb = new StringBuilder(prompt);
+                        if (recentActions.Count > 0)
+                        {
+                            fastPromptSb.AppendLine();
+                            fastPromptSb.AppendLine("【最近执行轨迹】");
+                            var startIdx = Math.Max(0, recentActions.Count - 4);
+                            for (var i = startIdx; i < recentActions.Count; i++)
+                            {
+                                fastPromptSb.Append("- ").AppendLine(recentActions[i]);
+                            }
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(skillSession.ActivePlaybookSummary))
+                        {
+                            fastPromptSb.AppendLine();
+                            fastPromptSb.AppendLine("【当前任务攻略摘要】");
+                            fastPromptSb.AppendLine(skillSession.ActivePlaybookSummary);
+                        }
+
+                        var fastModel = SmartLlmClient.ResolveModelName(_config, SmartModelTier.FastExecutor);
+                        llmResult = await SmartLlmClient.AskAsync(
+                            _config, fastModel, systemPrompt, fastPromptSb.ToString(), jpeg, timeout, TaskControl.Logger, token).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        llmResult = await plannerSession.AskAsync(prompt, jpeg, timeout, token).ConfigureAwait(false);
+                    }
+
+                    if (llmResult.Error != null)
+                    {
+                        return (null, llmResult.Reply, llmResult.Error);
+                    }
+
+                    var decision = SmartDecisionParser.Parse(llmResult.Reply, allowedTools);
+                    if (decision == null)
+                    {
+                        return (null, llmResult.Reply, "模型输出不是合法的 JSON 决策或工具名不在允许列表");
+                    }
+
+                    if (tier == SmartModelTier.FastExecutor && profile.EnableDualModelRouting)
+                    {
+                        plannerSession.RecordSystemEvent($"第 {step + 1} 步（快模型执行）{decision.Tool}({decision.Args})");
+                    }
+
+                    return (decision, llmResult.Reply, null);
+                },
+                execute: async (decision, token) =>
+                {
+                    if (!skills.TryGetValue(decision.Tool, out var skill))
+                    {
+                        return new SmartToolResult(false, "unknown_tool", $"未注册技能：{decision.Tool}");
+                    }
+
+                    var toolResult = await skill.ExecuteAsync(_runtime, _config, skillSession, decision.Args, token).ConfigureAwait(false);
+                    recentActions.Add($"#{skillSession.CurrentStep} {decision.Tool} => {(toolResult.Success ? "OK" : "FAIL")}:{toolResult.Code}");
+                    if (lastTier == SmartModelTier.FastExecutor && profile.EnableDualModelRouting)
+                    {
+                        plannerSession.RecordSystemEvent($"工具结果：{decision.Tool} => {(toolResult.Success ? "OK" : "FAIL")}:{toolResult.Code} {toolResult.Message}");
+                    }
+
+                    return toolResult;
+                },
+                log: entry => runLogger?.LogStep(entry),
+                ct: ct,
+                logDirectory: runLogger?.RunDirectory).ConfigureAwait(false);
+
+            if (result.Success)
+            {
+                return SoloTaskResult.Success(result.Message);
+            }
+
+            if (result.Partial)
+            {
+                return SoloTaskResult.Partial("agent_partial", $"[部分完成] {result.Message}");
+            }
+
+            return SoloTaskResult.Failed(
+                result.TimedOut ? SoloTaskReasons.LimitReached : "agent_execution_failed",
+                result.Message);
+        }
+        finally
+        {
+            runLogger?.Dispose();
+        }
+    }
+
+    private static string BuildSystemPrompt(
+        System.Collections.Generic.IEnumerable<ISmartSkill> skills,
+        SoloTaskRegistry? registry,
+        bool enableHumanTakeover)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("你是 AgentGI——运行在 BetterGI 之上的原神通用桌面智能代理。");
+        sb.AppendLine("每次只能输出一个合法 JSON 对象，禁止输出任何 Markdown 代码块或多余文字：");
+        sb.AppendLine("{\"tool\":\"工具名\",\"args\":{...},\"reason\":\"简短中文理由\"}");
+        sb.AppendLine();
+        sb.AppendLine("【核心原则】");
+        sb.AppendLine("1. 优先复用确定性能力：如果目标可由 run_solo_task 直接完成（如自动秘境/钓鱼/打牌/伐木/地脉花），优先调用 run_solo_task，不要手动逐帧点击。");
+        sb.AppendLine("2. 推进剧情或世界任务前，可先调用 fetch_quest_playbook 获取精简流程与解谜要点，并用 update_plan 维护当前步骤笔记。");
+        sb.AppendLine("3. 界面按钮拿不准坐标时，先调用 ocr_screen 拿精确归一化坐标（0~1000）再 click_point。");
+        if (enableHumanTakeover)
+        {
+            sb.AppendLine("4. 遇到复杂 3D 攀爬、多层地下卡死、限时 QTE 解谜或敏感抽卡/销毁操作时，立刻调用 request_human_takeover 请求玩家接管，不要硬磕死循环。");
+        }
+
+        sb.AppendLine("5. 确认目标已经完成后调用 finish_task（args: {\"status\":\"completed|partial|failed\",\"summary\":\"中文总结\"}）。");
+        sb.AppendLine();
+        sb.AppendLine("【可用技能工具】");
+        foreach (var skill in skills)
+        {
+            sb.Append("- ").Append(skill.Name).Append("：").AppendLine(skill.Description);
+        }
+
+        sb.AppendLine("- update_plan：更新当前任务计划笔记（参数：plan 文本）。");
+        sb.AppendLine("- finish_task：结束当前任务并汇报结果（参数：status=completed/partial/failed，summary 中文总结）。");
+        sb.AppendLine();
+        sb.AppendLine("【run_solo_task 可调用的 BetterGI 原生独立任务】");
+        sb.AppendLine(RunSoloTaskSkill.FormatCatalogForPrompt(registry));
+        return sb.ToString();
+    }
+}

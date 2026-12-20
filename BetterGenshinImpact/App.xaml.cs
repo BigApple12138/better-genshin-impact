@@ -307,6 +307,8 @@ public partial class App : Application
                 services.AddTransient<ChildSessionDiagnosticsWindow>();
 
                 // Views
+                services.AddSingleton(BetterGenshinImpact.GameTask.SmartTask.SmartHumanTakeoverHub.Shared);
+                services.AddView<AgentConsolePage, AgentConsolePageViewModel>();
                 services.AddView<HomePage, HomePageViewModel>();
                 services.AddView<ScriptControlPage, ScriptControlViewModel>();
                 services.AddView<TriggerSettingsPage, TriggerSettingsPageViewModel>();

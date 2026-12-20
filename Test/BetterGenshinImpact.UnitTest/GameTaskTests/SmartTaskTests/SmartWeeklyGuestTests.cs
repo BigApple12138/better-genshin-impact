@@ -49,6 +49,30 @@ public class SmartWeeklyGuestTests
     }
 
     /// <summary>
+    /// 蓝色竖版卡牌星标检测应命中视野内竖长蓝色卡牌图标，并忽略小地图、角色本体与横长蓝色条。
+    /// </summary>
+    [Fact]
+    public void WalkToTrackedNpcSkill_DetectBlueCardMarkerCenter_FindsVerticalCardAndIgnoresExcludedZones()
+    {
+        using var bgr = new Mat(1080, 1920, MatType.CV_8UC3, new Scalar(35, 30, 30));
+
+        // 1. 左上小地图蓝色卡牌图标（应忽略）
+        Cv2.Rectangle(bgr, new Rect(150, 150, 28, 38), new Scalar(230, 170, 110), -1);
+        // 2. 画面中央角色本体区域蓝色服饰干扰（应忽略）
+        Cv2.Rectangle(bgr, new Rect(940, 620, 36, 48), new Scalar(230, 170, 110), -1);
+        // 3. 横长蓝色干扰条（宽高比不符合竖版卡牌，应忽略）
+        Cv2.Rectangle(bgr, new Rect(700, 280, 90, 26), new Scalar(230, 170, 110), -1);
+        // 4. 视野内真实蓝色竖版卡牌星标（1080P 下约 42x58，宽高比 0.72，BGR 对应 H≈110）
+        Cv2.Rectangle(bgr, new Rect(1060, 290, 42, 58), new Scalar(225, 165, 110), -1);
+
+        var center = WalkToTrackedNpcSkill.DetectBlueCardMarkerCenter(bgr);
+
+        Assert.NotNull(center);
+        Assert.InRange(center.Value.X, 1060, 1102);
+        Assert.InRange(center.Value.Y, 290, 348);
+    }
+
+    /// <summary>
     /// 金色追踪标检测应准确命中视野内的金色菱形标，并忽略角色本体区域与左上小地图内的金色干扰。
     /// </summary>
     [Fact]

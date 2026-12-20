@@ -26,4 +26,14 @@ public sealed class SmartSkillSession
     /// 最近执行过的动作摘要列表，按时间顺序追加；观察快照会复制一份，不影响这里的顺序。
     /// </summary>
     public List<string> RecentActions { get; } = [];
+
+    /// <summary>
+    /// 当前运行时已执行步数（供人工接管技能上报精确步号）。
+    /// </summary>
+    public int CurrentStep { get; set; }
+
+    /// <summary>
+    /// 当前会话已加载的任务攻略摘要（由 <c>fetch_quest_playbook</c> 写入，供快视觉模型跨步共享上下文）。
+    /// </summary>
+    public string ActivePlaybookSummary { get; set; } = string.Empty;
 }

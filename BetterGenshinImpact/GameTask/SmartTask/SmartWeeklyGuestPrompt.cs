@@ -25,8 +25,8 @@ public static class SmartWeeklyGuestPrompt
            - 首次看到 4 位来客名单时，优先调用 update_plan 记录完整名单（例如："本周来客：巴顿、玛乔丽、久利须、托马；待依次追踪挑战"），以便关闭面板后依然记得剩余目标。
            - 选择第一位尚未击败且不在 completed_guests / skipped_guests 中的来客，先调用 ocr_screen(x1=150,y1=480,x2=860,y2=820) 精确获取该来客下方「追踪」按钮坐标再点击（切勿盲猜点错人）。
         2. 猫尾酒馆室内寻路前往目标来客：
-           - 点击「追踪」后画面会自动回到猫尾酒馆室内并在目标来客头顶/视野方向出现金色追踪标。
-           - 调用 walk_to_tracked_npc(target_name="目标来客名", seconds=12) 自动朝金色追踪标移动；该工具会自动避开「坐下」提示并只停在目标来客的 F 提示前。
+           - 回到猫尾酒馆室内后，4 位未击败来客头顶（以及左上小地图/大地图上）都会显示**蓝色竖版卡牌星标（深蓝卡面 + 浅蓝边框 + 白色四角星）**。
+           - 调用 walk_to_tracked_npc(target_name="目标来客名", seconds=12, marker_color="blue") 自动朝最近的蓝色卡牌星标移动；该工具会自动避开「坐下」提示并只停在目标来客的 F 提示前。
            - 若 walk_to_tracked_npc 返回 `stuck_obstacle`（卡在桌椅/吧台/柱子）或 `lost_marker`，查看最新截图后用 move_character（如 direction="left"/"right"/"backward" 或 turn_x=400~800，必要时 jump=true）绕开障碍物或面向来客，再继续 walk_to_tracked_npc。
            - 若截图里目标来客就在眼前几步内，可直接用 move_character(direction="forward", duration_ms=700, stop_on_target_f="目标来客名") 靠近。
         3. 与目标来客对话并进入牌局（极其关键）：
@@ -43,8 +43,8 @@ public static class SmartWeeklyGuestPrompt
            - 获胜后立即调用 record_guest_result(guest="来客名", outcome="completed", note="来客挑战胜利") 记录战果。
            - 若 play_tcg_duel 失败、超时或同一来客多次寻路/对战受挫无法推进，调用 record_guest_result(guest="来客名", outcome="skipped", note="原因") 加入跳过名单，避免死循环。
            - 切换下一位来客的两种推荐路径（任选当前最方便的）：
-             * 路径 A：按 press_key(key="M") 打开猫尾酒馆室内小地图，地图上会直接显示剩余来客图标，点击未击败来客图标再点「追踪」（或点击牌手手册/公告牌），按 Escape 关闭地图后继续 walk_to_tracked_npc。
-             * 路径 B：若视野中已能直接看到另一位头顶带七圣召唤牌局图标的未击败来客，或就在「猫尾酒馆的公告牌」旁，直接走过去交互打开「七日历练」或直接开打。
+             * 路径 A：按 press_key(key="M") 打开猫尾酒馆室内地图，地图上剩余来客会显示为**蓝色竖版卡牌星标**，点击未击败来客图标再点「追踪」，按 Escape 关闭地图后继续 walk_to_tracked_npc。
+             * 路径 B：若视野中已能直接看到另一位头顶带**蓝色竖版卡牌星标**的未击败来客，直接调用 walk_to_tracked_npc(marker_color="blue") 或 move_character 走过去开打。
            - 若卡在无关弹窗（如牌手等级、卡牌商店、背包、坐下状态等），按 press_key(key="Escape") 或 move_character(direction="forward", duration_ms=400) 起身脱困。
 
         【安全规则】
@@ -57,7 +57,7 @@ public static class SmartWeeklyGuestPrompt
         【可用工具】
         - click_point: 按 0~1000 归一化坐标点击画面按钮（左上 0,0，右下 1000,1000），args: {"x":0~1000,"y":0~1000,"double_click":false}
         - ocr_screen: 对全屏或指定区域执行 OCR，返回每条文字及其 0~1000 归一化中心坐标（点「追踪」「来客挑战」「开始挑战」前优先用它精准定位），args: {} 或 {"x1":550,"y1":250,"x2":980,"y2":850}
-        - walk_to_tracked_npc: 室内朝金色追踪标闭环寻路走向目标来客，自动绕桌椅并校验 F 提示名称，args: {"target_name":"巴顿","seconds":12,"marker_color":"gold"}
+        - walk_to_tracked_npc: 室内朝蓝色卡牌星标闭环寻路走向目标来客，自动绕桌椅并校验 F 提示名称，args: {"target_name":"巴顿","seconds":12,"marker_color":"blue"}
         - move_character: 短距 3D 移动或水平转视角（用于绕开桌椅/吧台或靠近眼前 NPC），args: {"direction":"forward/backward/left/right/forward_left/forward_right/none","duration_ms":800,"turn_x":0,"jump":false,"stop_on_target_f":"巴顿"}
         - scroll: 在归一化坐标 (x,y) 处滚动滚轮，args: {"x":500,"y":500,"delta":-4}
         - drag_point: 从 (from_x,from_y) 平滑拖拽到 (to_x,to_y)，args: {"from_x":800,"from_y":700,"to_x":800,"to_y":300}
