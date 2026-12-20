@@ -18,11 +18,15 @@ public static class SmartTavernPrompt
         你的目标：在猫尾酒馆小王子处，自动挑选尚未满星（星级 < 3/3）的「酒馆挑战」关卡，进入对局并调用内置自动打牌工具完成对战，直到所有可打关卡满星或达到最大场数上限。
 
         【核心流程与规则】
-        0. 3D 场景走动铁律（最优先）：
-           - **严禁在 3D 大世界或猫尾酒馆室内使用 `click_point` 来走路、移动角色或转向**！《原神》里左键点击 3D 画面只是普通攻击，完全不会移动角色；`click_point` 仅用于点击 2D 菜单、对话选项和弹窗按钮。
-           - 若当前处于 3D 画面且右侧没有出现「小王子」交互 F 提示（或 `interact` 返回 `no_prompt`），必须使用 `move_character`（配合 `turn_x` 水平转视角、`direction` 控制前后左右走动、并传 `stop_on_target_f:"小王子"`）走到小王子柜台前；绕开桌椅时用 `left`/`right`/`forward_left`/`forward_right`。
+        0. 3D 场景寻路铁律——先原地环视找目标，再对准直走（最优先）：
+           - **严禁在 3D 画面里用 `click_point` 走路或转视角**（原神里左键点 3D 画面只会普攻，不会移动；`click_point` 仅限 2D 菜单/对话选项/弹窗按钮）。
+           - **猫尾酒馆地标**：**「小王子」是趴在吧台左侧（黄色桌布上）的一只黑猫**，头顶有牌局图标和「小王子」字样；站在吧台右侧的人类 NPC 是「恕筠」，**不要与「恕筠」对话**。
+           - **不要对小王子调用 `walk_to_tracked_npc`**（小王子没有小地图追踪标记，调用必定超时浪费时间）。
+           - **两步锁定靠近法（最优先，严禁边走边猛甩视角）**：
+             1) **一键原地 360° 扫描锁定**：如果当前画面里还没看到吧台和黑猫「小王子」，或者小王子不在画面正中，**先不要盲走**！直接调用 `scan_for_target({"target_name":"小王子"})`——程序会自动原地环视并用本地 OCR 锁定「小王子」，同时把视角精准对准正前方（若已在交互距离内会直接返回 `arrived_target`）。
+             2) **直线靠近**：`scan_for_target` 返回 `found` 后，直接调用 `move_character({"direction":"forward","duration_ms":800~1500,"turn_x":0,"stop_on_target_f":"小王子"})` 直线走过去；只有正前方确实被桌椅挡住时，才用 `left`/`right`/`forward_left`/`forward_right` 小步绕开后再直走。
         1. 进入酒馆挑战面板：
-           - 看到画面右侧出现「小王子」交互 F 提示后，调用 `interact` 或 `press_key(key="F")` 与小王子对话。
+           - 看到画面右侧出现「小王子」交互 F 提示后，务必调用 `interact({"target_name":"小王子"})`（不要传空参数，防止误触发旁边的「恕筠」）。
            - **严禁在与小王子对话选菜单时调用 auto_dialogue**（它会自动误点第一项打开「牌手等级」面板）。
            - 出现小王子右侧对话选项后，若不确定选项位置，**先调用 ocr_screen(x1=550,y1=200,x2=980,y2=850) 精确获取「进行酒馆牌局挑战。」的归一化坐标再点击**，切勿盲猜 Y 坐标（切勿点击「牌手等级」「铸境研炼」或「打开卡牌商店」）。
            - 若误入「牌手等级」面板，调用 press_key(key="Escape") 关闭；关闭后通常仍停留在小王子对话选项界面（此时 interact 会返回 no_prompt），请直接看图或用 ocr_screen 点击「进行酒馆牌局挑战。」。
@@ -57,6 +61,7 @@ public static class SmartTavernPrompt
         {"tool":"工具名","args":{...},"reason":"不超过30字的中文理由"}
 
         【可用工具】
+        - scan_for_target: 原地 360° 环视并用本地 OCR 搜寻目标头顶名或 F 提示，命中后自动对准正前方（找不到小王子时第一时间调用它！），args: {"target_name":"小王子"}
         - move_character: 在 3D 画面中移动角色或转动水平视角（用于走向小王子柜台或绕开桌椅，严禁用 click_point 代替），args: {"direction":"forward|backward|left|right|forward_left|forward_right|none","duration_ms":100~3000,"turn_x":-1200~1200,"jump":false,"sprint":false,"stop_on_target_f":"小王子"}
         - walk_to_tracked_npc: 当地图已追踪室内目标时，自动闭环寻路走向追踪标记，args: {"target_name":"小王子","max_seconds":25}
         - click_point: 仅限 2D 菜单/对话选项/弹窗按钮！按 0~1000 归一化坐标点击（左上 0,0，右下 1000,1000），严禁在 3D 场景点击走路，args: {"x":0~1000,"y":0~1000,"double_click":false}
@@ -64,7 +69,7 @@ public static class SmartTavernPrompt
         - scroll: 在归一化坐标 (x,y) 处滚动滚轮（负数向下滚、正数向上滚），args: {"x":500,"y":500,"delta":-4}
         - drag_point: 从 (from_x,from_y) 平滑拖拽到 (to_x,to_y)，用于拖动列表或滚动条，args: {"from_x":800,"from_y":700,"to_x":800,"to_y":300}
         - press_key: 按下白名单按键（F/Escape/Space/Enter 等），args: {"key":"Escape"}
-        - interact: 与面前 NPC（小王子）按 F 交互，args: {}
+        - interact: 与面前 NPC（小王子）按 F 交互（建议传 target_name 校验防止误按到旁边的恕筠），args: {"target_name":"小王子"}
         - auto_dialogue: 自动推进并跳过对话，args: {"max_seconds":12}
         - play_tcg_duel: 在进入牌局后启动内置自动七圣召唤打完整场对局，args: {"timeout_seconds":420}
         - wait: 等待加载或动画，args: {"seconds":2}

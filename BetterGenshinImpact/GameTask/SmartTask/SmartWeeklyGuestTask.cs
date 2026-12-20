@@ -106,8 +106,9 @@ public class SmartWeeklyGuestTask : ISoloTask<NoParam, NoData>
             strategyName,
             maxMatches);
 
-        // 1. 组装通用 Computer-Use 技能集 + 室内追踪寻路 + 3D 微调移动 + 七圣召唤自动打牌
+        // 1. 组装通用 Computer-Use 技能集 + 原地360°扫描锁定 + 室内追踪寻路 + 3D 微调移动 + 七圣召唤自动打牌
         var skills = SmartAgentToolkit.BuildSkills(
+            new ScanForTargetSkill(),
             new WalkToTrackedNpcSkill(),
             new MoveCharacterSkill(),
             new PlayTcgDuelSkill());

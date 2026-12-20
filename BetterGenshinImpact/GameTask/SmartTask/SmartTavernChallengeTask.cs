@@ -37,6 +37,11 @@ public class SmartTavernChallengeTask : ISoloTask<NoParam, NoData>
     /// </summary>
     private const int MaxLoggedReplyLength = 500;
 
+    /// <summary>
+    /// 酒馆内寻路靠近小王子 + 对话选关需要一定步数，单目标无进展熔断阈值放宽至 45 步。
+    /// </summary>
+    private const int TavernMaxStepsWithoutProgress = 45;
+
 
     /// <summary>
     /// 本次运行使用的运行环境。
@@ -100,8 +105,9 @@ public class SmartTavernChallengeTask : ISoloTask<NoParam, NoData>
             maxMatches,
             includeSerious ? "是" : "否");
 
-        // 1. 组装通用 Computer-Use 技能集 + 3D 走动/室内寻路 + 七圣召唤打牌技能 + 内置认知/控制工具
+        // 1. 组装通用 Computer-Use 技能集 + 原地360°扫描锁定 + 3D 走动/室内寻路 + 七圣召唤打牌技能
         var skills = SmartAgentToolkit.BuildSkills(
+            new ScanForTargetSkill(),
             new WalkToTrackedNpcSkill(),
             new MoveCharacterSkill(),
             new PlayTcgDuelSkill());
@@ -228,7 +234,8 @@ public class SmartTavernChallengeTask : ISoloTask<NoParam, NoData>
                 ExecuteSkillAsync,
                 ct,
                 recordSystemEvent: llmSession.RecordSystemEvent,
-                logStep: logStep).ConfigureAwait(false);
+                logStep: logStep,
+                maxStepsWithoutProgress: TavernMaxStepsWithoutProgress).ConfigureAwait(false);
 
             var summaryWithLog = runLogger == null
                 ? loopResult.Summary

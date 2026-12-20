@@ -294,4 +294,28 @@ public sealed class SmartAgentPlatformTests
         var missingJson = """{"query":{"pages":[{"missing":true}]}}""";
         Assert.Null(FetchQuestPlaybookSkill.ExtractWikitextFromMediaWikiJson(missingJson));
     }
+
+    [Fact]
+    public void ScanForTargetSkill_MatchesBracketedNameplateAndComputesCenterAlignment()
+    {
+        var candidates = new[]
+        {
+            new ScanForTargetSkill.ScanOcrCandidate(180, 260, "阿特拉"),
+            new ScanForTargetSkill.ScanOcrCandidate(720, 240, "「小王子」"),
+            new ScanForTargetSkill.ScanOcrCandidate(880, 240, "小王子的牌桌提示")
+        };
+
+        Assert.True(ScanForTargetSkill.TryFindMatchingCandidate(candidates, "小王子", out var hit));
+        Assert.NotNull(hit);
+        Assert.Equal("「小王子」", hit!.Text);
+        Assert.Equal(720, hit.NormX);
+
+        Assert.Equal(0, ScanForTargetSkill.ComputeCenterAlignTurnX(510));
+        Assert.True(ScanForTargetSkill.ComputeCenterAlignTurnX(720) > 0);
+        Assert.True(ScanForTargetSkill.ComputeCenterAlignTurnX(220) < 0);
+
+        // 单字 OCR 噪声（如“小”）不应误匹配多字目标名“小王子”
+        var noiseOnly = new[] { new ScanForTargetSkill.ScanOcrCandidate(500, 300, "小") };
+        Assert.False(ScanForTargetSkill.TryFindMatchingCandidate(noiseOnly, "小王子", out _));
+    }
 }
