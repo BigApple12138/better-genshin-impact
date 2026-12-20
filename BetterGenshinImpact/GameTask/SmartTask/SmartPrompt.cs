@@ -22,7 +22,7 @@ public static class SmartPrompt
         "- walk_toward_objective：参数 seconds（1~15，可选）、sprint（可选布尔，长距离赶路或限时挑战传 true 冲刺）、stop_on_f（可选布尔，默认 false；仅对话/机关交互类且接近目标时传 true）；实时监测提瓦特坐标，若遇山崖/河流阻挡会提前返回 terrain_blocked 并标记当前传送点不可达。\n" +
         "- interact：参数 target_name（可选但建议填写当前委托目标 NPC/机关名，校验 F 提示文字匹配，避免误按到路边薄荷、晶蝶、羽毛、怪物掉落物或旁边无关 NPC）。\n" +
         "- auto_dialogue：参数 seconds（1~60，可选），自动推进当前对话/选项直到结束。\n" +
-        "- auto_fight：参数 seconds（10~120，可选），自动开启索敌与战前贴近门控，并在战中无进度时自动跟进残余目标；仅在接近目标（≤15m）或画面已见敌人/哨塔时调用。\n" +
+        "- auto_fight：参数 seconds（10~120，可选），自动开启索敌与战前贴近门控，并在战中无进度时自动跟进残余目标；仅在接近目标（≤22m）或画面已见敌人/哨塔时调用。\n" +
         "- attack：参数 seconds（1~5，可选），普攻若干秒（拆塔/破机关）。\n" +
         "- wait：参数 seconds（1~10，可选），等待并重新观察。\n" +
         "- return_main_ui：无参数，安全关闭大地图、弹窗、菜单并返回大世界主界面（对话界面不会按 ESC）。\n" +

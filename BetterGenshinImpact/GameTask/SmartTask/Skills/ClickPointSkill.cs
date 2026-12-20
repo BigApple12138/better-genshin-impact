@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Runtime;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
@@ -65,6 +66,14 @@ public sealed class ClickPointSkill : ISmartSkill
 
             // 2. 将 0~1000 网格坐标映射到当前游戏截图的像素坐标并点击
             using var ra = runtime.CaptureToRectArea();
+
+            // 2.1 安全门控：3D 主界面左键只会普通攻击/交互，绝不用于“点地面走路”，避免误攻击、误交互或误点世界机关
+            if (Bv.IsInMainUi(ra))
+            {
+                return new SmartToolResult(false, "not_allowed_3d",
+                    "当前处于 3D 主界面，禁止使用 click_point 点击移动/攻击；请改用 move_character 或 walk_toward_objective 走路，click_point 仅限 2D 菜单、弹窗与对话选项。");
+            }
+
             var (px, py) = MapNormalizedToPixel(x, y, ra.Width, ra.Height);
             var target = ra.Derive(px, py);
             target.Click();

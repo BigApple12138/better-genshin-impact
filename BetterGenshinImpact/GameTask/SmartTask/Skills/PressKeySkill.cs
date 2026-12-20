@@ -6,6 +6,7 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Runtime;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
@@ -83,6 +84,17 @@ public sealed class PressKeySkill : ISmartSkill
             }
 
             var holdMs = SmartArgumentReader.Int(args, "hold_ms", 0, MaxHoldMs, 0);
+
+            // 1.5 对话界面安全门控：F/Enter/Space 在对话中会确认或推进选项，容易误选；对话推进应统一交给 auto_dialogue
+            if (vk is User32.VK.VK_F or User32.VK.VK_RETURN or User32.VK.VK_SPACE)
+            {
+                using var talkCheck = runtime.CaptureToRectArea();
+                if (Bv.IsInTalkUi(talkCheck))
+                {
+                    return new SmartToolResult(false, "blocked_in_dialogue",
+                        $"当前处于对话界面，禁止按 {keyName}（可能误确认/推进选项）；请改用 auto_dialogue 推进对话。");
+                }
+            }
 
             // 2. 执行点按或限时按住（finally 中强制松键避免卡键）
             if (holdMs > 0)

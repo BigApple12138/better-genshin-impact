@@ -241,6 +241,29 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
 
                 // 调用工具前写入最近工具名，供下一步观察快照的 LastTool 使用
                 session.LastTool = decision.Tool;
+
+                // 除纯等待与联网攻略外，其余技能都会向游戏发送输入；先确认游戏窗口在前台，避免失焦时把按键/点击发到其他程序
+                var requiresGameInput = decision.Tool is not ("wait" or "fetch_quest_playbook");
+                if (requiresGameInput && _runtime.Window.RequiresForeground && !_runtime.IsOperable())
+                {
+                    TaskControl.Logger.LogWarning("智能每日委托：游戏窗口不在前台，尝试恢复焦点后再执行 {Tool}", decision.Tool);
+                    try
+                    {
+                        _runtime.Window.Activate();
+                    }
+                    catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+                    {
+                        TaskControl.Logger.LogDebug(e, "智能每日委托：激活游戏窗口失败");
+                    }
+
+                    await Task.Delay(200, token).ConfigureAwait(false);
+                    if (!_runtime.IsOperable())
+                    {
+                        return new SmartToolResult(false, "not_foreground",
+                            "当前游戏窗口不在前台，已暂缓本次输入操作；请保持原神窗口可交互。");
+                    }
+                }
+
                 SmartToolResult result;
                 try
                 {

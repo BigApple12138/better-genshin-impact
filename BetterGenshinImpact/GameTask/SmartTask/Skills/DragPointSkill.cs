@@ -5,6 +5,7 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Runtime;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
@@ -68,6 +69,14 @@ public sealed class DragPointSkill : ISmartSkill
             }
 
             using var ra = runtime.CaptureToRectArea();
+
+            // 安全门控：3D 主界面按住左键拖拽会触发蓄力/重击或转视角，drag_point 仅用于菜单、地图与列表拖动
+            if (Bv.IsInMainUi(ra))
+            {
+                return new SmartToolResult(false, "not_allowed_3d",
+                    "当前处于 3D 主界面，禁止使用 drag_point 拖拽（会触发蓄力攻击/转视角）；仅允许在菜单、大地图或列表中拖拽。");
+            }
+
             var (startPxX, startPxY) = ClickPointSkill.MapNormalizedToPixel(fromX, fromY, ra.Width, ra.Height);
             var (endPxX, endPxY) = ClickPointSkill.MapNormalizedToPixel(toX, toY, ra.Width, ra.Height);
 
