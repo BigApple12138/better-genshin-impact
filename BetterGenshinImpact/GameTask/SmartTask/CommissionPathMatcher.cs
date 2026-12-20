@@ -1,0 +1,184 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.AutoPathing.Model;
+using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
+using OpenCvSharp;
+
+namespace BetterGenshinImpact.GameTask.SmartTask;
+
+/// <summary>
+/// 委托路径匹配器：检索本地 <c>User\AutoPathing</c> 下的委托路径 JSON（兼容 BetterGI / 社区 AutoCommission 路径），
+/// 按「委托名 + 目标提瓦特坐标 (x, y)」匹配最合适的现成路径，供 <c>PathExecutor</c> 沿桥、大路与地形安全抵达。
+/// </summary>
+public static class CommissionPathMatcher
+{
+    /// <summary>
+    /// 标题已匹配时，允许路径终点与大地图目标坐标的最大误差（提瓦特坐标系单位）。
+    /// </summary>
+    public const double MaxDistanceWhenTitleMatched = 90.0;
+
+    /// <summary>
+    /// 仅靠纯坐标匹配时（无标题命中），允许路径终点与大地图目标坐标的最大误差。
+    /// </summary>
+    public const double MaxDistanceByCoordinateOnly = 35.0;
+
+    /// <summary>
+    /// 默认扫描的委托路径根目录列表（均位于 BetterGI 程序目录 <c>User\AutoPathing</c> 下）。
+    /// </summary>
+    public static IReadOnlyList<string> DefaultSearchRoots =>
+    [
+        Global.Absolute(@"User\AutoPathing\Commissions"),
+        Global.Absolute(@"User\AutoPathing\每日委托"),
+        Global.Absolute(@"User\AutoPathing\委托")
+    ];
+
+    /// <summary>
+    /// 单个已加载路径候选的轻量描述（便于纯函数匹配与单元测试）。
+    /// </summary>
+    public sealed record PathCandidate(
+        string FilePath,
+        string Name,
+        string MapName,
+        double TargetX,
+        double TargetY);
+
+    /// <summary>
+    /// 在默认目录中查找最匹配当前委托名与目标坐标的 <see cref="PathingTask"/>。
+    /// </summary>
+    public static PathingTask? FindMatchingTask(
+        string? commissionTitle,
+        Point2f objectivePosition,
+        string mapName = nameof(MapTypes.Teyvat),
+        IEnumerable<string>? customSearchRoots = null)
+    {
+        var roots = customSearchRoots ?? DefaultSearchRoots;
+        var candidates = new List<PathCandidate>();
+
+        foreach (var root in roots)
+        {
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+            {
+                continue;
+            }
+
+            IEnumerable<string> files;
+            try
+            {
+                files = Directory.EnumerateFiles(root, "*.json", SearchOption.AllDirectories);
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (var file in files)
+            {
+                try
+                {
+                    var task = PathingTask.BuildFromFilePath(file);
+                    if (task?.Positions == null || task.Positions.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    // 取最后一个非传送点作为目标落点（若全为传送点则取末点）
+                    var targetWp = task.Positions.LastOrDefault(p =>
+                                       !string.Equals(p.Type, "teleport", StringComparison.OrdinalIgnoreCase))
+                                   ?? task.Positions[^1];
+                    var taskMap = string.IsNullOrWhiteSpace(task.Info?.MapName)
+                        ? nameof(MapTypes.Teyvat)
+                        : task.Info.MapName;
+                    var displayName = !string.IsNullOrWhiteSpace(task.Info?.Name)
+                        ? task.Info.Name
+                        : Path.GetFileNameWithoutExtension(file);
+
+                    candidates.Add(new PathCandidate(file, displayName, taskMap, targetWp.X, targetWp.Y));
+                }
+                catch
+                {
+                    // 忽略损坏或不兼容的非路径 JSON 文件
+                }
+            }
+        }
+
+        var best = MatchBestCandidate(candidates, commissionTitle, objectivePosition.X, objectivePosition.Y, mapName);
+        if (best == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return PathingTask.BuildFromFilePath(best.FilePath);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 纯函数匹配最佳路径候选：同地图前提下，优先标题命中且终点距离 ≤ 90，其次纯坐标终点距离 ≤ 35。
+    /// </summary>
+    public static PathCandidate? MatchBestCandidate(
+        IReadOnlyList<PathCandidate> candidates,
+        string? commissionTitle,
+        double objectiveX,
+        double objectiveY,
+        string mapName = nameof(MapTypes.Teyvat))
+    {
+        if (candidates.Count == 0)
+        {
+            return null;
+        }
+
+        var normTitle = Normalize(commissionTitle);
+        PathCandidate? bestTitleMatch = null;
+        var bestTitleDist = double.MaxValue;
+        PathCandidate? bestCoordMatch = null;
+        var bestCoordDist = double.MaxValue;
+
+        foreach (var c in candidates)
+        {
+            if (!string.Equals(c.MapName, mapName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var dist = Math.Sqrt((c.TargetX - objectiveX) * (c.TargetX - objectiveX) + (c.TargetY - objectiveY) * (c.TargetY - objectiveY));
+            var normName = Normalize(c.Name);
+            var normFile = Normalize(Path.GetFileNameWithoutExtension(c.FilePath));
+            var titleMatched = normTitle.Length >= 2
+                               && (normName.Contains(normTitle, StringComparison.Ordinal)
+                                   || normTitle.Contains(normName, StringComparison.Ordinal)
+                                   || normFile.Contains(normTitle, StringComparison.Ordinal));
+
+            if (titleMatched && dist <= MaxDistanceWhenTitleMatched && dist < bestTitleDist)
+            {
+                bestTitleDist = dist;
+                bestTitleMatch = c;
+            }
+            else if (dist <= MaxDistanceByCoordinateOnly && dist < bestCoordDist)
+            {
+                bestCoordDist = dist;
+                bestCoordMatch = c;
+            }
+        }
+
+        return bestTitleMatch ?? bestCoordMatch;
+    }
+
+    private static string Normalize(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return string.Empty;
+        }
+
+        var chars = text.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray();
+        return new string(chars);
+    }
+}

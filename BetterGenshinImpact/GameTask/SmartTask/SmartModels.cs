@@ -147,7 +147,51 @@ public class GameObservation
     /// 根据追踪文本分类出的当前委托任务意图（战斗、限时挑战、对话、机关交互或未知）。
     /// </summary>
     public CommissionIntent TaskIntent { get; set; } = CommissionIntent.Unknown;
+
+    /// <summary>
+    /// 当前委托命中的结构化知识库条目（目标、流程与坑点）；未命中时为 null。
+    /// </summary>
+    public CommissionKnowledgeEntry? ActiveCommission { get; set; }
+
+    /// <summary>
+    /// 玩家当前实时提瓦特小地图坐标；未能定位时为 null。
+    /// </summary>
+    public MapCoordinate? PlayerPosition { get; set; }
+
+    /// <summary>
+    /// 当前追踪委托在大地图上的真实提瓦特坐标；尚未读取大地图时为 null。
+    /// </summary>
+    public MapCoordinate? ObjectivePosition { get; set; }
+
+    /// <summary>
+    /// 玩家相对当前委托目标的地图方位与直线距离摘要（如“东北 145”）。
+    /// </summary>
+    public string? BearingToObjective { get; set; }
+
+    /// <summary>
+    /// 目标点附近的候选传送点列表（按距离排序，标注方位与是否曾因地形卡死失败）。
+    /// </summary>
+    public IReadOnlyList<TeleportCandidateSummary>? NearbyTeleports { get; set; }
 }
+
+/// <summary>
+/// 提瓦特世界坐标快照（原神坐标系：Y 轴向北递增，X 轴向西递增）。
+/// </summary>
+public sealed record MapCoordinate(double X, double Y, string MapName = "Teyvat");
+
+/// <summary>
+/// 委托目标点附近的候选传送点摘要，供 LLM 结合地形/河流/山脉选择可达传送点。
+/// </summary>
+public sealed record TeleportCandidateSummary(
+    int Index,
+    string Id,
+    string Name,
+    string Country,
+    double X,
+    double Y,
+    double Distance,
+    string DirectionFromObjective,
+    bool Failed);
 
 /// <summary>
 /// 每日委托的任务意图分类，用于指导 LLM 与确定性执行/回退层按任务类型采取不同策略。

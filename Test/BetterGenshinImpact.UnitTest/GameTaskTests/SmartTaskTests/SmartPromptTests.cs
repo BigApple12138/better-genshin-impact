@@ -70,7 +70,7 @@ public sealed class SmartPromptTests
         Assert.Contains("时间", prompt);
         Assert.Contains("wait", prompt);
         Assert.Contains("工具用法", prompt);
-        Assert.Contains("任务类型", prompt);
+        Assert.Contains("TaskIntent", prompt);
     }
 
     [Fact]

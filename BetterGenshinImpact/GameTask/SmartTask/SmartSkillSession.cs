@@ -36,4 +36,50 @@ public sealed class SmartSkillSession
     /// 当前会话已加载的任务攻略摘要（由 <c>fetch_quest_playbook</c> 写入，供快视觉模型跨步共享上下文）。
     /// </summary>
     public string ActivePlaybookSummary { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 当前正在推进的委托名（来自委托页点击行或追踪文本）。
+    /// </summary>
+    public string ActiveCommissionTitle { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 当前委托命中的结构化知识库条目（目标、流程与坑点）。
+    /// </summary>
+    public CommissionKnowledgeEntry? ActiveCommissionKnowledge { get; set; }
+
+    /// <summary>
+    /// 当前委托目标点在大地图上的真实提瓦特坐标。
+    /// </summary>
+    public MapCoordinate? ObjectiveWorldPosition { get; set; }
+
+    /// <summary>
+    /// 最近一次由小地图实时匹配得到的玩家提瓦特坐标。
+    /// </summary>
+    public MapCoordinate? LastPlayerPosition { get; set; }
+
+    /// <summary>
+    /// 目标点附近的候选传送点列表（最多 5 个），供地形受阻时切换同侧/高处传送点。
+    /// </summary>
+    public List<TeleportCandidateSummary> CandidateTeleports { get; } = [];
+
+    /// <summary>
+    /// 本条委托中已确认导致地形阻挡（隔河/隔山）的传送点 ID 集合。
+    /// </summary>
+    public HashSet<string> FailedTeleportIds { get; } = new(System.StringComparer.Ordinal);
+
+    /// <summary>
+    /// 最近一次成功传送的传送点 ID。
+    /// </summary>
+    public string? LastTeleportId { get; set; }
+
+    /// <summary>
+    /// 切换到新委托时清空上一条委托的导航坐标与候选传送点状态。
+    /// </summary>
+    public void ResetNavigationStateForNewCommission()
+    {
+        ObjectiveWorldPosition = null;
+        CandidateTeleports.Clear();
+        FailedTeleportIds.Clear();
+        LastTeleportId = null;
+    }
 }

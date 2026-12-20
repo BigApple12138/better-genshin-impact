@@ -100,7 +100,7 @@ public sealed class TrackCommissionSkill : ISmartSkill
                 return new SmartToolResult(false, "failed", $"点击委托行 [{clickedText}] 后未能返回主界面");
             }
 
-            // 5. 读取追踪信息，更新会话中最近追踪的委托名；追踪文本为空时退回点击的行文本
+            // 5. 读取追踪信息，更新会话中最近追踪的委托名，并自动匹配/加载委托固定池知识库
             string? trackedText;
             using (var mainCapture = runtime.CaptureToRectArea())
             {
@@ -108,6 +108,18 @@ public sealed class TrackCommissionSkill : ISmartSkill
                 trackedText = observation?.Text?.Trim();
                 session.LastTrackedName = string.IsNullOrEmpty(trackedText) ? clickedText : trackedText;
             }
+
+            if (!string.Equals(session.ActiveCommissionTitle, clickedText, StringComparison.Ordinal))
+            {
+                session.ResetNavigationStateForNewCommission();
+            }
+            session.ActiveCommissionTitle = clickedText;
+
+            var knowledgeBase = new CommissionKnowledgeBase();
+            var knowledge = await knowledgeBase
+                .ResolveAsync(clickedText, trackedText, runtime, config, session, TaskControl.Logger, ct)
+                .ConfigureAwait(false);
+            session.ActiveCommissionKnowledge = knowledge;
 
             var mapTrackNote = mapTrackResult switch
             {
@@ -117,8 +129,12 @@ public sealed class TrackCommissionSkill : ISmartSkill
                 _ => string.Empty
             };
 
+            var knowledgeNote = knowledge != null
+                ? $"；知识库命中[{knowledge.Category}]：{knowledge.Goal}"
+                : string.Empty;
+
             return new SmartToolResult(true, "ok",
-                $"已点击委托 [{clickedText}] 的追踪按钮{mapTrackNote}；当前追踪：{(string.IsNullOrEmpty(trackedText) ? "未识别到追踪文本" : trackedText)}");
+                $"已点击委托 [{clickedText}] 的追踪按钮{mapTrackNote}；当前追踪：{(string.IsNullOrEmpty(trackedText) ? "未识别到追踪文本" : trackedText)}{knowledgeNote}");
         }
         catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
         {

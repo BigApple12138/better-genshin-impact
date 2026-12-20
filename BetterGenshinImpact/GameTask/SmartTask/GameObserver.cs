@@ -1,22 +1,31 @@
 using System;
 using System.Threading;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
 
 namespace BetterGenshinImpact.GameTask.SmartTask;
 
 /// <summary>
-/// 智能任务观察器：单次截屏后产出界面状态、追踪信息、F 交互提示与预算/会话快照，供状态机与 LLM 决策使用。
+/// 智能任务观察器：单次截屏后产出界面状态、追踪信息、F 交互提示、小地图真实坐标与预算/会话快照，供状态机与 LLM 决策使用。
 /// </summary>
 public sealed class GameObserver
 {
+    private static int _navigationWarmedUp;
+
     /// <summary>
     /// 本次运行使用的运行环境。
     /// </summary>
     private readonly GameRuntime _runtime;
+
+    /// <summary>
+    /// 配置根（读取小地图匹配方式）。
+    /// </summary>
+    private readonly AllConfig _config;
 
     /// <summary>
     /// 任务追踪读取器。
@@ -27,7 +36,7 @@ public sealed class GameObserver
     /// 创建观察器。
     /// </summary>
     /// <param name="runtime">本次运行使用的运行环境。</param>
-    /// <param name="config">配置根；当前识别所需的配置由 Bv 静态入口读取，这里保留以对齐任务层构造签名并做非空校验。</param>
+    /// <param name="config">配置根。</param>
     /// <param name="tracker">任务追踪读取器。</param>
     public GameObserver(GameRuntime runtime, AllConfig config, TrackerReader tracker)
     {
@@ -35,13 +44,14 @@ public sealed class GameObserver
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(tracker);
         _runtime = runtime;
+        _config = config;
         _tracker = tracker;
     }
 
     /// <summary>
     /// 观察当前游戏状态，生成一份决策上下文快照。
     /// </summary>
-    /// <param name="session">本次运行的会话状态，提供最近委托列表、上一步工具名与最近动作。</param>
+    /// <param name="session">本次运行的会话状态，提供最近委托列表、上一步工具名、委托知识与地图坐标。</param>
     /// <param name="lastResult">上一步工具执行结果；首步为 null。</param>
     /// <param name="steps">本轮已执行的步骤数。</param>
     /// <param name="llmCalls">本轮已调用 LLM 的次数。</param>
@@ -59,23 +69,55 @@ public sealed class GameObserver
         ArgumentNullException.ThrowIfNull(session);
         ct.ThrowIfCancellationRequested();
 
-        // 1. 单次截屏用于界面判定与主界面下的追踪/交互识别
+        // 1. 单次截屏用于界面判定与主界面下的追踪/交互/小地图坐标识别
         using var ra = _runtime.CaptureToRectArea();
         var observation = new GameObservation
         {
             UiState = DetectUiState(ra)
         };
 
-        // 2. 仅主界面读取追踪文本与 F 交互提示；对话/地图等界面不产生这些信号
+        // 2. 仅主界面读取追踪文本、F 交互提示与实时提瓦特坐标；对话/地图等界面不产生这些信号
         if (observation.UiState == SmartUiState.MainUi)
         {
             observation.Tracker = _tracker.Read(ra);
             observation.InteractionPromptVisible = Bv.FindF(ra);
             observation.TaskIntent = CommissionIntentClassifier.Classify(observation.Tracker?.Text);
+
+            var playerCoord = TryLocatePlayer(ra, _config);
+            if (playerCoord != null)
+            {
+                session.LastPlayerPosition = playerCoord;
+                observation.PlayerPosition = playerCoord;
+            }
+            else if (session.LastPlayerPosition != null)
+            {
+                observation.PlayerPosition = session.LastPlayerPosition;
+            }
         }
 
-        // 3. 填充会话状态与上一步工具结果
+        // 3. 填充会话状态、委托知识库、地图目标坐标与候选传送点
         observation.Commissions = session.LastCommissions;
+        if (session.ActiveCommissionKnowledge == null && !string.IsNullOrWhiteSpace(observation.Tracker?.Text))
+        {
+            session.ActiveCommissionKnowledge = new CommissionKnowledgeBase()
+                .ResolveLocalOrFallback(session.ActiveCommissionTitle, observation.Tracker.Text);
+        }
+        observation.ActiveCommission = session.ActiveCommissionKnowledge;
+        observation.ObjectivePosition = session.ObjectiveWorldPosition;
+        if (session.CandidateTeleports.Count > 0)
+        {
+            observation.NearbyTeleports = [.. session.CandidateTeleports];
+        }
+        if (observation.PlayerPosition != null && observation.ObjectivePosition != null
+            && string.Equals(observation.PlayerPosition.MapName, observation.ObjectivePosition.MapName, StringComparison.OrdinalIgnoreCase))
+        {
+            observation.BearingToObjective = FormatBearing(
+                observation.PlayerPosition.X,
+                observation.PlayerPosition.Y,
+                observation.ObjectivePosition.X,
+                observation.ObjectivePosition.Y);
+        }
+
         observation.LastTool = session.LastTool;
         observation.LastToolCode = lastResult?.Code;
         observation.LastToolMessage = lastResult?.Message;
@@ -88,6 +130,74 @@ public sealed class GameObserver
         observation.RecentActions = [.. session.RecentActions];
 
         return observation;
+    }
+
+    /// <summary>
+    /// 尝试通过 BetterGI 小地图引擎实时匹配玩家提瓦特坐标；地图资源未就绪时静默返回 null。
+    /// </summary>
+    internal static MapCoordinate? TryLocatePlayer(ImageRegion ra, AllConfig config)
+    {
+        try
+        {
+            var method = config.PathingConditionConfig?.MapMatchingMethod;
+            if (string.IsNullOrWhiteSpace(method))
+            {
+                method = "TemplateMatch";
+            }
+
+            if (Interlocked.CompareExchange(ref _navigationWarmedUp, 1, 0) == 0)
+            {
+                Navigation.WarmUp(method);
+            }
+
+            var pos = Navigation.GetPosition(ra, nameof(MapTypes.Teyvat), method);
+            if (pos != default && (Math.Abs(pos.X) > 0.01f || Math.Abs(pos.Y) > 0.01f))
+            {
+                return new MapCoordinate(Math.Round(pos.X, 1), Math.Round(pos.Y, 1), nameof(MapTypes.Teyvat));
+            }
+        }
+        catch
+        {
+            // 小地图匹配失败时不阻塞观察流程
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 按原神提瓦特坐标系（+Y 向北，+X 向西）计算从起点到终点的中文方位与直线距离。
+    /// </summary>
+    public static string FormatBearing(double fromX, double fromY, double toX, double toY)
+    {
+        var dx = toX - fromX; // >0 向西，<0 向东
+        var dy = toY - fromY; // >0 向北，<0 向南
+        var dist = Math.Sqrt(dx * dx + dy * dy);
+        if (dist < 1.0)
+        {
+            return "原地(0)";
+        }
+
+        var east = -dx;
+        var north = dy;
+        var angleDeg = Math.Atan2(east, north) * 180.0 / Math.PI; // 正北=0, 正东=90, 正南=180, 正西=-90
+        if (angleDeg < 0)
+        {
+            angleDeg += 360.0;
+        }
+
+        var dir = angleDeg switch
+        {
+            >= 337.5 or < 22.5 => "正北",
+            < 67.5 => "东北",
+            < 112.5 => "正东",
+            < 157.5 => "东南",
+            < 202.5 => "正南",
+            < 247.5 => "西南",
+            < 292.5 => "正西",
+            _ => "西北"
+        };
+
+        return $"{dir} {dist:0}";
     }
 
     /// <summary>

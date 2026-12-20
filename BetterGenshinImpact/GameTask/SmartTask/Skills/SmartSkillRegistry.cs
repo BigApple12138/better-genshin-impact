@@ -29,6 +29,7 @@ public sealed class SmartSkillRegistry
         {
             new ReadCommissionsSkill(),
             new TrackCommissionSkill(),
+            new FetchQuestPlaybookSkill(),
             new TeleportNearObjectiveSkill(),
             new WalkTowardObjectiveSkill(),
             new InteractSkill(),

@@ -7,8 +7,12 @@ using System.IO;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoCombo;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
+using BetterGenshinImpact.GameTask.AutoFight;
+using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
 using BetterGenshinImpact.GameTask.SmartTask;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
+using BetterGenshinImpact.Service;
+using SmartAutoFightSkill = BetterGenshinImpact.GameTask.SmartTask.Skills.AutoFightSkill;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -462,5 +466,131 @@ public sealed class SmartAgentPlatformTests
                 Directory.Delete(tempDir, true);
             }
         }
+    }
+
+    [Fact]
+    public async Task CommissionKnowledgeBase_MatchesBuiltinDistillsOnlineAndPersistsLocally()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"AgentGI_CommKnowledge_{Guid.NewGuid():N}.json");
+        var fetchCalls = 0;
+        try
+        {
+            var kb = new CommissionKnowledgeBase(
+                storePath: tempFile,
+                onlineFetcher: (title, _) =>
+                {
+                    fetchCalls++;
+                    return Task.FromResult<string?>("前往风起地消灭来袭的丘丘人营地\n注意高台上的远程射手");
+                });
+
+            // 1. 内置固定池零联网命中（含别名）
+            var tower = await kb.ResolveAsync("攀高危险", "摧毁丘丘人哨塔 0/2", null, null, null, NullLogger.Instance, CancellationToken.None);
+            Assert.NotNull(tower);
+            Assert.Equal(CommissionCategory.DestroyStructure, tower!.Category);
+            Assert.True(tower.NeedsCloseApproach);
+            Assert.Equal(0, fetchCalls);
+
+            // 2. 未知委托自动联网蒸馏并落盘；第二次查直接命中本地缓存不重复联网
+            var unknownFirst = await kb.ResolveAsync("未知新委托测试", null, null, null, null, NullLogger.Instance, CancellationToken.None);
+            Assert.NotNull(unknownFirst);
+            Assert.Equal("bwiki_cached", unknownFirst!.Source);
+            Assert.Equal(1, fetchCalls);
+            Assert.True(File.Exists(tempFile));
+
+            var unknownSecond = await kb.ResolveAsync("未知新委托测试", null, null, null, null, NullLogger.Instance, CancellationToken.None);
+            Assert.NotNull(unknownSecond);
+            Assert.Equal(1, fetchCalls);
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
+        }
+    }
+
+    [Fact]
+    public void CommissionPathMatcher_PrioritizesTitleAndCoordinateMatchWithinThreshold()
+    {
+        var candidates = new[]
+        {
+            new CommissionPathMatcher.PathCandidate("a.json", "攀高危险-风起地", "Teyvat", -800, 2200),
+            new CommissionPathMatcher.PathCandidate("b.json", "其他采集路径", "Teyvat", -805, 2205),
+            new CommissionPathMatcher.PathCandidate("c.json", "攀高危险-渊下宫", "Enkanomiya", -800, 2200)
+        };
+
+        // 标题+坐标同时命中优先于纯坐标匹配
+        var hit = CommissionPathMatcher.MatchBestCandidate(candidates, "攀高危险", -820, 2210, "Teyvat");
+        Assert.NotNull(hit);
+        Assert.Equal("a.json", hit!.FilePath);
+
+        // 距离过远不误匹配
+        var farMiss = CommissionPathMatcher.MatchBestCandidate(candidates, "攀高危险", 1000, -1000, "Teyvat");
+        Assert.Null(farMiss);
+    }
+
+    [Fact]
+    public void MapBearingAndCandidateTeleportSelection_SkipsFailedWaypointAndHonorsExplicitIndex()
+    {
+        // 原神坐标系：+Y 向北，+X 向西
+        Assert.StartsWith("正北", GameObserver.FormatBearing(0, 0, 0, 100));
+        Assert.StartsWith("正西", GameObserver.FormatBearing(0, 0, 100, 0));
+        Assert.StartsWith("正东", GameObserver.FormatBearing(0, 0, -100, 0));
+
+        var points = new[]
+        {
+            new GiTpPosition { Id = "tp_river_wrong_bank", Name = "对岸锚点", Country = "蒙德", Position = [100, 0, 0], TranPosition = [100, 0, 0] },
+            new GiTpPosition { Id = "tp_same_bank", Name = "同岸高处锚点", Country = "蒙德", Position = [-150, 0, 0], TranPosition = [-150, 0, 0] }
+        };
+        var failed = new HashSet<string>(StringComparer.Ordinal) { "tp_river_wrong_bank" };
+        var summaries = TeleportNearObjectiveSkill.BuildCandidateSummaries(points, 0, 0, failed);
+
+        var autoPick = TeleportNearObjectiveSkill.SelectCandidateTeleport(summaries, -1);
+        Assert.NotNull(autoPick);
+        Assert.Equal("tp_same_bank", autoPick!.Id);
+
+        var explicitPick = TeleportNearObjectiveSkill.SelectCandidateTeleport(summaries, 0);
+        Assert.Equal("tp_river_wrong_bank", explicitPick!.Id);
+
+        // 地形受阻时自动标记当前传送点并推荐下一个未失败候选点
+        var session = new SmartSkillSession { LastTeleportId = "tp_same_bank" };
+        session.CandidateTeleports.AddRange(summaries);
+        var hint = WalkTowardObjectiveSkill.MarkCurrentTeleportBlockedAndBuildHint(session, 120, 118);
+        Assert.Contains("tp_same_bank", session.FailedTeleportIds);
+        Assert.NotEmpty(hint);
+    }
+
+    [Fact]
+    public void AutoFightSkill_EnablesOverworldTargetingAndGatesDistanceAndReposition()
+    {
+        var cfg = new AutoFightConfig
+        {
+            EnableCombatTargeting = false
+        };
+        cfg.FinishDetectConfig.RotateFindEnemyEnabled = false;
+
+        // AutoFightParam 基类依赖全局配置根获取游戏语言；单元测试环境未初始化 DI，这里兜底注入默认配置
+        if (ConfigService.Config == null)
+        {
+            typeof(ConfigService).GetProperty(nameof(ConfigService.Config))!.SetValue(null, new AllConfig());
+        }
+
+        var param = SmartAutoFightSkill.BuildOverworldFightParam("根据队伍自动选择", cfg, 18);
+        Assert.True(param.EnableCombatTargeting);
+        Assert.True(param.FinishDetectConfig.RotateFindEnemyEnabled);
+        Assert.True(param.FightFinishDetectEnabled);
+        Assert.False(param.PickDropsAfterFightEnabled);
+        Assert.Equal(18, param.Timeout);
+
+        Assert.True(SmartAutoFightSkill.ShouldPreApproach(22.0, 14.0));
+        Assert.False(SmartAutoFightSkill.ShouldPreApproach(9.0, 14.0));
+
+        // 内部判结束但第二座哨塔仍在 16m 外 -> 应触发自动跟进
+        Assert.True(SmartAutoFightSkill.ShouldRepositionAfterSlice(true, false, false, 16.0, 10.0));
+        // 距离很近（5m）打完收工 -> 不再无谓跟进
+        Assert.False(SmartAutoFightSkill.ShouldRepositionAfterSlice(true, false, false, 5.0, 10.0));
+        // 分片超时且进度停滞且目标在 18m 外 -> 应触发自动跟进
+        Assert.True(SmartAutoFightSkill.ShouldRepositionAfterSlice(true, true, true, 18.0, 14.0));
     }
 }

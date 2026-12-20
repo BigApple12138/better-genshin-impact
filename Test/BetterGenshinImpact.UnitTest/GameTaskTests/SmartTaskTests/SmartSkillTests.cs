@@ -16,6 +16,7 @@ public sealed class SmartSkillTests
     [
         "read_commissions",
         "track_commission",
+        "fetch_quest_playbook",
         "teleport_near_objective",
         "walk_toward_objective",
         "interact",

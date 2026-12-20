@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
@@ -9,9 +10,13 @@ using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.Core.Recognition.OpenCv;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
+using BetterGenshinImpact.GameTask.AutoPathing;
+using BetterGenshinImpact.GameTask.AutoTrackPath;
+using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Job;
+using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.QuickTeleport.Assets;
 using BetterGenshinImpact.GameTask.Runtime;
@@ -22,51 +27,29 @@ using OpenCvSharp;
 namespace BetterGenshinImpact.GameTask.SmartTask.Skills;
 
 /// <summary>
-/// teleport_near_objective：打开任务菜单与地图，使用离任务点最近的传送点传送到当前追踪目标附近。
-/// 点击传送点图标后主动识别并点击右侧「传送」确认按钮（兼容重合点选择列表），失败时自动关闭大地图避免卡界面。
+/// teleport_near_objective：地图感知传送与路径执行技能。
+/// 1. 打开任务菜单定位大地图到当前追踪委托，读取目标真实提瓦特坐标；
+/// 2. 优先匹配 <c>User\AutoPathing</c> 下现成委托路径脚本，命中时直接交由 BetterGI 原生 <see cref="PathExecutor"/> 沿桥/大路安全抵达；
+/// 3. 未命中现成路径时，计算目标附近最多 5 个候选传送点（记录方位与是否曾因地形受阻），支持自动跳过已受阻传送点或由 LLM 指定 <c>candidate_index</c> 切换同岸/高处传送点，并通过 <see cref="TpTask"/> 精准传送；
+/// 4. 若大地图坐标无法识别（如特殊地图），自动兜底回退为屏幕中心最近传送点图标点击。
 /// </summary>
 public sealed class TeleportNearObjectiveSkill : ISmartSkill
 {
-    /// <summary>
-    /// 按 J 打开任务菜单后等待界面稳定的延时（毫秒）。
-    /// </summary>
     private const int QuestMenuOpenDelayMs = 800;
-
-    /// <summary>
-    /// 双击“切换追踪”按钮两次点击之间的间隔（毫秒）。
-    /// </summary>
     private const int TrackButtonClickIntervalMs = 300;
-
-    /// <summary>
-    /// 第二次点击后等待地图以任务点居中并渲染完成的延时（毫秒）。
-    /// </summary>
     private const int MapReadyDelayMs = 1500;
-
-    /// <summary>
-    /// 点击大地图上的传送点图标后等待右侧信息栏或重合列表弹出的延时（毫秒）。
-    /// </summary>
     private const int WaypointPanelDelayMs = 500;
-
-    /// <summary>
-    /// 点击传送确认按钮后等待传送动画开始的延时（毫秒）。
-    /// </summary>
     private const int TeleportCompleteDelayMs = 2000;
-
-    /// <summary>
-    /// 传送后等待进入主界面的最大时长（毫秒）。
-    /// </summary>
     private const int MainUiWaitTimeoutMs = 10000;
-
-    /// <summary>
-    /// 等待主界面期间每次轮询的间隔（毫秒）。
-    /// </summary>
     private const int MainUiPollIntervalMs = 250;
+    private const int MaxCandidateTeleports = 5;
 
     /// <inheritdoc />
     public string Name => "teleport_near_objective";
 
     /// <inheritdoc />
-    public string Description => "打开任务菜单与大地图，点击离任务点最近的传送点并点击右侧传送按钮传送到当前追踪目标附近；无参数。结果码：ok / no_objective / teleport_failed。";
+    public string Description =>
+        "读取当前追踪目标的真实提瓦特坐标：若命中本地委托路径脚本则沿路自动跑图；否则列出目标附近 5 个候选传送点并精准传送（可选参数 candidate_index 0~4 用于地形受阻时换同侧/高处传送点，use_pathing 默认 true）。结果码：ok / no_objective / teleport_failed。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
@@ -79,6 +62,9 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(session);
+
+        var candidateIndex = SmartArgumentReader.Int(args, "candidate_index", -1, MaxCandidateTeleports - 1, -1);
+        var usePathing = SmartArgumentReader.Bool(args, "use_pathing", true);
 
         var enteredMapOrMenu = false;
         var teleported = false;
@@ -102,7 +88,22 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 }
             }
 
-            // 2. 按 J 打开任务菜单，双击右下角“切换追踪”按钮让地图以任务点为中心（按分辨率缩放坐标）
+            // 1.5 若用户/LLM 显式指定了 candidate_index 且会话里已有目标附近的候选传送点，可直接用 TpTask 精准传送，无需重复进 J 菜单
+            if (candidateIndex >= 0 && candidateIndex < session.CandidateTeleports.Count)
+            {
+                var explicitCandidate = session.CandidateTeleports[candidateIndex];
+                var tpTaskDirect = new TpTask(runtime, config, ct);
+                enteredMapOrMenu = true;
+                TaskControl.Logger.LogInformation("智能委托：按指定候选序号 [{Index}] 传送至「{Name}」({X:0.#}, {Y:0.#})",
+                    candidateIndex, explicitCandidate.Name, explicitCandidate.X, explicitCandidate.Y);
+                await tpTaskDirect.Tp(explicitCandidate.X, explicitCandidate.Y, nameof(MapTypes.Teyvat)).ConfigureAwait(false);
+                session.LastTeleportId = explicitCandidate.Id;
+                teleported = true;
+                return new SmartToolResult(true, "ok",
+                    $"已切换到候选传送点 [{candidateIndex}] {explicitCandidate.Name}（相对目标 {explicitCandidate.DirectionFromObjective}）");
+            }
+
+            // 2. 按 J 打开任务菜单，双击右下角“切换追踪”按钮让地图以任务点为中心
             InputHub.Foreground.SimulateAction(GIActions.OpenQuestMenu);
             enteredMapOrMenu = true;
             await runtime.Delay(QuestMenuOpenDelayMs, ct);
@@ -121,7 +122,75 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
 
             await runtime.Delay(MapReadyDelayMs, ct);
 
-            // 3. 截屏匹配全部传送点图标，选离画面中心最近的图标点击
+            // 3. 尝试读取大地图中心（即当前追踪目标）的真实提瓦特坐标
+            var tpTask = new TpTask(runtime, config, ct);
+            Point2f? objectivePos = null;
+            try
+            {
+                objectivePos = tpTask.GetPositionFromBigMapNullable(nameof(MapTypes.Teyvat));
+            }
+            catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+            {
+                TaskControl.Logger.LogDebug(e, "智能委托：大地图坐标识别失败，将回退到屏幕中心传送点匹配");
+            }
+
+            if (objectivePos is { } objPos && (Math.Abs(objPos.X) > 0.01f || Math.Abs(objPos.Y) > 0.01f))
+            {
+                session.ObjectiveWorldPosition = new MapCoordinate(
+                    Math.Round(objPos.X, 1),
+                    Math.Round(objPos.Y, 1),
+                    nameof(MapTypes.Teyvat));
+                TaskControl.Logger.LogInformation("智能委托：识别到追踪目标提瓦特坐标 ({X:0.#}, {Y:0.#})", objPos.X, objPos.Y);
+
+                // 3.1 第一层：匹配本地 User\AutoPathing 现成委托路径，命中则直接交由原生 PathExecutor 沿路跑图
+                if (usePathing && candidateIndex < 0)
+                {
+                    var matchedPath = CommissionPathMatcher.FindMatchingTask(
+                        session.ActiveCommissionTitle,
+                        objPos,
+                        nameof(MapTypes.Teyvat));
+                    if (matchedPath != null)
+                    {
+                        TaskControl.Logger.LogInformation("智能委托：命中本地委托路径脚本「{Name}」，改由原生 PathExecutor 沿路前往",
+                            matchedPath.Info?.Name ?? matchedPath.FileName);
+                        await new ReturnMainUiTask(runtime).Start(ct).ConfigureAwait(false);
+                        var pathExecutor = new PathExecutor(runtime, config, ct);
+                        var pathResult = await pathExecutor.Pathing(matchedPath).ConfigureAwait(false);
+                        if (pathResult.IsSuccess)
+                        {
+                            teleported = true;
+                            return new SmartToolResult(true, "ok",
+                                $"已命中本地委托路径「{matchedPath.Info?.Name ?? matchedPath.FileName}」并沿路抵达目标点 ({objPos.X:0.#}, {objPos.Y:0.#})");
+                        }
+
+                        TaskControl.Logger.LogWarning("智能委托：委托路径脚本「{Name}」未完全走完，降级为候选传送点精准传送",
+                            matchedPath.Info?.Name ?? matchedPath.FileName);
+                    }
+                }
+
+                // 3.2 第二层：计算目标附近 5 个候选传送点（自动跳过已因隔山/隔河标记受阻的传送点）
+                var nearestPoints = tpTask.GetNearestNTpPoints(objPos.X, objPos.Y, nameof(MapTypes.Teyvat), MaxCandidateTeleports);
+                if (nearestPoints.Count > 0)
+                {
+                    var summaries = BuildCandidateSummaries(nearestPoints, objPos.X, objPos.Y, session.FailedTeleportIds);
+                    session.CandidateTeleports.Clear();
+                    session.CandidateTeleports.AddRange(summaries);
+
+                    var chosen = SelectCandidateTeleport(summaries, candidateIndex);
+                    if (chosen != null)
+                    {
+                        TaskControl.Logger.LogInformation("智能委托：精准传送至候选 [{Index}]「{Name}」（相对目标 {Dir}）",
+                            chosen.Index, chosen.Name, chosen.DirectionFromObjective);
+                        await tpTask.Tp(chosen.X, chosen.Y, nameof(MapTypes.Teyvat)).ConfigureAwait(false);
+                        session.LastTeleportId = chosen.Id;
+                        teleported = true;
+                        return new SmartToolResult(true, "ok",
+                            $"已精准传送到 [{chosen.Index}] {chosen.Name}（目标坐标 ({objPos.X:0.#},{objPos.Y:0.#})，传送点位于目标{chosen.DirectionFromObjective}，共 {summaries.Count} 个候选点可切换）");
+                    }
+                }
+            }
+
+            // 4. 兜底回退：无法识别大地图坐标时，沿用屏幕中心最近传送点图标点击
             using (var mapCapture = runtime.CaptureToRectArea())
             {
                 var icons = MatchTemplateHelper.MatchMultiPicForOnePic(
@@ -136,12 +205,10 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 mapCapture.Derive(nearest.Value).Click();
             }
 
-            // 4. 等待右侧面板或重合选项列表弹出，主动点击「传送」确认按钮（不再依赖快速传送触发器）
             await runtime.Delay(WaypointPanelDelayMs, ct);
             await TryConfirmTeleportPanelAsync(runtime, ct);
             await runtime.Delay(TeleportCompleteDelayMs, ct);
 
-            // 5. 传送后仍停留在大地图界面视为传送失败
             using (var afterTeleport = runtime.CaptureToRectArea())
             {
                 if (Bv.IsInBigMapUi(afterTeleport))
@@ -150,7 +217,6 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 }
             }
 
-            // 6. 等待传送完成进入主界面（最多 10 秒）
             var stopwatch = Stopwatch.StartNew();
             while (stopwatch.ElapsedMilliseconds < MainUiWaitTimeoutMs)
             {
@@ -160,7 +226,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                     if (Bv.IsInMainUi(current))
                     {
                         teleported = true;
-                        TaskControl.Logger.LogInformation("智能委托：已传送到追踪目标附近");
+                        TaskControl.Logger.LogInformation("智能委托：已通过屏幕兜底传送到追踪目标附近");
                         return new SmartToolResult(true, "ok", "已传送到追踪目标附近的传送点");
                     }
                 }
@@ -182,7 +248,6 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         }
         finally
         {
-            // 无论失败或异常，只要打开过任务菜单/大地图且未传送成功（且运行环境未停止），都尽量退出回主界面，避免卡在大地图
             if (enteredMapOrMenu && !teleported && !normalEnded && !ct.IsCancellationRequested)
             {
                 try
@@ -207,18 +272,73 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
     }
 
     /// <summary>
-    /// 点击大地图传送点后，尝试点击右侧「传送」按钮；若弹出重合点选择列表，先点选第一个传送点选项再点击「传送」。
+    /// 将 BetterGI 传送点对象列表转换为带方位、距离与失败标记的候选摘要列表。
     /// </summary>
-    /// <param name="runtime">运行环境。</param>
-    /// <param name="ct">取消令牌。</param>
+    public static List<TeleportCandidateSummary> BuildCandidateSummaries(
+        IReadOnlyList<GiTpPosition> points,
+        double objectiveX,
+        double objectiveY,
+        ISet<string>? failedTeleportIds)
+    {
+        var result = new List<TeleportCandidateSummary>(points.Count);
+        for (var i = 0; i < points.Count; i++)
+        {
+            var p = points[i];
+            if (p.Position is not { Length: >= 3 })
+            {
+                continue;
+            }
+
+            // TpTask.Tp 与 GetNearestNTpPoints 统一使用主坐标 p.X / p.Y（避免部分点位 TranPosition 为空引发空引用）
+            var x = p.X;
+            var y = p.Y;
+            var dist = Math.Round(Math.Sqrt((x - objectiveX) * (x - objectiveX) + (y - objectiveY) * (y - objectiveY)), 1);
+            var dir = GameObserver.FormatBearing(objectiveX, objectiveY, x, y);
+            var label = string.IsNullOrWhiteSpace(p.Name)
+                ? (p.Type == "Goddess" ? "七天神像" : $"传送锚点#{result.Count}")
+                : p.Name;
+            var failed = failedTeleportIds != null && failedTeleportIds.Contains(p.Id);
+            result.Add(new TeleportCandidateSummary(
+                result.Count,
+                p.Id,
+                label,
+                p.Country ?? string.Empty,
+                Math.Round(x, 1),
+                Math.Round(y, 1),
+                dist,
+                dir,
+                failed));
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// 从候选传送点中选择执行项：若指定了合法序号则按序号取；否则优先取第一个未标记受阻的传送点，全受阻时回退第 0 个。
+    /// </summary>
+    public static TeleportCandidateSummary? SelectCandidateTeleport(
+        IReadOnlyList<TeleportCandidateSummary> candidates,
+        int requestedIndex)
+    {
+        if (candidates.Count == 0)
+        {
+            return null;
+        }
+
+        if (requestedIndex >= 0 && requestedIndex < candidates.Count)
+        {
+            return candidates[requestedIndex];
+        }
+
+        return candidates.FirstOrDefault(c => !c.Failed) ?? candidates[0];
+    }
+
     private static async Task TryConfirmTeleportPanelAsync(GameRuntime runtime, CancellationToken ct)
     {
-        // a. 直接寻找右侧「传送」按钮
         using (var panelCapture = runtime.CaptureToRectArea())
         {
             if (!Bv.IsInBigMapUi(panelCapture))
             {
-                // 已经触发快速传送进入加载，无需再点
                 return;
             }
 
@@ -227,7 +347,6 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 return;
             }
 
-            // b. 未直接看到「传送」按钮时，检查是否弹出了重合点选项列表
             var assets = QuickTeleportAssets.Get(panelCapture);
             var roi = assets.MapChooseIconRoi.Intersect(new Rect(0, 0, panelCapture.Width, panelCapture.Height));
             if (roi.Width > 0 && roi.Height > 0)
@@ -243,7 +362,6 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             }
         }
 
-        // c. 点击重合点选项后等待右侧面板展开，再点击「传送」按钮
         await runtime.Delay(WaypointPanelDelayMs, ct).ConfigureAwait(false);
         using var confirmCapture = runtime.CaptureToRectArea();
         if (Bv.IsInBigMapUi(confirmCapture))
@@ -252,11 +370,6 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         }
     }
 
-    /// <summary>
-    /// 在大地图截图中识别并点击「传送」按钮。
-    /// </summary>
-    /// <param name="capture">大地图截图。</param>
-    /// <returns>找到并点击返回 true，否则返回 false。</returns>
     private static bool TryClickTeleportButton(ImageRegion capture)
     {
         using var btn = capture.Find(RecognitionAssets.Get("QuickTeleport", "TeleportButton", capture));
@@ -270,12 +383,8 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
     }
 
     /// <summary>
-    /// 从匹配到的传送点图标中选出中心离画面中心最近的一个。
+    /// 从匹配到的传送点图标中选出中心离画面中心最近的一个（兜底策略）。
     /// </summary>
-    /// <param name="icons">传送点图标矩形列表。</param>
-    /// <param name="frameWidth">截图宽度。</param>
-    /// <param name="frameHeight">截图高度。</param>
-    /// <returns>最近的图标矩形；列表为空时返回 null。</returns>
     public static Rect? SelectNearestIcon(IReadOnlyList<Rect> icons, int frameWidth, int frameHeight)
     {
         ArgumentNullException.ThrowIfNull(icons);
@@ -289,7 +398,6 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         var minDistanceSquared = double.MaxValue;
         Rect? nearest = null;
 
-        // 使用图标中心到画面中心的欧氏距离平方比较，避免开方
         foreach (var icon in icons)
         {
             var dx = icon.X + icon.Width / 2.0 - centerX;

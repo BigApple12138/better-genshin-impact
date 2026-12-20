@@ -70,9 +70,24 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     private const double StopOnFMaxDistanceMeters = 15.0;
 
     /// <summary>
-    /// 行走中判定距离停滞触发跳跃脱困的间隔（毫秒）。
+    /// 行走中判定距离停滞触发跳跃/侧移脱困的间隔（毫秒）。
     /// </summary>
     private const double JumpUnstuckIntervalMs = 2200;
+
+    /// <summary>
+    /// 连续地形阻挡（距离与真实地图坐标均无有效推进）提前中止并返回 terrain_blocked 的阈值（毫秒）。
+    /// </summary>
+    private const double TerrainBlockedThresholdMs = 5500;
+
+    /// <summary>
+    /// 小地图实时提瓦特坐标采样间隔（毫秒）。
+    /// </summary>
+    private const double PositionCheckIntervalMs = 1000;
+
+    /// <summary>
+    /// 判定真实坐标有有效位移的最小阈值（提瓦特坐标系单位）。
+    /// </summary>
+    private const double MinWorldDisplacement = 3.5;
 
     /// <summary>
     /// 按 V 重新开启任务追踪后等待标记出现的延时（毫秒）。
@@ -93,7 +108,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     public string Name => "walk_toward_objective";
 
     /// <inheritdoc />
-    public string Description => "朝当前追踪标记调整视角并向前行走，进入对话或距离 ≤5m 提前结束，丢标记时会环视寻找；参数 seconds（1~15，默认 8）、sprint（可选布尔，是否冲刺，默认 false）、stop_on_f（可选布尔，仅对话/交互类近距离 ≤15m 见 F 停止，默认 false）。结果码：arrived / progressed / lost_marker / timeout。";
+    public string Description => "朝当前追踪标记调整视角并向前行走，结合小地图实时坐标监测地形阻挡；进入对话或距离 ≤5m 提前结束，遇山崖/河流卡死提前返回 terrain_blocked 并标记当前传送点不可达；参数 seconds（1~15，默认 8）、sprint（可选布尔，默认 false）、stop_on_f（可选布尔，默认 false）。结果码：arrived / progressed / terrain_blocked / lost_marker / timeout。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
@@ -133,14 +148,18 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             double? initialDistance = null;
             double? lastDistance = null;
             double? lastProgressDistance = null;
-            var lastProgressMs = 0d;
-            var lastJumpMs = 0d;
+            MapCoordinate? anchorWorldPos = null;
+            MapCoordinate? lastWorldPos = null;
+            var wStallMs = 0d;
+            var lastLoopMs = 0d;
+            var lastUnstuckStallMs = 0d;
             var unstuckAttempts = 0;
             var nextDistanceCheckMs = 0d;
+            var nextPositionCheckMs = 0d;
 
             try
             {
-                // 2. 限时闭环：先检对话/距离/可选 F 提示 → 找标记 → 调整视角 → 趋于对齐时按住 W（与可选 Shift）前进
+                // 2. 限时闭环：先检对话/距离/小地图坐标/可选 F 提示 → 找标记 → 调整视角 → 趋于对齐时按住 W（与可选 Shift）前进
                 while (stopwatch.Elapsed.TotalMilliseconds < totalMs)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -152,8 +171,39 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         return new SmartToolResult(true, "arrived", "行走过程中已进入对话界面，停止前进");
                     }
 
-                    // 2.2 每 500ms（含首帧 0ms）读取一次追踪距离：≤5m 判定到达，并检测距离停滞尝试跳跃脱困
                     var elapsedMs = stopwatch.Elapsed.TotalMilliseconds;
+                    var deltaMs = Math.Max(0d, elapsedMs - lastLoopMs);
+                    lastLoopMs = elapsedMs;
+                    // 仅在实际按住 W 前进时累计停滞时长，避免转向或环视扫标期间误触发 terrain_blocked
+                    if (wDown)
+                    {
+                        wStallMs += deltaMs;
+                    }
+
+                    // 2.15 每 1000ms 采样一次小地图真实提瓦特坐标，识别撞山/卡墙/隔河原地打转
+                    if (elapsedMs >= nextPositionCheckMs)
+                    {
+                        nextPositionCheckMs = elapsedMs + PositionCheckIntervalMs;
+                        var worldPos = GameObserver.TryLocatePlayer(ra, config);
+                        if (worldPos != null)
+                        {
+                            lastWorldPos = worldPos;
+                            session.LastPlayerPosition = worldPos;
+                            if (anchorWorldPos == null)
+                            {
+                                anchorWorldPos = worldPos;
+                            }
+                            else if (Math.Sqrt((worldPos.X - anchorWorldPos.X) * (worldPos.X - anchorWorldPos.X) + (worldPos.Y - anchorWorldPos.Y) * (worldPos.Y - anchorWorldPos.Y)) >= MinWorldDisplacement)
+                            {
+                                anchorWorldPos = worldPos;
+                                wStallMs = 0d;
+                                lastUnstuckStallMs = 0d;
+                                unstuckAttempts = 0;
+                            }
+                        }
+                    }
+
+                    // 2.2 每 500ms（含首帧 0ms）读取一次追踪距离：≤5m 判定到达，并检测地形阻挡
                     if (elapsedMs >= nextDistanceCheckMs)
                     {
                         nextDistanceCheckMs = elapsedMs + DistanceCheckIntervalMs;
@@ -167,18 +217,29 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                 return new SmartToolResult(true, "arrived", $"已到达目标附近（追踪距离 {distance:0.#}m）");
                             }
 
-                            if (lastProgressDistance == null || distance < lastProgressDistance.Value - 1.0)
+                            if (lastProgressDistance == null || distance < lastProgressDistance.Value - 1.5)
                             {
                                 lastProgressDistance = distance;
-                                lastProgressMs = elapsedMs;
+                                wStallMs = 0d;
+                                lastUnstuckStallMs = 0d;
                                 unstuckAttempts = 0;
                             }
-                            else if (wDown && elapsedMs - lastProgressMs >= JumpUnstuckIntervalMs
-                                     && elapsedMs - lastJumpMs >= JumpUnstuckIntervalMs)
+                            else if (wDown && wStallMs >= TerrainBlockedThresholdMs)
+                            {
+                                // 连续按住 W 超过 5.5 秒且距离与地图坐标均无有效推进：判定被山崖/河流/城墙阻挡
+                                var nextHint = MarkCurrentTeleportBlockedAndBuildHint(session, initialDistance, lastDistance);
+                                var posNote = lastWorldPos != null
+                                    ? $"当前坐标 ({lastWorldPos.X:0.#},{lastWorldPos.Y:0.#})"
+                                    : $"当前追踪距离 {distance:0.#}m";
+                                return new SmartToolResult(false, "terrain_blocked",
+                                    $"连续前进超过 5.5 秒未推进（{posNote}），疑似被山崖、河流或障碍物阻挡，停止直线硬冲。{nextHint}");
+                            }
+                            else if (wDown && wStallMs >= JumpUnstuckIntervalMs
+                                     && wStallMs - lastUnstuckStallMs >= JumpUnstuckIntervalMs)
                             {
                                 // 距离长时间未缩短：交替跳跃与左右侧移绕障，避免被路上怪物或地形顶住后原地干跳
                                 unstuckAttempts++;
-                                lastJumpMs = elapsedMs;
+                                lastUnstuckStallMs = wStallMs;
                                 if (unstuckAttempts % 2 == 1)
                                 {
                                     InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_SPACE);
@@ -189,7 +250,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                     InputHub.Foreground.Keyboard.KeyDown(strafeKey);
                                     try
                                     {
-                                        await runtime.Delay(450, ct).ConfigureAwait(false);
+                                        await runtime.Delay(650, ct).ConfigureAwait(false);
                                     }
                                     finally
                                     {
@@ -197,6 +258,16 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                     }
                                 }
                             }
+                        }
+                        else if (wDown && anchorWorldPos != null && wStallMs >= TerrainBlockedThresholdMs)
+                        {
+                            // 即使 OCR 未读到距离，只要持续按住 W 且小地图真实坐标连续 5.5 秒无有效位移，同样触发地形阻挡早停
+                            var nextHint = MarkCurrentTeleportBlockedAndBuildHint(session, initialDistance, lastDistance);
+                            var posNote = lastWorldPos != null
+                                ? $"当前坐标 ({lastWorldPos.X:0.#},{lastWorldPos.Y:0.#})"
+                                : "地图坐标停滞";
+                            return new SmartToolResult(false, "terrain_blocked",
+                                $"连续前进超过 5.5 秒地图坐标无有效移动（{posNote}），疑似被山崖、河流或障碍物阻挡，停止直线硬冲。{nextHint}");
                         }
                     }
 
@@ -396,6 +467,40 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
         }
 
         return SweepResult.NotFound;
+    }
+
+    /// <summary>
+    /// 将当前委托最近使用的传送点标记为地形受阻，并生成下一个未受阻候选传送点的切换提示。
+    /// </summary>
+    internal static string MarkCurrentTeleportBlockedAndBuildHint(
+        SmartSkillSession session,
+        double? initialDistance,
+        double? lastDistance)
+    {
+        var minimalProgress = initialDistance == null || lastDistance == null
+                              || (initialDistance.Value - lastDistance.Value) < 10.0;
+        if (minimalProgress && !string.IsNullOrWhiteSpace(session.LastTeleportId))
+        {
+            session.FailedTeleportIds.Add(session.LastTeleportId);
+            for (var i = 0; i < session.CandidateTeleports.Count; i++)
+            {
+                if (session.CandidateTeleports[i].Id == session.LastTeleportId)
+                {
+                    session.CandidateTeleports[i] = session.CandidateTeleports[i] with { Failed = true };
+                }
+            }
+        }
+
+        for (var i = 0; i < session.CandidateTeleports.Count; i++)
+        {
+            var candidate = session.CandidateTeleports[i];
+            if (!candidate.Failed)
+            {
+                return $"建议改用 teleport_near_objective(candidate_index={candidate.Index}) 切换到候选传送点「{candidate.Name}」（位于目标{candidate.DirectionFromObjective}），或看小地图沿道路/桥梁绕行。";
+            }
+        }
+
+        return "请结合截图小地图的道路/桥梁/水面走向，使用 press_key 绕行或重新选择传送点。";
     }
 
     /// <summary>

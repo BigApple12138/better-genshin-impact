@@ -130,11 +130,11 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
         var snapshot = new SnapshotVisitor();
         tree.AddVisitor(snapshot);
 
-        // 复用自动战斗配置的持续索敌开关：与 Tick 循环并发运行
+        // 复用自动战斗参数的持续索敌开关（与 AutoFightTask/AutoFightJsonTask 对齐，允许调用方按场景开启）：与 Tick 循环并发运行
         // 使用独立的 CancellationTokenSource，暂停/结束时先停索敌并等待其清理
         using var targetingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Task? targetingTask = null;
-        if (_config.AutoFightConfig.EnableCombatTargeting)
+        if (_param.EnableCombatTargeting)
         {
             targetingTask = Task.Run(async () =>
             {
