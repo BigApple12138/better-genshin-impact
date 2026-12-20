@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.IO;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.AutoCombo;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
 using BetterGenshinImpact.GameTask.SmartTask;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
@@ -423,5 +425,42 @@ public sealed class SmartAgentPlatformTests
         Assert.False(result.Success);
         Assert.Contains("无进展熔断", result.Message);
         Assert.True(result.LlmCalls >= 45);
+    }
+
+    [Fact]
+    public void AutoComboCacheStore_BuildTeamKeyAndSave_OrderIndependentAndReadable()
+    {
+        var teamA = new[] { "白术", "夜兰", "枫原万叶", "雷电将军" };
+        var teamB = new[] { "雷电将军", "白术", "枫原万叶", "夜兰" };
+
+        Assert.True(AutoComboCacheStore.IsSameTeam(teamA, teamB));
+        Assert.Equal(AutoComboCacheStore.BuildTeamKey(teamA), AutoComboCacheStore.BuildTeamKey(teamB));
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "AgentGI_ComboCacheTest_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var path = AutoComboCacheStore.Save(
+                teamA,
+                "deepseek-v4.1-flash-1214",
+                "Sequence\n  Attack",
+                "Fallback",
+                [new AutoComboCacheStore.RecordedToolCall { Name = "BuildTree", Arguments = new JObject() }],
+                [],
+                DateTimeOffset.Now,
+                cacheDirectory: tempDir);
+
+            Assert.True(File.Exists(path));
+            var text = File.ReadAllText(path);
+            Assert.Contains("deepseek-v4.1-flash-1214", text);
+            Assert.Contains("MainTreeAscii", text);
+            Assert.Contains("BuildTree", text);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, true);
+            }
+        }
     }
 }

@@ -422,7 +422,8 @@ public sealed class SmartAgentLoop
             // 3.3 自动校验：关键完成类工具（对话/战斗）结束后，或距上次读取委托页满 6 步时，确定性重新读取委托页；
             //     不再在 track_commission 后立刻强制读取，避免刚追踪完又开关冒险之证并覆盖 LastToolMessage。
             //     仅在主界面且非限时挑战倒计时中执行，避免打断对话或破坏限时挑战（交由下一轮决策重新观察）
-            var keyToolFinished = decision.Tool is "auto_dialogue" or "auto_fight";
+            var keyToolFinished = lastResult?.Success == true
+                && decision.Tool is "auto_dialogue" or "auto_fight";
             if (!keyToolFinished && stepsSinceVerification < VerificationIntervalSteps)
             {
                 continue;

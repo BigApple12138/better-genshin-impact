@@ -44,9 +44,9 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     private const int LoopDelayMs = 120;
 
     /// <summary>
-    /// 未找到紫色追踪标记的累计次数上限，达到后先尝试扫视，仍未找到则判定标记丢失。
+    /// 未找到紫色追踪标记的累计次数上限（约 600ms），降低冲刺/跳跃/受击瞬间的误判。
     /// </summary>
-    private const int LostMarkerThreshold = 3;
+    private const int LostMarkerThreshold = 5;
 
     /// <summary>
     /// 丢标记时水平扫视一圈的分段步数与单步鼠标水平移动量。
@@ -135,6 +135,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             double? lastProgressDistance = null;
             var lastProgressMs = 0d;
             var lastJumpMs = 0d;
+            var unstuckAttempts = 0;
             var nextDistanceCheckMs = 0d;
 
             try
@@ -170,13 +171,31 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             {
                                 lastProgressDistance = distance;
                                 lastProgressMs = elapsedMs;
+                                unstuckAttempts = 0;
                             }
                             else if (wDown && elapsedMs - lastProgressMs >= JumpUnstuckIntervalMs
                                      && elapsedMs - lastJumpMs >= JumpUnstuckIntervalMs)
                             {
-                                // 距离长时间未缩短，按空格跳跃尝试越过矮墙或石块
-                                InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_SPACE);
+                                // 距离长时间未缩短：交替跳跃与左右侧移绕障，避免被路上怪物或地形顶住后原地干跳
+                                unstuckAttempts++;
                                 lastJumpMs = elapsedMs;
+                                if (unstuckAttempts % 2 == 1)
+                                {
+                                    InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_SPACE);
+                                }
+                                else
+                                {
+                                    var strafeKey = (unstuckAttempts / 2) % 2 == 1 ? User32.VK.VK_D : User32.VK.VK_A;
+                                    InputHub.Foreground.Keyboard.KeyDown(strafeKey);
+                                    try
+                                    {
+                                        await runtime.Delay(450, ct).ConfigureAwait(false);
+                                    }
+                                    finally
+                                    {
+                                        InputHub.Foreground.Keyboard.KeyUp(strafeKey);
+                                    }
+                                }
                             }
                         }
                     }

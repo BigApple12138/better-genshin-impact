@@ -110,6 +110,64 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
     }
 
     /// <summary>
+    /// 确保当前队伍已有可用的连招行为树会话：优先复用同队内存会话 → 其次命中 User\AutoComboCache 本地缓存（0 LLM 调用秒级重放）→ 未命中或换队时自动调用 LLM 建树并落盘更新。
+    /// </summary>
+    public static async Task<ComboTreeSession> EnsureComboSessionAsync(
+        GameRuntime runtime,
+        AllConfig config,
+        ILogger logger,
+        CancellationToken ct,
+        bool forceRebuild = false)
+    {
+        var avatars = await EnsureMainUiAndRecognizeTeamAsync(runtime, config, logger, ct).ConfigureAwait(false);
+        var avatarNames = avatars.Select(a => a.Name).ToList();
+
+        if (!forceRebuild)
+        {
+            var existing = AutoComboRuntime.Session;
+            if (existing != null && existing.Avatars.Select(a => a.Name).SequenceEqual(avatarNames, StringComparer.Ordinal))
+            {
+                return existing;
+            }
+
+            var cached = await AutoComboCacheStore.TryLoadAsync(avatars, logger, ct).ConfigureAwait(false);
+            if (cached != null)
+            {
+                AutoComboRuntime.Session = cached;
+                return cached;
+            }
+        }
+
+        logger.LogInformation("自动连招：当前队伍 [{Avatars}] 无可用本地缓存，开始调用 LLM 建树", string.Join("、", avatarNames));
+        var effectiveConfig = ResolveEffectiveBuildConfig(config);
+        var built = await BuildComboTreeAsync(avatars, effectiveConfig, logger, ct).ConfigureAwait(false);
+        AutoComboRuntime.Session = built;
+        return built;
+    }
+
+    /// <summary>
+    /// 合并自动连招配置与 Agent 控制台统一 LLM 配置：优先使用自动连招卡片字段，留空时回退至 SmartTaskConfig，
+    /// 避免仅在 Agent 控制台配置了密钥/模型时建树报错。
+    /// </summary>
+    private static AutoComboBuildConfig ResolveEffectiveBuildConfig(AllConfig config)
+    {
+        var combo = config.AutoComboBuildConfig;
+        var smart = config.SmartTaskConfig;
+        return new AutoComboBuildConfig
+        {
+            Provider = !string.IsNullOrWhiteSpace(combo.Provider) ? combo.Provider
+                : (!string.IsNullOrWhiteSpace(smart.Provider) ? smart.Provider : AutoComboLlmProvider.Default),
+            PlanningLlmEndpoint = !string.IsNullOrWhiteSpace(combo.PlanningLlmEndpoint) ? combo.PlanningLlmEndpoint : smart.Endpoint,
+            ModelName = !string.IsNullOrWhiteSpace(combo.ModelName) ? combo.ModelName : smart.ModelName,
+            ApiKey = !string.IsNullOrWhiteSpace(combo.ApiKey) ? combo.ApiKey : smart.ApiKey,
+            ExtraPrompt = combo.ExtraPrompt,
+            MainPrompt = combo.MainPrompt,
+            FallbackPrompt = combo.FallbackPrompt,
+            AvatarDescriptionOverrides = combo.AvatarDescriptionOverrides
+        };
+    }
+
+    /// <summary>
     /// 确保处于主界面或秘境中后识别队伍角色并返回识别出的队伍成员
     /// 秘境中左上角没有派蒙图标不算主界面，且按 ESC 打开的是秘境菜单，跳过返回主界面
     /// </summary>
@@ -206,11 +264,15 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
             AutoComboTreeViewModel.Instance.LatestTreeAscii = ascii;
             logger.LogInformation("生成的行为树：\n{Tree}", ascii);
 
+            var mainCalls = AutoComboCacheStore.ExtractExecutedCalls(response);
+
             // 第二次调用：兜底攻击建树，失败则降级为使用队伍第一个角色普攻
             AutoComboBuildFallbackBuilder? fallbackBuilder = null;
+            var fallbackAscii = string.Empty;
+            var fallbackCalls = new List<AutoComboCacheStore.RecordedToolCall>();
             try
             {
-                fallbackBuilder = await BuildFallbackTreeAsync(avatars, blackboard, config, logger, ct);
+                (fallbackBuilder, fallbackAscii, fallbackCalls) = await BuildFallbackTreeAsync(avatars, blackboard, config, logger, ct);
             }
             catch (OperationCanceledException)
             {
@@ -227,13 +289,34 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
                     .End();
             }
 
+            var builtAt = DateTimeOffset.Now;
+            try
+            {
+                if (mainCalls.Count > 0)
+                {
+                    AutoComboCacheStore.Save(
+                        avatarNames,
+                        config.ModelName,
+                        ascii,
+                        fallbackAscii,
+                        mainCalls,
+                        fallbackCalls,
+                        builtAt,
+                        logger);
+                }
+            }
+            catch (Exception cacheEx)
+            {
+                logger.LogWarning(cacheEx, "自动连招：保存本地行为树缓存失败（不影响本次战斗使用）");
+            }
+
             return new ComboTreeSession
             {
                 Builder = builder,
                 Blackboard = blackboard,
                 FallbackBuilder = fallbackBuilder!,
                 Avatars = avatars,
-                BuiltAt = DateTimeOffset.Now,
+                BuiltAt = builtAt,
             };
         }
         catch (Exception e)
@@ -267,7 +350,7 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
     /// 调用 LLM 构建兜底攻击行为树（根 Sequence 已预建，工具调用只含基础动作叶子）
     /// 调用方需容错：本方法异常时兜底树缺位，运行时降级为单个普攻叶子
     /// </summary>
-    private static async Task<AutoComboBuildFallbackBuilder> BuildFallbackTreeAsync(
+    private static async Task<(AutoComboBuildFallbackBuilder Builder, string Ascii, List<AutoComboCacheStore.RecordedToolCall> Calls)> BuildFallbackTreeAsync(
         Avatar[] avatars, Blackboard blackboard, AutoComboBuildConfig config, ILogger logger, CancellationToken ct)
     {
         var avatarNames = avatars.Select(a => a.Name).ToList();
@@ -309,7 +392,7 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
         AutoComboTreeViewModel.Instance.LatestFallbackTreeAscii = ascii;
         logger.LogInformation("生成的兜底行为树：\n{Tree}", ascii);
 
-        return builder;
+        return (builder, ascii, AutoComboCacheStore.ExtractExecutedCalls(response));
     }
 
     /// <summary>

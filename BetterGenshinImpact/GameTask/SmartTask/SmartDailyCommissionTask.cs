@@ -3,6 +3,9 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
+using BetterGenshinImpact.GameTask.AutoCombo.ComboRun;
+using BetterGenshinImpact.GameTask.AutoFight.Strategy;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
@@ -106,6 +109,21 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
         if (!await Bv.WaitForMainUi(_runtime, ct).ConfigureAwait(false))
         {
             TaskControl.Logger.LogWarning("智能每日委托：等待主界面超时，按当前界面继续尝试");
+        }
+
+        // 1.5 若自动战斗策略选了「自动连招」，开跑前按当前队伍自动加载 User\AutoComboCache 本地缓存；
+        //     首次或换队未命中缓存时自动调用 LLM 建树并落盘保存；失败时不阻断任务，交由 AutoFightSkill 降级处理
+        if (!planOnly
+            && CombatStrategyResolver.Parse(_config.AutoFightConfig.StrategyName).Kind == CombatStrategyKind.Combo)
+        {
+            try
+            {
+                await AutoComboBuildTask.EnsureComboSessionAsync(_runtime, _config, TaskControl.Logger, ct).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+            {
+                TaskControl.Logger.LogWarning(e, "智能每日委托：开跑前自动连招准备失败，战斗时将降级使用「{Fallback}」", CombatStrategyResolver.AutoSelectName);
+            }
         }
 
         // 2. 构建会话状态、观察器、技能注册表、状态机与运行日志器

@@ -2,7 +2,10 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
+using BetterGenshinImpact.GameTask.AutoCombo.ComboRun;
 using BetterGenshinImpact.GameTask.AutoFight;
+using BetterGenshinImpact.GameTask.AutoFight.Strategy;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Runtime;
@@ -60,6 +63,31 @@ public sealed class AutoFightSkill : ISmartSkill
             var param = new AutoFightParam(config.AutoFightConfig.StrategyName, config.AutoFightConfig);
             var configuredTimeout = param.Timeout > 0 ? param.Timeout : seconds;
             param.Timeout = Math.Min(configuredTimeout, seconds);
+
+            // 1.5 若配置为「自动连招」，按当前队伍自动复用内存 / 加载 User\AutoComboCache / 自动建树（不挤占战斗秒数）；
+            //     即使不重启切换了配队也能自动刷新会话，避免旧队伍 Session 触发队伍不匹配异常；
+            //     加载与建树均失败时自动降级为「根据队伍自动选择」，避免完全无法战斗
+            var strategyRef = CombatStrategyResolver.Parse(param.CombatStrategyPath);
+            if (strategyRef.Kind == CombatStrategyKind.Combo)
+            {
+                var comboReady = false;
+                try
+                {
+                    await AutoComboBuildTask.EnsureComboSessionAsync(runtime, config, TaskControl.Logger, ct);
+                    comboReady = AutoComboRuntime.Session != null;
+                }
+                catch (Exception buildEx) when (buildEx is not NormalEndException and not OperationCanceledException)
+                {
+                    TaskControl.Logger.LogWarning(buildEx, "智能委托：自动连招加载/建树失败，降级使用「{Fallback}」战斗策略", CombatStrategyResolver.AutoSelectName);
+                }
+
+                if (!comboReady)
+                {
+                    param = new AutoFightParam(CombatStrategyResolver.AutoSelectName, config.AutoFightConfig);
+                    var fallbackTimeout = param.Timeout > 0 ? param.Timeout : seconds;
+                    param.Timeout = Math.Min(fallbackTimeout, seconds);
+                }
+            }
 
             // 2. 调用统一自动战斗入口；链接令牌保证 seconds 内一定结束（内部超时先结束时由内部正常返回）
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
