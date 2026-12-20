@@ -20,7 +20,7 @@ public static class SmartPrompt
         "- fetch_quest_playbook：参数 quest_title（必填，任务/委托名）、source（可选 bwiki/fandom，默认 bwiki），当知识库未命中或需要查看特殊机制/解谜步骤时主动查阅攻略。\n" +
         "- teleport_near_objective：参数 candidate_index（可选 0~4，默认自动选离目标最近且未因地形受阻的传送点；若某个传送点隔河/隔山走不过去，可传 1~4 换同侧/高处候选传送点）、use_pathing（可选布尔，默认 true，命中本地委托路径脚本时自动沿路前往）；失败返回 teleport_failed 时不要原样重复调用，限时挑战倒计时期间严禁传送。\n" +
         "- walk_toward_objective：参数 seconds（1~15，可选）、sprint（可选布尔，长距离赶路或限时挑战传 true 冲刺）、stop_on_f（可选布尔，默认 false；仅对话/机关交互类且接近目标时传 true）；实时监测提瓦特坐标，若遇山崖/河流阻挡会提前返回 terrain_blocked 并标记当前传送点不可达。\n" +
-        "- interact：无参数，仅当目标附近的 F 交互提示确实属于任务目标（NPC/挑战起点/机关）时调用；路边薄荷、晶蝶、羽毛、怪物掉落物不要按 F。\n" +
+        "- interact：参数 target_name（可选但建议填写当前委托目标 NPC/机关名，校验 F 提示文字匹配，避免误按到路边薄荷、晶蝶、羽毛、怪物掉落物或旁边无关 NPC）。\n" +
         "- auto_dialogue：参数 seconds（1~60，可选），自动推进当前对话/选项直到结束。\n" +
         "- auto_fight：参数 seconds（10~120，可选），自动开启索敌与战前贴近门控，并在战中无进度时自动跟进残余目标；仅在接近目标（≤15m）或画面已见敌人/哨塔时调用。\n" +
         "- attack：参数 seconds（1~5，可选），普攻若干秒（拆塔/破机关）。\n" +

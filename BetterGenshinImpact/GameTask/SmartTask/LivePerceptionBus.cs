@@ -1,0 +1,319 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
+using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Runtime;
+using Microsoft.Extensions.Logging;
+
+namespace BetterGenshinImpact.GameTask.SmartTask;
+
+/// <summary>
+/// 后台常驻感知总线发布的不可变实时世界状态快照（“眼睛”的实时输出）。
+/// 动作层（“手”）可直接以零阻塞、零耗时方式读取该快照，实现边看（视觉/OCR/地图定位）边动（走路/转向/战斗）。
+/// </summary>
+public sealed record LiveWorldState(
+    SmartUiState UiState,
+    bool InteractionPromptVisible,
+    double? MarkerCenterX,
+    int FrameWidth,
+    TrackerObservation? Tracker,
+    MapCoordinate? PlayerPosition,
+    DateTimeOffset VisionUpdatedUtc,
+    DateTimeOffset OcrUpdatedUtc,
+    long FrameSequence)
+{
+    public static LiveWorldState Empty { get; } = new(
+        SmartUiState.Unknown,
+        false,
+        null,
+        0,
+        null,
+        null,
+        DateTimeOffset.MinValue,
+        DateTimeOffset.MinValue,
+        0);
+
+    public bool IsVisionFresh(TimeSpan maxAge, DateTimeOffset? nowUtc = null)
+    {
+        if (VisionUpdatedUtc == DateTimeOffset.MinValue)
+        {
+            return false;
+        }
+
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        return (now - VisionUpdatedUtc) <= maxAge;
+    }
+
+    public bool IsOcrFresh(TimeSpan maxAge, DateTimeOffset? nowUtc = null)
+    {
+        if (OcrUpdatedUtc == DateTimeOffset.MinValue)
+        {
+            return false;
+        }
+
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        return (now - OcrUpdatedUtc) <= maxAge;
+    }
+}
+
+/// <summary>
+/// 异步后台感知总线（System 1“眼睛”）：
+/// - 视觉快环（~10 Hz）：持续检测界面状态、F 交互提示与紫色追踪标记位置，永不阻塞键盘鼠标操作；
+/// - 异步 OCR & 小地图定位环（~2.8 Hz）：仅在主界面后台执行追踪器 OCR 与提瓦特坐标定位，
+///   将结果原子合并到共享 <see cref="LiveWorldState"/>，彻底消除“要么 OCR 要么走路”的串行卡顿。
+/// </summary>
+public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
+{
+    private const int VisionLoopIntervalMs = 90;
+    private const int OcrLoopIntervalMs = 350;
+    private const int ErrorBackoffMs = 250;
+
+    private readonly GameRuntime? _runtime;
+    private readonly AllConfig? _config;
+    private readonly SmartSkillSession _session;
+    private readonly ILogger? _logger;
+    private readonly TrackerReader _tracker = new();
+    private readonly object _mergeLock = new();
+
+    private CancellationTokenSource? _cts;
+    private Task? _visionTask;
+    private Task? _ocrTask;
+    private LiveWorldState _latest = LiveWorldState.Empty;
+    private long _frameSeq;
+    private int _disposed;
+
+    public LivePerceptionBus(
+        GameRuntime runtime,
+        AllConfig config,
+        SmartSkillSession session,
+        ILogger? logger = null)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(session);
+        _runtime = runtime;
+        _config = config;
+        _session = session;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// 仅供单元测试使用：不启动后台截屏线程，仅验证原子快照发布与过期判断逻辑。
+    /// </summary>
+    internal LivePerceptionBus(SmartSkillSession session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        _session = session;
+    }
+
+    /// <summary>
+    /// 当前最新实时世界状态快照（无锁原子读取）。
+    /// </summary>
+    public LiveWorldState Latest => Volatile.Read(ref _latest);
+
+    /// <summary>
+    /// 启动后台视觉快环与异步 OCR/小地图定位环。
+    /// </summary>
+    public void Start(CancellationToken externalCt)
+    {
+        if (_cts != null || _runtime == null || _config == null)
+        {
+            return;
+        }
+
+        _cts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
+        var token = _cts.Token;
+        _visionTask = Task.Run(() => RunVisionLoopAsync(token), token);
+        _ocrTask = Task.Run(() => RunOcrAndMapLoopAsync(token), token);
+        _logger?.LogInformation("智能委托：后台实时感知总线（眼睛）已启动（视觉 ~10Hz + 异步 OCR/地图定位 ~2.8Hz）");
+    }
+
+    private async Task RunVisionLoopAsync(CancellationToken ct)
+    {
+        var runtime = _runtime!;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                using var ra = runtime.CaptureToRectArea();
+                var uiState = GameObserver.DetectUiState(ra);
+                var hasF = false;
+                double? markerX = null;
+                var width = ra.Width;
+
+                if (uiState == SmartUiState.MainUi)
+                {
+                    hasF = Bv.FindF(ra);
+                    markerX = QuestMarkerDetector.FindPixelCenter(ra)?.X;
+                }
+
+                PublishVisionUpdate(uiState, hasF, markerX, width, DateTimeOffset.UtcNow);
+                await Task.Delay(VisionLoopIntervalMs, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (NormalEndException)
+            {
+                break;
+            }
+            catch (Exception e)
+            {
+                _logger?.LogDebug(e, "实时感知总线：视觉快环单帧异常，稍后重试");
+                try { await Task.Delay(ErrorBackoffMs, ct).ConfigureAwait(false); } catch { break; }
+            }
+        }
+    }
+
+    private async Task RunOcrAndMapLoopAsync(CancellationToken ct)
+    {
+        var runtime = _runtime!;
+        var config = _config!;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                // 仅在视觉快环确认处于主界面（或尚未初始化）时才执行 OCR 与小地图定位，避免在地图/对话/菜单页空耗 CPU
+                var snap = Latest;
+                if (snap.UiState is not (SmartUiState.MainUi or SmartUiState.Unknown))
+                {
+                    await Task.Delay(OcrLoopIntervalMs, ct).ConfigureAwait(false);
+                    continue;
+                }
+
+                using var ra = runtime.CaptureToRectArea();
+                if (!Bv.IsInMainUi(ra))
+                {
+                    await Task.Delay(OcrLoopIntervalMs, ct).ConfigureAwait(false);
+                    continue;
+                }
+
+                var trackerObs = _tracker.Read(ra);
+                var playerCoord = GameObserver.TryLocatePlayer(ra, config);
+                if (playerCoord != null)
+                {
+                    _session.LastPlayerPosition = playerCoord;
+                }
+
+                PublishOcrUpdate(trackerObs, playerCoord, DateTimeOffset.UtcNow);
+                await Task.Delay(OcrLoopIntervalMs, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (NormalEndException)
+            {
+                break;
+            }
+            catch (Exception e)
+            {
+                _logger?.LogDebug(e, "实时感知总线：异步 OCR/定位环异常，稍后重试");
+                try { await Task.Delay(ErrorBackoffMs, ct).ConfigureAwait(false); } catch { break; }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 原子合并视觉快环更新（内部保留最新 OCR 追踪与坐标；离开主界面时清空过时 F/标记）。
+    /// </summary>
+    internal void PublishVisionUpdate(
+        SmartUiState uiState,
+        bool interactionPromptVisible,
+        double? markerCenterX,
+        int frameWidth,
+        DateTimeOffset nowUtc)
+    {
+        lock (_mergeLock)
+        {
+            var prev = _latest;
+            var seq = Interlocked.Increment(ref _frameSeq);
+            var keepMainUiData = uiState == SmartUiState.MainUi;
+            var next = prev with
+            {
+                UiState = uiState,
+                InteractionPromptVisible = keepMainUiData && interactionPromptVisible,
+                MarkerCenterX = keepMainUiData ? markerCenterX : null,
+                FrameWidth = frameWidth > 0 ? frameWidth : prev.FrameWidth,
+                Tracker = keepMainUiData ? prev.Tracker : null,
+                VisionUpdatedUtc = nowUtc,
+                FrameSequence = seq
+            };
+            Volatile.Write(ref _latest, next);
+        }
+    }
+
+    /// <summary>
+    /// 原子合并异步 OCR 与小地图坐标更新（若玩家定位单帧失败则保留上次有效坐标）。
+    /// </summary>
+    internal void PublishOcrUpdate(
+        TrackerObservation? tracker,
+        MapCoordinate? playerPosition,
+        DateTimeOffset nowUtc)
+    {
+        lock (_mergeLock)
+        {
+            var prev = _latest;
+            if (prev.UiState is not (SmartUiState.MainUi or SmartUiState.Unknown))
+            {
+                return;
+            }
+
+            var next = prev with
+            {
+                Tracker = tracker,
+                PlayerPosition = playerPosition ?? prev.PlayerPosition,
+                OcrUpdatedUtc = nowUtc
+            };
+            Volatile.Write(ref _latest, next);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        if (_cts != null)
+        {
+            try { await _cts.CancelAsync().ConfigureAwait(false); } catch { }
+        }
+
+        try
+        {
+            var tasks = new[] { _visionTask, _ocrTask };
+            foreach (var t in tasks)
+            {
+                if (t != null)
+                {
+                    try { await t.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
+                }
+            }
+        }
+        finally
+        {
+            _cts?.Dispose();
+            _cts = null;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        try { _cts?.Cancel(); } catch { }
+        try { _visionTask?.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
+        try { _ocrTask?.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
+        _cts?.Dispose();
+        _cts = null;
+    }
+}

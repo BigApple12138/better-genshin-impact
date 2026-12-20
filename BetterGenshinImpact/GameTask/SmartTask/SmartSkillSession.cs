@@ -73,6 +73,11 @@ public sealed class SmartSkillSession
     public string? LastTeleportId { get; set; }
 
     /// <summary>
+    /// 后台常驻实时感知总线（“眼睛”）；运行时由 <c>SmartDailyCommissionTask</c> 启动并注入，供技能零阻塞读取。
+    /// </summary>
+    public LivePerceptionBus? PerceptionBus { get; set; }
+
+    /// <summary>
     /// 切换到新委托时清空上一条委托的导航坐标与候选传送点状态。
     /// </summary>
     public void ResetNavigationStateForNewCommission()

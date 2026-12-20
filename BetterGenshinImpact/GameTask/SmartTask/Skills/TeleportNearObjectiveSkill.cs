@@ -168,8 +168,9 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                     }
                 }
 
-                // 3.2 第二层：计算目标附近 5 个候选传送点（自动跳过已因隔山/隔河标记受阻的传送点）
-                var nearestPoints = tpTask.GetNearestNTpPoints(objPos.X, objPos.Y, nameof(MapTypes.Teyvat), MaxCandidateTeleports);
+                // 3.2 第二层：计算目标附近 5 个候选传送点（优先大世界锚点与七天神像，过滤秘境点以免点到未解锁秘境报错）
+                var rawNearest = tpTask.GetNearestNTpPoints(objPos.X, objPos.Y, nameof(MapTypes.Teyvat), MaxCandidateTeleports * 3);
+                var nearestPoints = FilterOverworldWaypoints(rawNearest, MaxCandidateTeleports);
                 if (nearestPoints.Count > 0)
                 {
                     var summaries = BuildCandidateSummaries(nearestPoints, objPos.X, objPos.Y, session.FailedTeleportIds);
@@ -269,6 +270,47 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// 过滤掉秘境与周本类传送点，优先保留大世界传送锚点与七天神像（避免点到未解锁秘境报错）；若全为秘境则兜底原样返回。
+    /// </summary>
+    public static List<GiTpPosition> FilterOverworldWaypoints(
+        IReadOnlyList<GiTpPosition> points,
+        int maxCount)
+    {
+        var preferred = new List<GiTpPosition>(maxCount);
+        foreach (var p in points)
+        {
+            if (IsDomainTeleportType(p.Type))
+            {
+                continue;
+            }
+
+            preferred.Add(p);
+            if (preferred.Count >= maxCount)
+            {
+                return preferred;
+            }
+        }
+
+        if (preferred.Count > 0)
+        {
+            return preferred;
+        }
+
+        return points.Take(maxCount).ToList();
+    }
+
+    private static bool IsDomainTeleportType(string? type)
+    {
+        if (string.IsNullOrWhiteSpace(type))
+        {
+            return false;
+        }
+
+        return type.Contains("Domain", StringComparison.OrdinalIgnoreCase)
+               || type.Contains("WeeklyBoss", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

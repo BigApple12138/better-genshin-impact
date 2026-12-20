@@ -3,9 +3,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
-using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
-using BetterGenshinImpact.GameTask.AutoCombo.ComboRun;
-using BetterGenshinImpact.GameTask.AutoFight.Strategy;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
@@ -33,6 +30,16 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
     /// 无法继续决策且无可用回退策略时的失败原因码。
     /// </summary>
     public const string ReasonNoDecision = "no_decision";
+
+    /// <summary>
+    /// 智能每日委托默认绝对运行时长上限（分钟）。
+    /// </summary>
+    public const int DefaultMaxMinutes = 45;
+
+    /// <summary>
+    /// 智能每日委托默认绝对 LLM 调用次数上限。
+    /// </summary>
+    public const int DefaultMaxLlmCalls = 80;
 
     /// <summary>
     /// 日志中模型原始回复（或请求错误说明）的最大保留长度。
@@ -66,6 +73,20 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
     }
 
     /// <summary>
+    /// 将智能任务配置解析为本次运行的绝对预算：正数直接采用；0 或负数回退到任务默认上限，
+    /// 保证每日委托永远存在总时长与 LLM 调用次数上限，不会无限运行或无限消耗 API。
+    /// </summary>
+    /// <param name="config">智能任务配置。</param>
+    /// <returns>总时长分钟数与 LLM 调用次数上限。</returns>
+    public static (int MaxMinutes, int MaxLlmCalls) ResolveBudget(SmartTaskConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        var maxMinutes = config.MaxMinutes > 0 ? config.MaxMinutes : DefaultMaxMinutes;
+        var maxLlmCalls = config.MaxLlmCalls > 0 ? config.MaxLlmCalls : DefaultMaxLlmCalls;
+        return (maxMinutes, maxLlmCalls);
+    }
+
+    /// <summary>
     /// 运行智能每日委托：校验 LLM 配置 → 等待主界面 → 构建感知/技能/日志组件 → 运行状态机循环 → 映射结果。
     /// 取消时抛出 <see cref="OperationCanceledException"/>，运行环境停止时抛出 <see cref="NormalEndException"/>。
     /// </summary>
@@ -85,9 +106,7 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
         var modelName = smartConfig.ModelName;
         var sendScreenshots = smartConfig.SendScreenshots;
         var planOnly = smartConfig.PlanOnly;
-        // 智能每日委托不设硬性总时长与 LLM 次数上限，由 4/4 完成判定、卡滞熔断或用户手动停止控制
-        const int maxMinutes = 0;
-        const int maxLlmCalls = -1;
+        var (maxMinutes, maxLlmCalls) = ResolveBudget(smartConfig);
         var llmTimeoutSeconds = smartConfig.LlmTimeoutSeconds;
 
         // 0. 配置校验：服务商、服务地址、密钥或模型名不完整时无法请求 LLM 决策，直接返回失败
@@ -111,23 +130,15 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
             TaskControl.Logger.LogWarning("智能每日委托：等待主界面超时，按当前界面继续尝试");
         }
 
-        // 1.5 若自动战斗策略选了「自动连招」，开跑前按当前队伍自动加载 User\AutoComboCache 本地缓存；
-        //     首次或换队未命中缓存时自动调用 LLM 建树并落盘保存；失败时不阻断任务，交由 AutoFightSkill 降级处理
-        if (!planOnly
-            && CombatStrategyResolver.Parse(_config.AutoFightConfig.StrategyName).Kind == CombatStrategyKind.Combo)
-        {
-            try
-            {
-                await AutoComboBuildTask.EnsureComboSessionAsync(_runtime, _config, TaskControl.Logger, ct).ConfigureAwait(false);
-            }
-            catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
-            {
-                TaskControl.Logger.LogWarning(e, "智能每日委托：开跑前自动连招准备失败，战斗时将降级使用「{Fallback}」", CombatStrategyResolver.AutoSelectName);
-            }
-        }
-
-        // 2. 构建会话状态、观察器、技能注册表、状态机与运行日志器
+        // 2. 构建会话状态、后台实时感知总线（眼睛）、观察器、技能注册表、状态机与运行日志器
         var session = new SmartSkillSession();
+        LivePerceptionBus? perceptionBus = null;
+        if (!planOnly)
+        {
+            perceptionBus = new LivePerceptionBus(_runtime, _config, session, TaskControl.Logger);
+            session.PerceptionBus = perceptionBus;
+            perceptionBus.Start(ct);
+        }
         var observer = new GameObserver(_runtime, _config, new TrackerReader());
         var registry = new SmartSkillRegistry();
         var allowedTools = registry.Names.ToHashSet(StringComparer.Ordinal);
@@ -287,6 +298,11 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
         }
         finally
         {
+            session.PerceptionBus = null;
+            if (perceptionBus != null)
+            {
+                await perceptionBus.DisposeAsync().ConfigureAwait(false);
+            }
             takeoverHub.EndRun(finalSummary);
             runLogger?.Dispose();
         }

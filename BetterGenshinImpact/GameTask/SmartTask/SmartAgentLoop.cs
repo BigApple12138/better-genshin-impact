@@ -420,11 +420,13 @@ public sealed class SmartAgentLoop
             }
 
             // 3.3 自动校验：关键完成类工具（对话/战斗）结束后，或距上次读取委托页满 6 步时，确定性重新读取委托页；
-            //     不再在 track_commission 后立刻强制读取，避免刚追踪完又开关冒险之证并覆盖 LastToolMessage。
-            //     仅在主界面且非限时挑战倒计时中执行，避免打断对话或破坏限时挑战（交由下一轮决策重新观察）
+            //     赶路过程中若追踪器仍明确显示目标在 >10m 处，不中途强行开 F1 打断行进节奏。
+            //     仅在主界面且非限时挑战倒计时中执行，避免打断对话或破坏限时挑战
             var keyToolFinished = lastResult?.Success == true
                 && decision.Tool is "auto_dialogue" or "auto_fight";
-            if (!keyToolFinished && stepsSinceVerification < VerificationIntervalSteps)
+            var activelyTraveling = decision.Tool is "walk_toward_objective" or "teleport_near_objective" or "press_key"
+                && observation.Tracker?.DistanceMeters is > 10.0;
+            if (!keyToolFinished && (activelyTraveling || stepsSinceVerification < VerificationIntervalSteps))
             {
                 continue;
             }

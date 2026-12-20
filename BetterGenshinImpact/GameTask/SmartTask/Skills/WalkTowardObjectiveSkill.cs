@@ -159,14 +159,23 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
 
             try
             {
-                // 2. 限时闭环：先检对话/距离/小地图坐标/可选 F 提示 → 找标记 → 调整视角 → 趋于对齐时按住 W（与可选 Shift）前进
+                // 2. 限时闭环（眼手并发）：优先零阻塞读取后台 LivePerceptionBus 的实时 OCR/坐标/界面快照，
+                //    不再在按键循环里同步跑 OCR 拖卡；仅在未挂载总线时回退本帧同步读取
                 while (stopwatch.Elapsed.TotalMilliseconds < totalMs)
                 {
                     ct.ThrowIfCancellationRequested();
-                    using var ra = runtime.CaptureToRectArea();
+                    var live = session.PerceptionBus?.Latest;
+                    var hasFreshLiveVision = live != null && live.IsVisionFresh(TimeSpan.FromMilliseconds(350));
+                    var hasFreshLiveOcr = live != null && live.UiState == SmartUiState.MainUi && live.IsOcrFresh(TimeSpan.FromMilliseconds(1000));
 
                     // 2.1 已进入对话界面：无条件立即停止前进
-                    if (Bv.IsInTalkUi(ra))
+                    if (hasFreshLiveVision && live!.UiState == SmartUiState.Talk)
+                    {
+                        return new SmartToolResult(true, "arrived", "行走过程中已进入对话界面，停止前进");
+                    }
+
+                    using var ra = hasFreshLiveVision ? null : runtime.CaptureToRectArea();
+                    if (ra != null && Bv.IsInTalkUi(ra))
                     {
                         return new SmartToolResult(true, "arrived", "行走过程中已进入对话界面，停止前进");
                     }
@@ -180,34 +189,50 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         wStallMs += deltaMs;
                     }
 
-                    // 2.15 每 1000ms 采样一次小地图真实提瓦特坐标，识别撞山/卡墙/隔河原地打转
-                    if (elapsedMs >= nextPositionCheckMs)
+                    // 2.15 实时提瓦特坐标：优先读后台感知总线零耗时快照，否则每 1000ms 同步采样一次
+                    MapCoordinate? worldPos = null;
+                    if (hasFreshLiveOcr)
+                    {
+                        worldPos = live!.PlayerPosition;
+                    }
+                    else if (ra != null && elapsedMs >= nextPositionCheckMs)
                     {
                         nextPositionCheckMs = elapsedMs + PositionCheckIntervalMs;
-                        var worldPos = GameObserver.TryLocatePlayer(ra, config);
-                        if (worldPos != null)
+                        worldPos = GameObserver.TryLocatePlayer(ra, config);
+                    }
+
+                    if (worldPos != null)
+                    {
+                        lastWorldPos = worldPos;
+                        session.LastPlayerPosition = worldPos;
+                        if (anchorWorldPos == null)
                         {
-                            lastWorldPos = worldPos;
-                            session.LastPlayerPosition = worldPos;
-                            if (anchorWorldPos == null)
-                            {
-                                anchorWorldPos = worldPos;
-                            }
-                            else if (Math.Sqrt((worldPos.X - anchorWorldPos.X) * (worldPos.X - anchorWorldPos.X) + (worldPos.Y - anchorWorldPos.Y) * (worldPos.Y - anchorWorldPos.Y)) >= MinWorldDisplacement)
-                            {
-                                anchorWorldPos = worldPos;
-                                wStallMs = 0d;
-                                lastUnstuckStallMs = 0d;
-                                unstuckAttempts = 0;
-                            }
+                            anchorWorldPos = worldPos;
+                        }
+                        else if (Math.Sqrt((worldPos.X - anchorWorldPos.X) * (worldPos.X - anchorWorldPos.X) + (worldPos.Y - anchorWorldPos.Y) * (worldPos.Y - anchorWorldPos.Y)) >= MinWorldDisplacement)
+                        {
+                            anchorWorldPos = worldPos;
+                            wStallMs = 0d;
+                            lastUnstuckStallMs = 0d;
+                            unstuckAttempts = 0;
                         }
                     }
 
-                    // 2.2 每 500ms（含首帧 0ms）读取一次追踪距离：≤5m 判定到达，并检测地形阻挡
-                    if (elapsedMs >= nextDistanceCheckMs)
+                    // 2.2 追踪距离与地形阻挡检测：优先读后台异步 OCR 结果，完全不阻塞前进与转向
+                    TrackerObservation? observation = null;
+                    var shouldEvaluateDistance = hasFreshLiveOcr || elapsedMs >= nextDistanceCheckMs;
+                    if (shouldEvaluateDistance)
                     {
-                        nextDistanceCheckMs = elapsedMs + DistanceCheckIntervalMs;
-                        var observation = tracker.Read(ra);
+                        if (hasFreshLiveOcr)
+                        {
+                            observation = live!.Tracker;
+                        }
+                        else if (ra != null)
+                        {
+                            nextDistanceCheckMs = elapsedMs + DistanceCheckIntervalMs;
+                            observation = tracker.Read(ra);
+                        }
+
                         if (observation?.DistanceMeters is { } distance)
                         {
                             lastDistance = distance;
@@ -271,46 +296,54 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         }
                     }
 
-                    // 2.3 仅在显式启用 stop_on_f 且距离 ≤15m（或距离未知）时才因 F 提示提前停止，
-                    //     避免在 40~90m 外路过薄荷、晶蝶或掉落物时 1 秒内误停
-                    if (ShouldStopOnF(stopOnF, lastDistance) && Bv.FindF(ra))
+                    // 2.3 仅在显式启用 stop_on_f 且距离 ≤15m（或距离未知）时才因 F 提示提前停止
+                    var hasF = hasFreshLiveVision ? live!.InteractionPromptVisible : (ra != null && Bv.FindF(ra));
+                    if (ShouldStopOnF(stopOnF, lastDistance) && hasF)
                     {
                         return new SmartToolResult(true, "arrived", "目标附近已检测到 F 交互提示，停止前进");
                     }
 
-                    var centerX = FindBlueTrackPointCenterX(ra);
+                    var centerX = hasFreshLiveVision ? live!.MarkerCenterX : (ra != null ? FindBlueTrackPointCenterX(ra) : null);
+                    var frameWidth = hasFreshLiveVision ? live!.FrameWidth : (ra?.Width ?? 1920);
 
                     if (centerX == null)
                     {
-                        // 标记不存在：先松开前进/冲刺键，达到阈值时先水平扫视一圈寻找背后目标，仍找不到再判丢失
-                        lostCount++;
-                        ReleaseMovementKeys(ref wDown, ref shiftDown);
-
-                        if (lostCount >= LostMarkerThreshold)
+                        // 下坡/跳跃期间紫标常短暂沉到屏幕底边：若距离仍在稳定缩短（wStallMs < 2.2s），保持前进不要急停报 lost_marker
+                        if (ShouldKeepRunningWhenMarkerBrieflyLost(wDown, wStallMs, initialDistance, lastDistance))
                         {
-                            if (!scannedForMarker)
-                            {
-                                scannedForMarker = true;
-                                var sweep = await SweepForMarkerAsync(runtime, stopOnF, lastDistance, ct).ConfigureAwait(false);
-                                if (sweep == SweepResult.Arrived)
-                                {
-                                    return new SmartToolResult(true, "arrived", "环视寻找目标时已进入对话界面或检测到目标附近 F 交互提示，停止前进");
-                                }
-                                if (sweep == SweepResult.MarkerFound)
-                                {
-                                    lostCount = 0;
-                                    continue;
-                                }
-                            }
+                            lostCount = 0;
+                        }
+                        else
+                        {
+                            lostCount++;
+                            ReleaseMovementKeys(ref wDown, ref shiftDown);
 
-                            return new SmartToolResult(false, "lost_marker", $"累计 {lostCount} 次且环视一周后仍未找到紫色追踪标记，停止前进");
+                            if (lostCount >= LostMarkerThreshold)
+                            {
+                                if (!scannedForMarker)
+                                {
+                                    scannedForMarker = true;
+                                    var sweep = await SweepForMarkerAsync(runtime, stopOnF, lastDistance, ct).ConfigureAwait(false);
+                                    if (sweep == SweepResult.Arrived)
+                                    {
+                                        return new SmartToolResult(true, "arrived", "环视寻找目标时已进入对话界面或检测到目标附近 F 交互提示，停止前进");
+                                    }
+                                    if (sweep == SweepResult.MarkerFound)
+                                    {
+                                        lostCount = 0;
+                                        continue;
+                                    }
+                                }
+
+                                return new SmartToolResult(false, "lost_marker", $"累计 {lostCount} 次且环视一周后仍未找到紫色追踪标记，停止前进");
+                            }
                         }
                     }
                     else
                     {
                         lostCount = 0;
                         // 按标记与画面中心的水平偏差调整视角，趋于对齐时按住 W（与可选 Shift 冲刺）前进
-                        var (moveX, aligned) = ComputeSteering(centerX.Value, ra.Width);
+                        var (moveX, aligned) = ComputeSteering(centerX.Value, frameWidth);
                         if (moveX != 0)
                         {
                             InputHub.Foreground.Mouse.MoveMouseBy(moveX, 0);
@@ -477,8 +510,10 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
         double? initialDistance,
         double? lastDistance)
     {
-        var minimalProgress = initialDistance == null || lastDistance == null
-                              || (initialDistance.Value - lastDistance.Value) < 10.0;
+        // 只有明确读到过初始与当前距离且确实几乎没缩短时才把当前传送点记为受阻；
+        // 距离 OCR 缺失不代表该传送点不可用，避免误标后永久跳过可用传送点。
+        var hasKnownDistance = initialDistance.HasValue && lastDistance.HasValue;
+        var minimalProgress = hasKnownDistance && (initialDistance!.Value - lastDistance!.Value) < 10.0;
         if (minimalProgress && !string.IsNullOrWhiteSpace(session.LastTeleportId))
         {
             session.FailedTeleportIds.Add(session.LastTeleportId);
@@ -501,6 +536,26 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
         }
 
         return "请结合截图小地图的道路/桥梁/水面走向，使用 press_key 绕行或重新选择传送点。";
+    }
+
+    /// <summary>
+    /// 下坡或跳跃过程中紫色追踪标记常短暂沉到屏幕底边；只要角色正在前进、距离已产生实质缩短且近期未停滞，
+    /// 就继续沿当前方向奔跑，避免像传统串行脚本那样频繁急停并误报 lost_marker。
+    /// </summary>
+    internal static bool ShouldKeepRunningWhenMarkerBrieflyLost(
+        bool wDown,
+        double wStallMs,
+        double? initialDistance,
+        double? lastDistance)
+    {
+        if (!wDown || wStallMs >= 2200)
+        {
+            return false;
+        }
+
+        return initialDistance != null
+               && lastDistance != null
+               && (initialDistance.Value - lastDistance.Value) >= 2.0;
     }
 
     /// <summary>

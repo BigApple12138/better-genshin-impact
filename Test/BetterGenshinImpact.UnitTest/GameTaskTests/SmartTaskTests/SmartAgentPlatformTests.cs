@@ -593,4 +593,69 @@ public sealed class SmartAgentPlatformTests
         // 分片超时且进度停滞且目标在 18m 外 -> 应触发自动跟进
         Assert.True(SmartAutoFightSkill.ShouldRepositionAfterSlice(true, true, true, 18.0, 14.0));
     }
+
+    [Fact]
+    public void LivePerceptionBus_AndOverworldWaypointFilter_AndDownhillMarkerContinuity()
+    {
+        // 1. 后台实时感知总线：视觉快环与异步 OCR 原子合并，离开主界面自动清空过时 F/标记
+        var now = DateTimeOffset.UtcNow;
+        var session = new SmartSkillSession();
+        var bus = new LivePerceptionBus(session);
+        bus.PublishVisionUpdate(SmartUiState.MainUi, true, 960, 1920, now);
+        bus.PublishOcrUpdate(new TrackerObservation("与莎拉对话", 46, null, null), new MapCoordinate(-870, 2270), now);
+
+        var snap = bus.Latest;
+        Assert.Equal(SmartUiState.MainUi, snap.UiState);
+        Assert.True(snap.InteractionPromptVisible);
+        Assert.Equal(46, snap.Tracker?.DistanceMeters);
+        Assert.Equal(-870, snap.PlayerPosition?.X);
+        Assert.True(snap.IsVisionFresh(TimeSpan.FromSeconds(1), now));
+        Assert.True(snap.IsOcrFresh(TimeSpan.FromSeconds(1), now));
+
+        bus.PublishVisionUpdate(SmartUiState.Talk, true, 960, 1920, now);
+        Assert.Equal(SmartUiState.Talk, bus.Latest.UiState);
+        Assert.False(bus.Latest.InteractionPromptVisible);
+        Assert.Null(bus.Latest.MarkerCenterX);
+
+        // 2. 候选传送点优先过滤秘境，保留大世界锚点与七天神像
+        var rawPoints = new[]
+        {
+            new GiTpPosition { Id = "d1", Name = "待解「弈局」", Type = "BlessDomain", Position = [0, 0, 0] },
+            new GiTpPosition { Id = "wp1", Name = "风起地锚点", Type = "TeleportWaypoint", Position = [10, 0, 10] },
+            new GiTpPosition { Id = "g1", Name = "七天神像", Type = "Goddess", Position = [20, 0, 20] }
+        };
+        var filtered = TeleportNearObjectiveSkill.FilterOverworldWaypoints(rawPoints, 5);
+        Assert.Equal(["wp1", "g1"], filtered.Select(p => p.Id).ToArray());
+
+        // 3. 下坡紫标短暂沉底但距离仍在缩短时保持前进，不急停报 lost_marker
+        Assert.True(WalkTowardObjectiveSkill.ShouldKeepRunningWhenMarkerBrieflyLost(true, 500, 189, 173));
+        Assert.False(WalkTowardObjectiveSkill.ShouldKeepRunningWhenMarkerBrieflyLost(true, 3000, 189, 173));
+        Assert.False(WalkTowardObjectiveSkill.ShouldKeepRunningWhenMarkerBrieflyLost(false, 500, 189, 173));
+    }
+
+    [Fact]
+    public void SmartDailyCommissionTask_ResolveBudget_UsesPositiveValuesOrFallsBackToAbsoluteDefaults()
+    {
+        var configured = SmartDailyCommissionTask.ResolveBudget(new SmartTaskConfig { MaxMinutes = 30, MaxLlmCalls = 50 });
+        Assert.Equal((30, 50), configured);
+
+        // 0 / 负数不再表示“无限”，统一回退到默认绝对上限，避免任务无限运行或无限调用 LLM
+        var fallback = SmartDailyCommissionTask.ResolveBudget(new SmartTaskConfig { MaxMinutes = 0, MaxLlmCalls = -1 });
+        Assert.Equal((SmartDailyCommissionTask.DefaultMaxMinutes, SmartDailyCommissionTask.DefaultMaxLlmCalls), fallback);
+    }
+
+    [Fact]
+    public void WalkTowardObjectiveSkill_MissingDistance_DoesNotPoisonTeleportCandidate()
+    {
+        var session = new SmartSkillSession { LastTeleportId = "tp1" };
+        session.CandidateTeleports.Add(new TeleportCandidateSummary(0, "tp1", "锚点1", "蒙德", 10, 20, 30, "北", false));
+
+        // 距离 OCR 缺失时不应把传送点标记为受阻
+        WalkTowardObjectiveSkill.MarkCurrentTeleportBlockedAndBuildHint(session, null, null);
+        Assert.Empty(session.FailedTeleportIds);
+
+        // 确认读到距离且几乎没有缩短（100m -> 100m）时才标记为受阻
+        WalkTowardObjectiveSkill.MarkCurrentTeleportBlockedAndBuildHint(session, 100, 100);
+        Assert.Contains("tp1", session.FailedTeleportIds);
+    }
 }

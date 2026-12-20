@@ -83,7 +83,7 @@ public sealed class AutoFightSkill : ISmartSkill
             ct.ThrowIfCancellationRequested();
 
             // 1. 战前距离门控：距离目标过远时先自动冲刺贴近，避免 20~25m 外原地把全队技能全交完
-            var preTracker = ReadTrackerSafe(runtime, tracker);
+            var preTracker = ReadTrackerSafe(runtime, tracker, session);
             if (ShouldPreApproach(preTracker?.DistanceMeters, approachThreshold))
             {
                 TaskControl.Logger.LogInformation("智能委托：当前距目标 {Dist:0.#}m（阈值 {Threshold:0.#}m），先自动贴近再开战",
@@ -102,7 +102,7 @@ public sealed class AutoFightSkill : ISmartSkill
                 }
 
                 // 若靠近后仍离目标 >24m，说明中间距离还很长，先交回导航而不是原地空挥技能
-                var afterApproach = ReadTrackerSafe(runtime, tracker);
+                var afterApproach = ReadTrackerSafe(runtime, tracker, session);
                 if (afterApproach?.DistanceMeters is { } distAfter && distAfter > 24.0)
                 {
                     return new SmartToolResult(false, "too_far",
@@ -148,7 +148,7 @@ public sealed class AutoFightSkill : ISmartSkill
                 }
 
                 var currentSlice = Math.Min(sliceSeconds, remainingSeconds);
-                var beforeSliceTracker = ReadTrackerSafe(runtime, tracker);
+                var beforeSliceTracker = ReadTrackerSafe(runtime, tracker, session);
                 var param = BuildOverworldFightParam(useStrategyName, config.AutoFightConfig, currentSlice);
 
                 using var sliceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -185,7 +185,7 @@ public sealed class AutoFightSkill : ISmartSkill
                 }
 
                 // 3.1 复核追踪器：若仍显示战斗/拆塔目标且距离较远，自动跟进贴近下一波/下一座哨塔/远处弓箭手
-                var afterSliceTracker = ReadTrackerSafe(runtime, tracker);
+                var afterSliceTracker = ReadTrackerSafe(runtime, tracker, session);
                 var stillCombatTarget = afterSliceTracker != null
                                         && (CommissionIntentClassifier.Classify(afterSliceTracker.Text) == CommissionIntent.Combat
                                             || needsCloseApproach);
@@ -307,10 +307,16 @@ public sealed class AutoFightSkill : ISmartSkill
         return false;
     }
 
-    private static TrackerObservation? ReadTrackerSafe(GameRuntime runtime, TrackerReader tracker)
+    private static TrackerObservation? ReadTrackerSafe(GameRuntime runtime, TrackerReader tracker, SmartSkillSession? session = null)
     {
         try
         {
+            var live = session?.PerceptionBus?.Latest;
+            if (live != null && live.UiState == SmartUiState.MainUi && live.IsOcrFresh(TimeSpan.FromMilliseconds(900)))
+            {
+                return live.Tracker;
+            }
+
             using var ra = runtime.CaptureToRectArea();
             if (!Bv.IsInMainUi(ra))
             {

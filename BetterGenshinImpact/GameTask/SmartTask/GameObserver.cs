@@ -33,6 +33,11 @@ public sealed class GameObserver
     private readonly TrackerReader _tracker;
 
     /// <summary>
+    /// 委托知识库（跨步骤复用同一实例，避免每步都重新读取本地 JSON）。
+    /// </summary>
+    private readonly CommissionKnowledgeBase _knowledgeBase = new();
+
+    /// <summary>
     /// 创建观察器。
     /// </summary>
     /// <param name="runtime">本次运行使用的运行环境。</param>
@@ -76,14 +81,19 @@ public sealed class GameObserver
             UiState = DetectUiState(ra)
         };
 
-        // 2. 仅主界面读取追踪文本、F 交互提示与实时提瓦特坐标；对话/地图等界面不产生这些信号
+        // 2. 仅主界面读取追踪文本、F 交互提示与实时提瓦特坐标；优先直接复用后台实时感知总线的新鲜快照，避免重复同步 OCR 卡顿
         if (observation.UiState == SmartUiState.MainUi)
         {
-            observation.Tracker = _tracker.Read(ra);
+            var live = session.PerceptionBus?.Latest;
+            var useLiveOcr = live != null && live.UiState == SmartUiState.MainUi && live.IsOcrFresh(TimeSpan.FromMilliseconds(900));
+
+            observation.Tracker = useLiveOcr ? live!.Tracker : _tracker.Read(ra);
             observation.InteractionPromptVisible = Bv.FindF(ra);
             observation.TaskIntent = CommissionIntentClassifier.Classify(observation.Tracker?.Text);
 
-            var playerCoord = TryLocatePlayer(ra, _config);
+            var playerCoord = useLiveOcr && live!.PlayerPosition != null
+                ? live.PlayerPosition
+                : TryLocatePlayer(ra, _config);
             if (playerCoord != null)
             {
                 session.LastPlayerPosition = playerCoord;
@@ -99,7 +109,7 @@ public sealed class GameObserver
         observation.Commissions = session.LastCommissions;
         if (session.ActiveCommissionKnowledge == null && !string.IsNullOrWhiteSpace(observation.Tracker?.Text))
         {
-            session.ActiveCommissionKnowledge = new CommissionKnowledgeBase()
+            session.ActiveCommissionKnowledge = _knowledgeBase
                 .ResolveLocalOrFallback(session.ActiveCommissionTitle, observation.Tracker.Text);
         }
         observation.ActiveCommission = session.ActiveCommissionKnowledge;
@@ -205,7 +215,7 @@ public sealed class GameObserver
     /// </summary>
     /// <param name="ra">整帧截图区域。</param>
     /// <returns>界面状态。</returns>
-    private static SmartUiState DetectUiState(ImageRegion ra)
+    internal static SmartUiState DetectUiState(ImageRegion ra)
     {
         if (Bv.IsInTalkUi(ra))
         {

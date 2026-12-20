@@ -63,16 +63,16 @@ public partial class SmartTaskConfig : ObservableObject
     private bool _planOnly = false;
 
     /// <summary>
-    /// 整轮运行的最长分钟数（0 表示不限总时长，由任务完成、无进展熔断或手动停止控制；大于 0 时到点自动停止）。
+    /// 整轮运行的最长分钟数：大于 0 时到点自动停止；0 或负数使用任务默认上限（每日委托默认 45 分钟），始终存在绝对时长上限。
     /// </summary>
     [ObservableProperty]
-    private int _maxMinutes = 0;
+    private int _maxMinutes = 45;
 
     /// <summary>
-    /// 单轮运行允许调用 LLM 的最大次数（0 表示不限制；仅当需要强制限制调用预算时设置正数）。
+    /// 单轮运行允许调用 LLM 的最大次数：大于 0 时到限后转确定性回退；0 或负数使用任务默认上限（每日委托默认 80 次）。
     /// </summary>
     [ObservableProperty]
-    private int _maxLlmCalls = 0;
+    private int _maxLlmCalls = 80;
 
     /// <summary>
     /// 单次 LLM 请求的超时秒数。
