@@ -135,17 +135,20 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             // 0. 已身处委托区域圈内：追踪栏不再显示距离、屏幕紫标也会消失（只剩小地图圆圈），
             //    此时不能按 V（可能关掉追踪）也不能当作“丢标记”，应直接交给战斗/交互技能在圈内索敌
             //    OCR 偶发漏读距离也会表现为“无距离”，所以隔一小段时间用新截图再确认一次，两次都无距离才认定
-            if (IsInsideObjectiveArea(ReadTrackerOnce(runtime, tracker, session, useLive: true)))
+            var initialTracker = ReadTrackerOnce(runtime, tracker, session, useLive: true);
+            if (IsInsideObjectiveArea(initialTracker))
             {
                 await runtime.Delay(400, ct).ConfigureAwait(false);
-                if (IsInsideObjectiveArea(ReadTrackerOnce(runtime, tracker, session, useLive: false)))
+                initialTracker = ReadTrackerOnce(runtime, tracker, session, useLive: false);
+                if (IsInsideObjectiveArea(initialTracker))
                 {
                     return new SmartToolResult(true, "in_area", InAreaMessage);
                 }
             }
 
-            // 1. 看不到紫色追踪标记时先按 V 重新开启任务追踪
-            if (!HasBlueTrackPoint(runtime))
+            // 1. 仅当追踪栏没有任务文字且看不到标记时才按 V 开启追踪；
+            //    已有追踪文字说明追踪已开启，只是标记在背后或被遮挡，此时按 V 反而会关闭追踪
+            if (string.IsNullOrWhiteSpace(initialTracker?.Text) && !HasBlueTrackPoint(runtime))
             {
                 InputHub.Foreground.SimulateAction(GIActions.QuestNavigation);
                 await runtime.Delay(NavigationWaitMs, ct);
@@ -592,15 +595,15 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
         "追踪栏已不显示距离且屏幕紫色标记消失，说明已进入委托区域圈内（只剩小地图圆圈）；无需再找紫标，请直接 auto_fight 在圈内索敌";
 
     /// <summary>
-    /// 判断是否已进入战斗类委托的区域圈内：追踪文本存在（如“消灭所有魔物 0/8”或“摧毁史莱姆气球 / 中断挑战”）、
-    /// 读不到距离，并且屏幕上的紫色追踪标记也已消失；若标记仍可见（如移动中的史莱姆气球），必须继续追着标记走。
+    /// 判断是否已进入战斗类委托的区域圈内：追踪文本存在（如“消灭所有魔物 0/8”）、读不到距离，
+    /// 并且屏幕上的紫色追踪标记也已消失；若标记仍可见（如移动中的史莱姆气球），必须继续追着标记走。
+    /// 追击类挑战（气球/运输/护送）不适用进圈判定，标记缺失更可能是漏检或视角背对，应继续寻找。
     /// </summary>
     /// <param name="tracker">追踪观察结果。</param>
-    /// <returns>战斗类目标或进行中挑战、无距离且无追踪标记时为 true。</returns>
+    /// <returns>战斗类目标或固定场地挑战、无距离且无追踪标记时为 true。</returns>
     internal static bool IsInsideObjectiveArea(TrackerObservation? tracker)
     {
-        // 进行中的限时/气球挑战必须始终有追踪标记；标记缺失更可能是检测漏帧，不能判定为已进圈而停止追击
-        if (tracker == null || TrackerReader.IsChallengeActive(tracker.Text))
+        if (tracker == null || TrackerReader.IsPursuitChallenge(tracker.Text))
         {
             return false;
         }
@@ -609,7 +612,8 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                && tracker.MarkerXNormalized == null
                && tracker.MarkerYNormalized == null
                && !string.IsNullOrWhiteSpace(tracker.Text)
-               && CommissionIntentClassifier.Classify(tracker.Text) == CommissionIntent.Combat;
+               && (CommissionIntentClassifier.Classify(tracker.Text) == CommissionIntent.Combat
+                   || TrackerReader.IsChallengeActive(tracker.Text));
     }
 
     /// <summary>

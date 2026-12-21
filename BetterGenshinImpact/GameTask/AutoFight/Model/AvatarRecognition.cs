@@ -469,7 +469,8 @@ public static class AvatarRecognition
         GameRuntime runtime,
         CancellationToken ct,
         Func<bool>? isFightEnd = null,
-        Func<(double X, double Y)?>? targetHintProvider = null)
+        Func<(double X, double Y)?>? targetHintProvider = null,
+        bool strictTargetHint = false)
     {
         var dpi = runtime.SystemInfo.DpiScale;
         // 资源缩放比例
@@ -530,9 +531,12 @@ public static class AvatarRecognition
 
                     // 2. 血条追踪：存在有效普通血条且无传奇时，朝任务提示附近/最近血条方向移动鼠标；
                     //    若任务标记可见但所有血条都离标记很远，则不追无关怪物，继续朝标记方向转视角
+                    // 严格模式（气球/护送/挑战）只锁定任务标记附近 16% 画面宽度内的血条，
+                    // 普通战斗委托仅用标记点做优先排序，避免误放弃附近可攻击的怪物
+                    var strictHintDistance = capture.Width * 0.16;
                     var nearestIndex = valid.Count > 0
                         ? SelectTargetBarIndex(valid, preAimX, preAimY, hintPx,
-                            hintPx != null ? capture.Width * 0.25 : double.PositiveInfinity)
+                            strictTargetHint && hintPx != null ? strictHintDistance : double.PositiveInfinity)
                         : -1;
                     if (nearestIndex >= 0 && !hasLegendaryBar)
                     {
@@ -563,8 +567,11 @@ public static class AvatarRecognition
                     }
                     else
                     {
-                        // 3. 伤害数字追踪：血条无效时尝试通过伤害数字/反应文字定位
-                        var damageResult = FindDamageNumber(runtime, capture);
+                        // 3. 伤害数字追踪：血条无效时尝试通过伤害数字/反应文字定位；
+                        //    严格模式已有任务标记时直接朝标记转向，跳过昂贵的伤害数字 OCR 与无关怪物干扰
+                        var damageResult = strictTargetHint && hintPx != null
+                            ? null
+                            : FindDamageNumber(runtime, capture);
                         if (damageResult.HasValue)
                         {
                             var (dcx, dcy, _, dx, dy, dw, dh) = damageResult.Value;
@@ -594,25 +601,22 @@ public static class AvatarRecognition
                             if (!lastSeenTargetTime.HasValue ||
                                 (DateTime.UtcNow - lastSeenTargetTime.Value).TotalSeconds >= lockLostWaitTime)
                             {
-                                // 有任务目标提示时朝提示方向转视角，否则向右扫描寻找敌人
-                                var rotatedTowardHint = false;
+                                // 有任务目标提示时只做水平转向（俯仰由目标高度决定，不追标记的屏幕 Y）；
+                                // 已对准死区（±40px）时保持不动，避免与向右扫描来回抖动
                                 if (hintPx is { } hp)
                                 {
                                     var hintOffsetX = hp.X - capture.Width * 0.5;
-                                    var hintOffsetY = hp.Y - preAimY;
-                                    if (Math.Abs(hintOffsetX) > 40 || Math.Abs(hintOffsetY) > 40)
+                                    if (Math.Abs(hintOffsetX) > 40)
                                     {
                                         lock (_seekLock)
                                         {
                                             if (_skipSeekCount > 0) continue;
                                             InputHub.Foreground.Mouse.MoveMouseBy(
-                                                (int)(hintOffsetX * 0.35 * dpi), (int)(hintOffsetY * 0.25 * dpi));
+                                                (int)(hintOffsetX * 0.35 * dpi), 0);
                                         }
-                                        rotatedTowardHint = true;
                                     }
                                 }
-
-                                if (!rotatedTowardHint)
+                                else
                                 {
                                     lock (_seekLock)
                                     {

@@ -10,6 +10,11 @@ namespace BetterGenshinImpact.GameTask.SmartTask;
 public static class SmartFallbackPolicy
 {
     /// <summary>
+    /// 挑战进行中且目标标记可见时必须贴近到该距离内才进入自动战斗（米），避免 8~22m 原地空放技能。
+    /// </summary>
+    private const double ChallengeEngageDistanceMeters = 8.0;
+
+    /// <summary>
     /// 战斗类委托直接触发自动战斗的目标距离阈值（米）。
     /// </summary>
     private const double CombatEngageDistanceMeters = 22.0;
@@ -63,7 +68,8 @@ public static class SmartFallbackPolicy
             var chaseMarkerFirst = markerVisible && TrackerReader.IsChallengeActive(obs.Tracker?.Text);
             var walkedToObjective = obs.LastTool == "walk_toward_objective"
                 && obs.LastToolCode is "arrived" or "lost_marker" or "in_area";
-            var closeEnoughToFight = distance is <= CombatEngageDistanceMeters
+            var engageDistance = chaseMarkerFirst ? ChallengeEngageDistanceMeters : CombatEngageDistanceMeters;
+            var closeEnoughToFight = (distance is { } currentDistance && currentDistance <= engageDistance)
                 || (distance == null
                     && !chaseMarkerFirst
                     && (walkedToObjective

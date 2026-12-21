@@ -82,6 +82,8 @@ public sealed class AutoFightSkill : ISmartSkill
 
         var totalSeconds = SmartArgumentReader.Int(args, "seconds", MinSeconds, MaxSeconds, DefaultSeconds);
         var tracker = new TrackerReader();
+        // 贴近耗时计入本次 auto_fight 总预算，避免 3 次贴近把总时长拉长十几秒
+        var totalWatch = Stopwatch.StartNew();
 
         try
         {
@@ -96,8 +98,9 @@ public sealed class AutoFightSkill : ISmartSkill
             var sliceSeconds = needsCloseApproach ? CloseApproachSliceSeconds : DefaultSliceSeconds;
             var approachAttempts = 0;
             while (approachAttempts < 3
+                   && totalWatch.Elapsed.TotalSeconds < totalSeconds - 4
                    && (ShouldPreApproach(preTracker?.DistanceMeters, approachThreshold)
-                       || (needsCloseApproach && markerVisible && preTracker?.DistanceMeters == null)))
+                       || (needsCloseApproach && preTracker?.DistanceMeters == null)))
             {
                 approachAttempts++;
                 TaskControl.Logger.LogInformation(
@@ -123,6 +126,8 @@ public sealed class AutoFightSkill : ISmartSkill
                 preTracker = ReadTrackerSafe(runtime, tracker, session);
                 needsCloseApproach = needsCloseApproach || NeedsMarkerDrivenApproach(preTracker, session.ActiveCommissionKnowledge);
                 markerVisible = preTracker?.MarkerXNormalized != null;
+                approachThreshold = needsCloseApproach ? CloseApproachDistanceMeters : DefaultApproachDistanceMeters;
+                sliceSeconds = needsCloseApproach ? CloseApproachSliceSeconds : DefaultSliceSeconds;
             }
 
             // 若贴近后仍明显超过阈值，说明中间距离还很长，先交回导航而不是原地空挥技能
@@ -157,7 +162,6 @@ public sealed class AutoFightSkill : ISmartSkill
             }
 
             // 3. 分片监控战斗循环：每片结束后复核追踪器计数与距离，必要时自动贴近残余敌人/哨塔/气球
-            var totalWatch = Stopwatch.StartNew();
             var repositionsUsed = 0;
             var stalledSlices = 0;
             var lastMessage = "自动战斗结束";
@@ -178,8 +182,12 @@ public sealed class AutoFightSkill : ISmartSkill
                         "当前不在大世界主界面（可能残留菜单/委托页），已暂缓开战；请先 return_main_ui 回到大世界再继续战斗");
                 }
 
-                var currentSlice = Math.Min(sliceSeconds, remainingSeconds);
                 var beforeSliceTracker = ReadTrackerSafe(runtime, tracker, session);
+                // 每片开始前按最新追踪文本重算目标类型与阈值，避免首次漏识别气球后整场沿用普通阈值
+                needsCloseApproach = NeedsMarkerDrivenApproach(beforeSliceTracker, session.ActiveCommissionKnowledge);
+                approachThreshold = needsCloseApproach ? CloseApproachDistanceMeters : DefaultApproachDistanceMeters;
+                sliceSeconds = needsCloseApproach ? CloseApproachSliceSeconds : DefaultSliceSeconds;
+                var currentSlice = Math.Min(sliceSeconds, remainingSeconds);
                 var disableFinishDetect = ShouldDisableFinishDetect(
                     TrackerReader.IsChallengeActive(beforeSliceTracker?.Text),
                     session.ActiveCommissionKnowledge,
@@ -187,6 +195,7 @@ public sealed class AutoFightSkill : ISmartSkill
                 var param = BuildOverworldFightParam(useStrategyName, config.AutoFightConfig, currentSlice, disableFinishDetect);
                 // 持续索敌优先瞄准任务追踪标记方向的目标，避免自动战斗追着路边无关怪物打
                 param.TargetHintProvider = () => ReadTrackerHint(session);
+                param.StrictTargetHint = needsCloseApproach;
 
                 using var sliceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 sliceCts.CancelAfter(TimeSpan.FromSeconds(currentSlice));
@@ -398,14 +407,15 @@ public sealed class AutoFightSkill : ISmartSkill
             return true;
         }
 
-        if (TrackerReader.IsChallengeActive(tracker?.Text))
+        if (TrackerReader.IsPursuitChallenge(tracker?.Text))
         {
             return true;
         }
 
-        return tracker?.Text is { } text
-               && (text.Contains("气球", StringComparison.Ordinal)
-                   || text.Contains("危险运输", StringComparison.Ordinal));
+        // 其他挑战仅在追踪标记仍可见时才作为标记驱动目标；固定场地挑战标记消失后应按普通战斗处理
+        return tracker != null
+               && TrackerReader.IsChallengeActive(tracker.Text)
+               && tracker.MarkerXNormalized != null;
     }
 
     /// <summary>

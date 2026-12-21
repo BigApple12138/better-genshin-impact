@@ -75,6 +75,11 @@ public class AutoFightParam : BaseTaskParam
     /// 脱锁时也朝该方向转视角，供智能委托把视角锁定到任务追踪标记对应的目标。
     /// </summary>
     public Func<(double X, double Y)?>? TargetHintProvider { get; set; }
+    /// <summary>
+    /// 是否严格只锁定任务提示点附近的目标（气球/护送/挑战等标记驱动目标）；
+    /// 为 false 时提示点仅用于优先排序，不会因离提示过远而放弃锁定附近怪物。
+    /// </summary>
+    public bool StrictTargetHint { get; set; } = false;
     public int TargetingDetectionInterval { get; set; } = 50;
     public bool DrawRecognitionResults { get; set; } = true;
     public double LockLostWaitTime { get; set; } = 0.5;

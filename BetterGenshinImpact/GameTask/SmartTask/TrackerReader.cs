@@ -25,6 +25,31 @@ public sealed class TrackerReader
     private static readonly Regex ProgressPattern = new(@"(\d{1,3})\s*/\s*(\d{1,3})", RegexOptions.Compiled);
 
     /// <summary>
+    /// 标记下方 3D 距离 OCR 的最小重读间隔（毫秒）：同一位置附近最多约 2 次/秒，避免后台 OCR 环负载翻倍。
+    /// </summary>
+    private const double MarkerDistanceReadIntervalMs = 450;
+
+    /// <summary>
+    /// 标记中心移动超过该比例（相对画面宽度）时立即重读距离，避免快速移动目标使用过期距离。
+    /// </summary>
+    private const double MarkerDistanceMoveToleranceRatio = 0.06;
+
+    /// <summary>
+    /// 最近一次标记距离 OCR 的时间（UTC）。
+    /// </summary>
+    private DateTime _lastMarkerDistanceReadUtc = DateTime.MinValue;
+
+    /// <summary>
+    /// 最近一次执行标记距离 OCR 时标记所在的像素坐标。
+    /// </summary>
+    private Point _lastMarkerDistancePoint;
+
+    /// <summary>
+    /// 最近一次标记距离 OCR 的解析结果（可能是 null）。
+    /// </summary>
+    private double? _lastMarkerDistance;
+
+    /// <summary>
     /// 追踪区域宽度（1080P 坐标）。
     /// </summary>
     private const double TrackerAreaWidth = 300;
@@ -137,6 +162,20 @@ public sealed class TrackerReader
     }
 
     /// <summary>
+    /// 判断追踪文本是否属于需要持续跟随移动目标的追击类挑战（气球、运输、护送）。
+    /// 此类挑战的追踪标记会一直跟随移动目标，标记缺失时应继续寻找/追击，而不是判定为已进入区域圈内。
+    /// </summary>
+    /// <param name="text">追踪栏 OCR 文本。</param>
+    /// <returns>包含气球/运输/护送关键词时为 true。</returns>
+    public static bool IsPursuitChallenge(string? text)
+    {
+        return !string.IsNullOrWhiteSpace(text)
+               && (text.Contains("气球", StringComparison.Ordinal)
+                   || text.Contains("运输", StringComparison.Ordinal)
+                   || text.Contains("护送", StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// 读取当前截图中的任务追踪信息。
     /// </summary>
     /// <param name="ra">整帧截图区域（1080P 归一化帧），不持有所有权。</param>
@@ -178,10 +217,22 @@ public sealed class TrackerReader
             markerY = markerCenter.Y / (double)ra.Height;
 
             // 3.1 左侧追踪栏不显示距离时（如“摧毁史莱姆气球 0/1”），读取紫色标记下方的 3D 世界距离（如“26m”），
-            //     否则自动战斗会把远处目标误判为已贴近而原地空放技能
+            //     否则自动战斗会把远处目标误判为已贴近而原地空放技能；按间隔/标记位移节流避免拖慢后台 OCR 环
             if (distance == null)
             {
-                distance = TryReadMarkerDistance(ra, markerCenter);
+                var now = DateTime.UtcNow;
+                var moveTolerance = ra.Width * MarkerDistanceMoveToleranceRatio;
+                var needRead = (now - _lastMarkerDistanceReadUtc).TotalMilliseconds >= MarkerDistanceReadIntervalMs
+                               || Math.Abs(markerCenter.X - _lastMarkerDistancePoint.X) > moveTolerance
+                               || Math.Abs(markerCenter.Y - _lastMarkerDistancePoint.Y) > moveTolerance;
+                if (needRead)
+                {
+                    _lastMarkerDistance = TryReadMarkerDistance(ra, markerCenter);
+                    _lastMarkerDistanceReadUtc = now;
+                    _lastMarkerDistancePoint = markerCenter;
+                }
+
+                distance = _lastMarkerDistance;
             }
         }
 
@@ -206,7 +257,8 @@ public sealed class TrackerReader
         var width = (int)Math.Round(180 * scale);
         var height = (int)Math.Round(120 * scale);
         var x = markerCenter.X - width / 2;
-        var y = markerCenter.Y - (int)Math.Round(5 * scale);
+        // 距离文字位于菱形标记下方，ROI 从标记下沿起算，避免把标记本体像素混入 OCR
+        var y = markerCenter.Y + (int)Math.Round(8 * scale);
         var rect = new Rect(x, y, width, height).Intersect(new Rect(0, 0, ra.Width, ra.Height));
         if (rect.Width <= 0 || rect.Height <= 0)
         {

@@ -321,7 +321,14 @@ public sealed class SmartSkillTests
         Assert.Equal(0.38, hint.Value.Y, 3);
 
         Assert.Null(AutoFightSkill.ResolveTrackerHint(new TrackerObservation("追踪", 10, null, 0.5)));
+        Assert.Null(AutoFightSkill.ResolveTrackerHint(new TrackerObservation("追踪", 10, double.NaN, 0.5)));
         Assert.Null(AutoFightSkill.ResolveTrackerHint(null));
+
+        // 越界坐标钳制到 0~1
+        var clamped = AutoFightSkill.ResolveTrackerHint(new TrackerObservation("追踪", 10, 1.4, -0.2));
+        Assert.NotNull(clamped);
+        Assert.Equal(1.0, clamped!.Value.X, 3);
+        Assert.Equal(0.0, clamped.Value.Y, 3);
     }
 
     [Fact]
@@ -349,5 +356,19 @@ public sealed class SmartSkillTests
         Assert.True(AutoFightSkill.NeedsMarkerDrivenApproach(new TrackerObservation("危险运输现象 摧毁史莱姆气球 0/1", null, 0.5, 0.3), escort));
         Assert.True(AutoFightSkill.NeedsMarkerDrivenApproach(new TrackerObservation("摧毁史莱姆气球 中断挑战", null, null, null), null));
         Assert.False(AutoFightSkill.NeedsMarkerDrivenApproach(new TrackerObservation("消灭所有魔物 0/5", 15, 0.5, 0.3), null));
+        // 固定场地挑战标记消失后按普通战斗处理，不再强制贴近循环
+        Assert.False(AutoFightSkill.NeedsMarkerDrivenApproach(new TrackerObservation("击退所有敌人 中断挑战", null, null, null), null));
+        Assert.True(AutoFightSkill.NeedsMarkerDrivenApproach(new TrackerObservation("击退所有敌人 中断挑战", null, 0.5, 0.3), null));
+    }
+
+    [Theory]
+    [InlineData("摧毁史莱姆气球 0/1", true)]
+    [InlineData("危险运输现象", true)]
+    [InlineData("消灭所有魔物 0/5", false)]
+    [InlineData("击退所有敌人 中断挑战", false)]
+    [InlineData(null, false)]
+    public void TrackerReader_IsPursuitChallenge_DetectsMovingTargets(string? text, bool expected)
+    {
+        Assert.Equal(expected, TrackerReader.IsPursuitChallenge(text));
     }
 }

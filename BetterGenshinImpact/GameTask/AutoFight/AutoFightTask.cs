@@ -559,7 +559,7 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
             {
                 try
                 {
-                    await AvatarRecognition.ContinuousTargetingLoopAsync(_runtime, targetingCts.Token, () => !AutoFightTask.FightStatusFlag, _taskParam.TargetHintProvider);
+                    await AvatarRecognition.ContinuousTargetingLoopAsync(_runtime, targetingCts.Token, () => !AutoFightTask.FightStatusFlag, _taskParam.TargetHintProvider, _taskParam.StrictTargetHint);
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception e)

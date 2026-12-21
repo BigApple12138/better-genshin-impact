@@ -88,6 +88,21 @@ public sealed class SmartFallbackPolicyTests
     }
 
     [Fact]
+    public void Decide_ChallengeMarkerVisibleAt15m_WalksInsteadOfFightingInPlace()
+    {
+        // 挑战标记仍可见且距离 15m 时，不能因 ≤22m 就原地进入自动战斗，必须先朝标记贴近
+        var obs = MakeObservation(
+            SmartUiState.MainUi,
+            new TrackerObservation("摧毁史莱姆气球 中断挑战", 15, 0.5, 0.3));
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("walk_toward_objective", decision!.Tool);
+        Assert.True(decision.Args["sprint"]!.Value<bool>());
+    }
+
+    [Fact]
     public void Decide_ActiveTimedChallenge_SprintsAndDoesNotTeleportOrInteract()
     {
         // 限时挑战倒计时期间禁止传送和误按路边 F，行走时自动开启冲刺
