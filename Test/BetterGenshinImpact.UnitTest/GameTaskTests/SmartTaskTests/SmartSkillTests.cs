@@ -336,5 +336,18 @@ public sealed class SmartSkillTests
 
         Assert.Equal(0, AvatarRecognition.SelectTargetBarIndex(bars, 900, 450));
         Assert.Equal(1, AvatarRecognition.SelectTargetBarIndex(bars, 900, 450, (360, 220)));
+
+        // 任务提示点在左下而血条都很远：不追无关怪物，返回 -1 让视角继续朝任务标记转向
+        Assert.Equal(-1, AvatarRecognition.SelectTargetBarIndex(bars, 900, 450, (50, 600), maxHintDistance: 300));
+    }
+
+    [Fact]
+    public void AutoFightSkill_NeedsMarkerDrivenApproach_DetectsBalloonAndChallenge()
+    {
+        // 气球/护送/中断挑战一类目标左侧无距离，必须靠标记驱动先贴近再开战
+        var escort = CommissionKnowledgeBase.FindBestMatch(CommissionKnowledgeBase.BuiltinEntries, "危险运输现象");
+        Assert.True(AutoFightSkill.NeedsMarkerDrivenApproach(new TrackerObservation("危险运输现象 摧毁史莱姆气球 0/1", null, 0.5, 0.3), escort));
+        Assert.True(AutoFightSkill.NeedsMarkerDrivenApproach(new TrackerObservation("摧毁史莱姆气球 中断挑战", null, null, null), null));
+        Assert.False(AutoFightSkill.NeedsMarkerDrivenApproach(new TrackerObservation("消灭所有魔物 0/5", 15, 0.5, 0.3), null));
     }
 }

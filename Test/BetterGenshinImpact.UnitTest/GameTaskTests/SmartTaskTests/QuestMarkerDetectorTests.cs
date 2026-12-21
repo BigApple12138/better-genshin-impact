@@ -81,6 +81,20 @@ public sealed class QuestMarkerDetectorTests
     }
 
     [Fact]
+    public void DetectPixelCenter_PurpleDiamondInFrontOfCharacter_IsDetected()
+    {
+        // 角色正前方稍偏左的气球追踪标记（1280x720 下约 543,345）不应被角色屏蔽框误过滤
+        using var frame = CreateFrame();
+        DrawDiamond(frame, 543, 345, 14);
+
+        var center = QuestMarkerDetector.DetectPixelCenter(frame);
+
+        Assert.NotNull(center);
+        Assert.InRange(center!.Value.X, 541, 545);
+        Assert.InRange(center.Value.Y, 343, 347);
+    }
+
+    [Fact]
     public void DetectPixelCenter_PurpleDiamondAboveHorizonCenter_IsStillDetected()
     {
         // 正前方地平线以上（y < 0.40）的真实远距追踪标记不应被角色屏蔽框误杀

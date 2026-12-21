@@ -176,6 +176,13 @@ public sealed class TrackerReader
         {
             markerX = markerCenter.X / (double)ra.Width;
             markerY = markerCenter.Y / (double)ra.Height;
+
+            // 3.1 左侧追踪栏不显示距离时（如“摧毁史莱姆气球 0/1”），读取紫色标记下方的 3D 世界距离（如“26m”），
+            //     否则自动战斗会把远处目标误判为已贴近而原地空放技能
+            if (distance == null)
+            {
+                distance = TryReadMarkerDistance(ra, markerCenter);
+            }
         }
 
         // 4. 文本与标记都未找到视为当前没有追踪信息
@@ -185,6 +192,42 @@ public sealed class TrackerReader
         }
 
         return new TrackerObservation(text, distance, markerX, markerY);
+    }
+
+    /// <summary>
+    /// 读取紫色追踪标记下方显示的 3D 世界距离（形如“26m”）；未识别到时返回 null。
+    /// </summary>
+    /// <param name="ra">整帧截图区域。</param>
+    /// <param name="markerCenter">紫色标记中心像素坐标。</param>
+    /// <returns>距目标的米数；未识别到返回 null。</returns>
+    internal static double? TryReadMarkerDistance(ImageRegion ra, Point markerCenter)
+    {
+        var scale = ra.Height > 0 ? ra.Height / 1080.0 : 1.0;
+        var width = (int)Math.Round(180 * scale);
+        var height = (int)Math.Round(120 * scale);
+        var x = markerCenter.X - width / 2;
+        var y = markerCenter.Y - (int)Math.Round(5 * scale);
+        var rect = new Rect(x, y, width, height).Intersect(new Rect(0, 0, ra.Width, ra.Height));
+        if (rect.Width <= 0 || rect.Height <= 0)
+        {
+            return null;
+        }
+
+        var textRegions = ra.FindMulti(RecognitionObject.Ocr(rect));
+        try
+        {
+            var distanceText = string.Join(" ", textRegions
+                .Select(region => region.Text.Trim())
+                .Where(regionText => regionText.Length > 0));
+            return ParseDistance(distanceText);
+        }
+        finally
+        {
+            foreach (var region in textRegions)
+            {
+                region.Dispose();
+            }
+        }
     }
 
     /// <summary>

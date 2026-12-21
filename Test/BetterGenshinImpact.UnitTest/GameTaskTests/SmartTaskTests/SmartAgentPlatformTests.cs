@@ -714,7 +714,8 @@ public sealed class SmartAgentPlatformTests
         Assert.False(WalkTowardObjectiveSkill.IsInsideObjectiveArea(new TrackerObservation("消灭所有魔物 0/8 48m", 48, null, null)));
         // 挑战进行中但紫色标记仍可见（如移动中的史莱姆气球）时不能判定已在圈内，必须继续追着标记走
         Assert.False(WalkTowardObjectiveSkill.IsInsideObjectiveArea(new TrackerObservation("摧毁史莱姆气球 中断挑战", null, 0.5, 0.4)));
-        Assert.True(WalkTowardObjectiveSkill.IsInsideObjectiveArea(new TrackerObservation("摧毁史莱姆气球 中断挑战", null, null, null)));
+        // 挑战进行中标记缺失属于检测漏帧，不能判定为已进圈而停止追击气球
+        Assert.False(WalkTowardObjectiveSkill.IsInsideObjectiveArea(new TrackerObservation("摧毁史莱姆气球 中断挑战", null, null, null)));
         Assert.False(WalkTowardObjectiveSkill.IsInsideObjectiveArea(null));
     }
 }

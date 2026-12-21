@@ -38,7 +38,7 @@ public sealed class AutoFightSkill : ISmartSkill
     /// <summary>
     /// 拆哨塔/追击气球等非主动拉仇恨目标的战前贴近距离阈值（米）。
     /// </summary>
-    private const double CloseApproachDistanceMeters = 10.0;
+    private const double CloseApproachDistanceMeters = 8.0;
 
     /// <summary>
     /// 单次监控战斗分片时长（秒）：常规 20 秒，拆塔/追气球 14 秒以便高频跟进移动目标。
@@ -81,23 +81,31 @@ public sealed class AutoFightSkill : ISmartSkill
         ArgumentNullException.ThrowIfNull(session);
 
         var totalSeconds = SmartArgumentReader.Int(args, "seconds", MinSeconds, MaxSeconds, DefaultSeconds);
-        var needsCloseApproach = session.ActiveCommissionKnowledge?.NeedsCloseApproach == true
-                                 || session.ActiveCommissionKnowledge?.Category is CommissionCategory.DestroyStructure
-                                     or CommissionCategory.Escort;
-        var approachThreshold = needsCloseApproach ? CloseApproachDistanceMeters : DefaultApproachDistanceMeters;
-        var sliceSeconds = needsCloseApproach ? CloseApproachSliceSeconds : DefaultSliceSeconds;
         var tracker = new TrackerReader();
 
         try
         {
             ct.ThrowIfCancellationRequested();
 
-            // 1. 战前距离门控：距离目标过远时先自动冲刺贴近，避免 20~25m 外原地把全队技能全交完
+            // 1. 战前距离门控：距离目标过远时先自动冲刺贴近，避免 20~25m 外原地把全队技能全交完；
+            //    气球/护送/拆塔挑战需要贴身（≤8m）才能命中移动目标，最多自动贴近 3 次（每次 4 秒）
             var preTracker = ReadTrackerSafe(runtime, tracker, session);
-            if (ShouldPreApproach(preTracker?.DistanceMeters, approachThreshold))
+            var needsCloseApproach = NeedsMarkerDrivenApproach(preTracker, session.ActiveCommissionKnowledge);
+            var markerVisible = preTracker?.MarkerXNormalized != null;
+            var approachThreshold = needsCloseApproach ? CloseApproachDistanceMeters : DefaultApproachDistanceMeters;
+            var sliceSeconds = needsCloseApproach ? CloseApproachSliceSeconds : DefaultSliceSeconds;
+            var approachAttempts = 0;
+            while (approachAttempts < 3
+                   && (ShouldPreApproach(preTracker?.DistanceMeters, approachThreshold)
+                       || (needsCloseApproach && markerVisible && preTracker?.DistanceMeters == null)))
             {
-                TaskControl.Logger.LogInformation("智能委托：当前距目标 {Dist:0.#}m（阈值 {Threshold:0.#}m），先自动贴近再开战",
-                    preTracker!.DistanceMeters!.Value, approachThreshold);
+                approachAttempts++;
+                TaskControl.Logger.LogInformation(
+                    "智能委托：开战前贴近目标（距离 {Dist}，标记可见={Marker}，第 {Count} 次，阈值 {Threshold:0.#}m）",
+                    preTracker?.DistanceMeters is { } dist ? $"{dist:0.#}m" : "未知",
+                    markerVisible,
+                    approachAttempts,
+                    approachThreshold);
                 var approachResult = await new WalkTowardObjectiveSkill().ExecuteAsync(
                     runtime,
                     config,
@@ -111,13 +119,18 @@ public sealed class AutoFightSkill : ISmartSkill
                         $"目标距离过远且靠近途中地形受阻：{approachResult.Message}");
                 }
 
-                // 若靠近后仍离目标 >24m，说明中间距离还很长，先交回导航而不是原地空挥技能
-                var afterApproach = ReadTrackerSafe(runtime, tracker, session);
-                if (afterApproach?.DistanceMeters is { } distAfter && distAfter > 24.0)
-                {
-                    return new SmartToolResult(false, "too_far",
-                        $"靠近后距目标仍有 {distAfter:0.#}m，暂不原地交技能，请先继续移动或切换更近的传送点");
-                }
+                await Task.Delay(300, ct).ConfigureAwait(false);
+                preTracker = ReadTrackerSafe(runtime, tracker, session);
+                needsCloseApproach = needsCloseApproach || NeedsMarkerDrivenApproach(preTracker, session.ActiveCommissionKnowledge);
+                markerVisible = preTracker?.MarkerXNormalized != null;
+            }
+
+            // 若贴近后仍明显超过阈值，说明中间距离还很长，先交回导航而不是原地空挥技能
+            var maxEngageDistance = needsCloseApproach ? approachThreshold + 4.0 : 24.0;
+            if (preTracker?.DistanceMeters is { } distAfter && distAfter > maxEngageDistance)
+            {
+                return new SmartToolResult(false, "too_far",
+                    $"靠近后距目标仍有 {distAfter:0.#}m（阈值 {approachThreshold:0.#}m），暂不原地交技能，请先继续移动或贴近目标");
             }
 
             // 2. 自动连招会话准备（复用内存 / 加载 User\AutoComboCache / 自动建树，失败降级自动选择）
@@ -228,7 +241,9 @@ public sealed class AutoFightSkill : ISmartSkill
                 // 挑战进行中（如摧毁史莱姆气球）通常没有距离数字，但屏幕上仍有紫色目标标记：
                 // 只要标记可见就持续追着标记贴近，不能原地反复空挥技能
                 var challengeMarkerVisible = TrackerReader.IsChallengeActive(afterSliceTracker?.Text)
-                                             && afterSliceTracker?.MarkerXNormalized != null;
+                                             && afterSliceTracker?.MarkerXNormalized != null
+                                             && (afterSliceTracker.DistanceMeters is not { } challengeDistance
+                                                 || challengeDistance > approachThreshold);
 
                 if ((needFollowUp || challengeMarkerVisible) && repositionsUsed < MaxAutoRepositions
                     && (totalSeconds - totalWatch.Elapsed.TotalSeconds) >= 10)
@@ -369,6 +384,28 @@ public sealed class AutoFightSkill : ISmartSkill
         }
 
         return (Math.Clamp(x, 0.0, 1.0), Math.Clamp(y, 0.0, 1.0));
+    }
+
+    /// <summary>
+    /// 判断当前目标是否属于必须贴身追击的标记驱动目标（气球、护送、哨塔或进行中的挑战）；
+    /// 此类目标左侧追踪栏常常不显示距离，只能依赖紫色标记下方 3D 距离或直接朝标记行进。
+    /// </summary>
+    internal static bool NeedsMarkerDrivenApproach(TrackerObservation? tracker, CommissionKnowledgeEntry? knowledge)
+    {
+        if (knowledge?.NeedsCloseApproach == true
+            || knowledge?.Category is CommissionCategory.DestroyStructure or CommissionCategory.Escort)
+        {
+            return true;
+        }
+
+        if (TrackerReader.IsChallengeActive(tracker?.Text))
+        {
+            return true;
+        }
+
+        return tracker?.Text is { } text
+               && (text.Contains("气球", StringComparison.Ordinal)
+                   || text.Contains("危险运输", StringComparison.Ordinal));
     }
 
     /// <summary>

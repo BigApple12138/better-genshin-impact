@@ -599,13 +599,17 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     /// <returns>战斗类目标或进行中挑战、无距离且无追踪标记时为 true。</returns>
     internal static bool IsInsideObjectiveArea(TrackerObservation? tracker)
     {
-        return tracker != null
-               && tracker.DistanceMeters == null
+        // 进行中的限时/气球挑战必须始终有追踪标记；标记缺失更可能是检测漏帧，不能判定为已进圈而停止追击
+        if (tracker == null || TrackerReader.IsChallengeActive(tracker.Text))
+        {
+            return false;
+        }
+
+        return tracker.DistanceMeters == null
                && tracker.MarkerXNormalized == null
                && tracker.MarkerYNormalized == null
                && !string.IsNullOrWhiteSpace(tracker.Text)
-               && (CommissionIntentClassifier.Classify(tracker.Text) == CommissionIntent.Combat
-                   || TrackerReader.IsChallengeActive(tracker.Text));
+               && CommissionIntentClassifier.Classify(tracker.Text) == CommissionIntent.Combat;
     }
 
     /// <summary>

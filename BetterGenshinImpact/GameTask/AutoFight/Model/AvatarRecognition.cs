@@ -423,7 +423,8 @@ public static class AvatarRecognition
         IReadOnlyList<(int x, int y, int width, int height)> bars,
         double aimX,
         double aimY,
-        (double X, double Y)? hintPx = null)
+        (double X, double Y)? hintPx = null,
+        double maxHintDistance = double.PositiveInfinity)
     {
         if (bars.Count == 0)
         {
@@ -445,6 +446,12 @@ public static class AvatarRecognition
                 bestScore = score;
                 bestIndex = i;
             }
+        }
+
+        // 有任务提示点时，离提示过远的血条属于无关怪物，宁可返回 -1 让视角继续朝任务标记转向
+        if (hintPx != null && bestScore > maxHintDistance)
+        {
+            return -1;
         }
 
         return bestIndex;
@@ -521,11 +528,15 @@ public static class AvatarRecognition
 
                     bool hasLegendaryBar = valid.Any(b => IsLegendaryBar(b.x, b.y, assetScale));
 
-                    // 2. 血条追踪：存在有效普通血条且无传奇时，朝最近血条方向移动鼠标
-                    if (valid.Count > 0 && !hasLegendaryBar)
+                    // 2. 血条追踪：存在有效普通血条且无传奇时，朝任务提示附近/最近血条方向移动鼠标；
+                    //    若任务标记可见但所有血条都离标记很远，则不追无关怪物，继续朝标记方向转视角
+                    var nearestIndex = valid.Count > 0
+                        ? SelectTargetBarIndex(valid, preAimX, preAimY, hintPx,
+                            hintPx != null ? capture.Width * 0.25 : double.PositiveInfinity)
+                        : -1;
+                    if (nearestIndex >= 0 && !hasLegendaryBar)
                     {
                         lastSeenTargetTime = DateTime.UtcNow;
-                        var nearestIndex = SelectTargetBarIndex(valid, preAimX, preAimY, hintPx);
                         var nearest = valid[nearestIndex];
                         var offsetX = (nearest.x + nearest.width / 2) - preAimX;
                         var offsetY = (nearest.y + nearest.height / 2) - preAimY;

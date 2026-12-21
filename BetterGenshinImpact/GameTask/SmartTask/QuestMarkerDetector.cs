@@ -84,12 +84,12 @@ public static class QuestMarkerDetector
     private const double PartyHudBottomRatio = 0.62;
 
     /// <summary>
-    /// 屏幕中央角色本体区域边界占比（横向 0.42~0.58，纵向 0.40~0.85），
-    /// 用于屏蔽角色紫色发辫、衣物与随身光环，同时保留正前方地平线以上（y &lt; 0.40）的真实远距任务标记。
+    /// 屏幕中央角色下半身区域边界占比（横向 0.46~0.54，纵向 0.52~0.85），
+    /// 用于屏蔽角色紫色服饰与随身光环；收窄范围避免把角色正前方的真实任务标记（如气球 15~26m 标记）误过滤。
     /// </summary>
-    private const double CharacterBodyLeftRatio = 0.42;
-    private const double CharacterBodyRightRatio = 0.58;
-    private const double CharacterBodyTopRatio = 0.40;
+    private const double CharacterBodyLeftRatio = 0.46;
+    private const double CharacterBodyRightRatio = 0.54;
+    private const double CharacterBodyTopRatio = 0.52;
     private const double CharacterBodyBottomRatio = 0.85;
 
     /// <summary>
