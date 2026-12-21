@@ -157,6 +157,70 @@ public sealed class PuloniaLegacyStateMigrationTests : IDisposable
         Assert.NotEmpty(Directory.GetFiles(Path.GetDirectoryName(statePath)!, "state.json.legacy-*"));
     }
 
+    /// <summary>旧 schema 4 计划应移除资源版本字段，并把旧战斗参数映射到新的 combat 设置。</summary>
+    [Fact]
+    public void ReadPlan_LegacySchema4_MigratesResourceVersionAndCombatParams()
+    {
+        const string legacyPlan = """
+        {
+          "id": "pln_legacy",
+          "schema_version": 4,
+          "revision": 1,
+          "name": "旧计划",
+          "description": null,
+          "purpose": 0,
+          "root_task": {
+            "id": "tsk_root",
+            "name": "根分组",
+            "task_type": "group",
+            "path": null,
+            "resource_version": null,
+            "is_enabled": true,
+            "parameters": {},
+            "settings": {},
+            "children": [
+              {
+                "id": "tsk_resin",
+                "name": "体力计划",
+                "task_type": "solo.resin_plan",
+                "path": null,
+                "resource_version": null,
+                "is_enabled": true,
+                "parameters": {
+                  "domain": {
+                    "enabled": true,
+                    "param": {
+                      "resource_version": null,
+                      "combat_strategy_path": "自动连招（实验）",
+                      "party_name": "国家队"
+                    }
+                  }
+                },
+                "settings": {},
+                "children": [],
+                "policy": {},
+                "source": null
+              }
+            ],
+            "policy": {},
+            "source": null
+          },
+          "triggers": [],
+          "account_id": null
+        }
+        """;
+
+        var plan = PuloniaTaskJson.ReadPlan(legacyPlan);
+
+        Assert.Equal(PuloniaTaskPlan.CurrentSchemaVersion, plan.SchemaVersion);
+        var resin = Assert.Single(plan.RootTask.Children);
+        var domain = (Newtonsoft.Json.Linq.JObject)resin.Parameters["domain"]!["param"]!;
+        Assert.Null(domain["resource_version"]);
+        Assert.Null(domain["combat_strategy_path"]);
+        Assert.Equal("自动连招（实验）", domain["combat"]!["strategy"]!.ToString());
+        Assert.Equal("国家队", domain["combat"]!["party_name"]!.ToString());
+    }
+
     /// <summary>清理测试临时目录。</summary>
     public void Dispose()
     {

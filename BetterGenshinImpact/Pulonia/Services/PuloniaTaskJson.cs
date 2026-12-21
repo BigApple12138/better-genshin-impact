@@ -19,9 +19,156 @@ public static class PuloniaTaskJson
     /// </summary>
     public static PuloniaTaskPlan ReadPlan(string json)
     {
-        var plan = Read<PuloniaTaskPlan>(json);
+        var token = ReadJObject(json);
+        var version = token.Value<int?>("schema_version");
+        PuloniaTaskPlan plan;
+        if (version == PuloniaTaskPlan.CurrentSchemaVersion)
+        {
+            plan = ToObject<PuloniaTaskPlan>(token, CreateSettings());
+        }
+        else if (version is > 0 and < PuloniaTaskPlan.CurrentSchemaVersion)
+        {
+            MigrateLegacyPlan(token);
+            plan = ToObject<PuloniaTaskPlan>(token, CreateSettings());
+            plan.SchemaVersion = PuloniaTaskPlan.CurrentSchemaVersion;
+        }
+        else
+        {
+            throw new PuloniaTaskValidationException("plan",
+                $"不支持任务计划格式版本 {version}，当前支持版本 {PuloniaTaskPlan.CurrentSchemaVersion}。");
+        }
         PuloniaTaskValidator.ValidatePlan(plan);
         return plan;
+    }
+
+    /// <summary>
+    /// 将旧版本任务计划迁移到当前结构：移除资源版本字段，并把旧战斗参数映射为新的 combat 设置。
+    /// </summary>
+    private static void MigrateLegacyPlan(JObject token)
+    {
+        if (token["root_task"] is JObject root)
+            MigrateLegacyTask(root);
+        token["schema_version"] = PuloniaTaskPlan.CurrentSchemaVersion;
+    }
+
+    /// <summary>
+    /// 递归迁移任务树中的单节点及其子节点。
+    /// </summary>
+    private static void MigrateLegacyTask(JObject task)
+    {
+        // 版本 5 删除资源版本字段
+        task.Remove("resource_version");
+        if (task["source"] is JObject source)
+            source.Remove("version");
+        if (task["resource"] is JObject resource)
+            resource.Remove("approved_revision");
+
+        // 版本 6 把队伍/策略/打法合并进 combat 对象
+        if (task["parameters"] is JObject parameters)
+            MigrateLegacyCombatParameters(parameters);
+
+        if (task["children"] is JArray children)
+        {
+            foreach (var child in children.OfType<JObject>())
+                MigrateLegacyTask(child);
+        }
+    }
+
+    /// <summary>
+    /// 递归迁移任务参数中的旧战斗字段（含体力计划等组合任务的嵌套 param）。
+    /// </summary>
+    private static void MigrateLegacyCombatParameters(JObject parameters)
+    {
+        parameters.Remove("resource_version");
+        var hasLegacyCombatField = parameters.ContainsKey("combat_strategy_path")
+            || parameters.ContainsKey("party_name")
+            || parameters.ContainsKey("fight_team_name")
+            || parameters.ContainsKey("strategy_name")
+            || parameters.ContainsKey("combat_script_bag_path")
+            || parameters.ContainsKey("team")
+            || parameters.ContainsKey("fight_config");
+        if (hasLegacyCombatField)
+        {
+            if (parameters["combat"] is not JObject combat)
+            {
+                combat = new JObject();
+                parameters["combat"] = combat;
+            }
+
+            var partyName = FirstNonEmpty(parameters, "party_name", "fight_team_name", "team");
+            if (!string.IsNullOrWhiteSpace(partyName) && string.IsNullOrWhiteSpace(combat.Value<string>("party_name")))
+                combat["party_name"] = partyName;
+
+            var strategy = FirstNonEmpty(parameters, "combat_strategy_path", "strategy_name", "combat_script_bag_path");
+            if (parameters["fight_config"] is JObject fightConfig)
+            {
+                if (string.IsNullOrWhiteSpace(strategy))
+                    strategy = fightConfig.Value<string>("strategy_name");
+                CopyIfMissing(combat, "strategy", strategy);
+                CopyIfMissing(combat, "action_scheduler_by_cd", fightConfig.Value<string>("action_scheduler_by_cd"));
+                CopyIfMissing(combat, "guardian_avatar", fightConfig.Value<string>("guardian_avatar"));
+                if (fightConfig["guardian_avatar_hold"] is { } hold)
+                    CopyIfMissing(combat, "guardian_avatar_hold", hold);
+                if (fightConfig["guardian_combat_skip"] is { } skip)
+                    CopyIfMissing(combat, "guardian_combat_skip", skip);
+                if (fightConfig["burst_enabled"] is { } burst)
+                    CopyIfMissing(combat, "guardian_burst_enabled", burst);
+            }
+            CopyIfMissing(combat, "strategy", strategy);
+
+            parameters.Remove("combat_strategy_path");
+            parameters.Remove("party_name");
+            parameters.Remove("fight_team_name");
+            parameters.Remove("strategy_name");
+            parameters.Remove("combat_script_bag_path");
+            parameters.Remove("team");
+            parameters.Remove("fight_config");
+        }
+
+        foreach (var property in parameters.Properties().ToArray())
+        {
+            if (property.Name == "combat")
+                continue;
+            if (property.Value is JObject child)
+                MigrateLegacyCombatParameters(child);
+            else if (property.Value is JArray array)
+            {
+                foreach (var item in array.OfType<JObject>())
+                    MigrateLegacyCombatParameters(item);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 取第一个非空字符串字段的值。
+    /// </summary>
+    private static string? FirstNonEmpty(JObject obj, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (obj.Value<string?>(name) is { } value && !string.IsNullOrWhiteSpace(value))
+                return value;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 仅在目标字段缺失或为空字符串时写入，避免覆盖新格式里已有的值。
+    /// </summary>
+    private static void CopyIfMissing(JObject target, string name, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || !string.IsNullOrWhiteSpace(target.Value<string?>(name)))
+            return;
+        target[name] = value;
+    }
+
+    /// <summary>
+    /// 仅在目标字段缺失时写入布尔值。
+    /// </summary>
+    private static void CopyIfMissing(JObject target, string name, JToken value)
+    {
+        if (target[name] is null)
+            target[name] = value.DeepClone();
     }
 
     /// <summary>
