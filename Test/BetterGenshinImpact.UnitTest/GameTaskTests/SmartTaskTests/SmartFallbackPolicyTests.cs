@@ -140,6 +140,25 @@ public sealed class SmartFallbackPolicyTests
     }
 
     [Fact]
+    public void Decide_ActiveChallengeWithVisibleMarker_ChasesMarkerInsteadOfFightingInPlace()
+    {
+        // 气球/护送类挑战没有距离数字但紫色标记仍可见时必须先追标记，不能原地 auto_fight
+        var obs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Tracker = new TrackerObservation("摧毁史莱姆气球 中断挑战", null, 0.55, 0.45),
+            LastTool = "read_commissions",
+            LastToolCode = "ok"
+        };
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("walk_toward_objective", decision!.Tool);
+        Assert.True(decision.Args["sprint"]!.Value<bool>());
+    }
+
+    [Fact]
     public void Decide_OtherUiAfterWait_ReturnsReturnMainUi()
     {
         // OtherUi 弹窗等待一次后仍停留在弹窗，应主动 return_main_ui 脱困

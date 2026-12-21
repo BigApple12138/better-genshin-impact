@@ -592,14 +592,17 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
         "追踪栏已不显示距离且屏幕紫色标记消失，说明已进入委托区域圈内（只剩小地图圆圈）；无需再找紫标，请直接 auto_fight 在圈内索敌";
 
     /// <summary>
-    /// 判断是否已进入战斗类委托的区域圈内：追踪文本存在（如“消灭所有魔物 0/8”或“摧毁史莱姆气球 / 中断挑战”）但读不到距离。
+    /// 判断是否已进入战斗类委托的区域圈内：追踪文本存在（如“消灭所有魔物 0/8”或“摧毁史莱姆气球 / 中断挑战”）、
+    /// 读不到距离，并且屏幕上的紫色追踪标记也已消失；若标记仍可见（如移动中的史莱姆气球），必须继续追着标记走。
     /// </summary>
     /// <param name="tracker">追踪观察结果。</param>
-    /// <returns>战斗类目标或进行中挑战且无距离时为 true。</returns>
+    /// <returns>战斗类目标或进行中挑战、无距离且无追踪标记时为 true。</returns>
     internal static bool IsInsideObjectiveArea(TrackerObservation? tracker)
     {
         return tracker != null
                && tracker.DistanceMeters == null
+               && tracker.MarkerXNormalized == null
+               && tracker.MarkerYNormalized == null
                && !string.IsNullOrWhiteSpace(tracker.Text)
                && (CommissionIntentClassifier.Classify(tracker.Text) == CommissionIntent.Combat
                    || TrackerReader.IsChallengeActive(tracker.Text));

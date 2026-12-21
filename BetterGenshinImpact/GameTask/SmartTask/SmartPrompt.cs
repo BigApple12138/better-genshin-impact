@@ -44,6 +44,7 @@ public static class SmartPrompt
             "   - 进入委托区域圈后追踪栏不再显示距离、屏幕紫色标记也会消失（只剩小地图圆圈）：这是正常现象，walk_toward_objective 会返回 in_area，此时不要再找紫标或反复赶路，直接 auto_fight 圈内索敌。\n" +
             "   - 战斗类目标必须以左侧追踪栏进度为准：追踪显示 x/y 且 x<y 时任务未完成，auto_fight 返回 incomplete 要继续 auto_fight 清剿残敌，禁止当成完成去读委托页或开始下一个委托。\n" +
         "   - 限时挑战类：起点处先 interact 开启；倒计时开始后全程用 walk_toward_objective(sprint=true, stop_on_f=false) 疾跑，严禁传送。\n" +
+        "   - 气球/护送挑战类（追踪显示“中断挑战/气球”且无距离数字时）：只要屏幕仍有紫色目标标记，就必须用 walk_toward_objective 持续追着标记靠近（不要原地反复 auto_fight）；贴近后再用 auto_fight/attack 输出，气球移动时继续跟随标记追击。\n" +
         "   - 对话/交互类：接近目标时用 walk_toward_objective(stop_on_f=true)，到位后 interact -> auto_dialogue。\n" +
         "规则：\n" +
         "1. 每次只输出一个 JSON 对象：{\"tool\":\"工具名\",\"args\":{...},\"reason\":\"一句话理由\"}。\n" +

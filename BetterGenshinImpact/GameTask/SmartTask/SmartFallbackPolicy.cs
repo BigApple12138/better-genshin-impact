@@ -57,11 +57,18 @@ public static class SmartFallbackPolicy
         var fightJustTimedOut = obs.LastTool == "auto_fight" && obs.LastToolCode == "timeout";
         if (intent == CommissionIntent.Combat && !fightJustTimedOut)
         {
+            // 追踪标记仍可见的“进行中挑战”（例如移动中的史莱姆气球没有距离数字）必须先朝标记走过去；
+            // 普通战斗委托进入区域后即使标记仍可见也可直接开战，只有挑战态才强制先追标记
+            var markerVisible = obs.Tracker?.MarkerXNormalized != null;
+            var chaseMarkerFirst = markerVisible && TrackerReader.IsChallengeActive(obs.Tracker?.Text);
+            var walkedToObjective = obs.LastTool == "walk_toward_objective"
+                && obs.LastToolCode is "arrived" or "lost_marker" or "in_area";
             var closeEnoughToFight = distance is <= CombatEngageDistanceMeters
-                || (distance == null && (CommissionIntentClassifier.HasActiveCombatObjective(obs.Tracker?.Text)
-                    || obs.Tracker?.MarkerXNormalized == null
-                    || (obs.LastTool == "walk_toward_objective"
-                        && obs.LastToolCode is "arrived" or "lost_marker")));
+                || (distance == null
+                    && !chaseMarkerFirst
+                    && (walkedToObjective
+                        || CommissionIntentClassifier.HasActiveCombatObjective(obs.Tracker?.Text)
+                        || !markerVisible));
             if (closeEnoughToFight)
             {
                 return new SmartDecision(
@@ -95,7 +102,9 @@ public static class SmartFallbackPolicy
         if (obs.Tracker?.MarkerXNormalized != null)
         {
             var walkArgs = new JObject { ["seconds"] = 8 };
-            if (intent == CommissionIntent.TimedChallenge || distance > AutoSprintDistanceMeters)
+            if (intent == CommissionIntent.TimedChallenge
+                || distance > AutoSprintDistanceMeters
+                || TrackerReader.IsChallengeActive(obs.Tracker?.Text))
             {
                 walkArgs["sprint"] = true;
             }

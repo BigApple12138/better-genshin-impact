@@ -223,7 +223,12 @@ public sealed class AutoFightSkill : ISmartSkill
                     afterSliceTracker?.DistanceMeters,
                     approachThreshold);
 
-                if (needFollowUp && repositionsUsed < MaxAutoRepositions
+                // 挑战进行中（如摧毁史莱姆气球）通常没有距离数字，但屏幕上仍有紫色目标标记：
+                // 只要标记可见就持续追着标记贴近，不能原地反复空挥技能
+                var challengeMarkerVisible = TrackerReader.IsChallengeActive(afterSliceTracker?.Text)
+                                             && afterSliceTracker?.MarkerXNormalized != null;
+
+                if ((needFollowUp || challengeMarkerVisible) && repositionsUsed < MaxAutoRepositions
                     && (totalSeconds - totalWatch.Elapsed.TotalSeconds) >= 10)
                 {
                     repositionsUsed++;
