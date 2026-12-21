@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using BetterGenshinImpact.Core.Script.Repositories;
 
 namespace BetterGenshinImpact.Pulonia.Models;
@@ -23,7 +24,7 @@ public sealed class PuloniaTaskResourceDescriptor
     /// </summary>
     public string FullPath { get; }
 
-    /// <summary>仓库索引资源的固定来源；预览和创建时按需提取。</summary>
+    /// <summary>仓库资源的稳定定位；本地资源为空。预览时按需提取。</summary>
     public ScriptResourceReference? Resource { get; }
 
     /// <summary>
@@ -56,6 +57,12 @@ public sealed class PuloniaTaskResourceDescriptor
     /// </summary>
     public int ChildResourceCount { get; }
 
+    /// <summary>仓库索引中的标签，例如“战斗”“纳西妲”；目录和本地资源为空。</summary>
+    public IReadOnlyList<string> Tags { get; init; } = [];
+
+    /// <summary>仓库索引中的说明；JS 项目的第一段是脚本的显示名称，没有说明时为空。</summary>
+    public string Description { get; init; } = string.Empty;
+
     /// <summary>
     /// 搜索使用的组合文本。
     /// </summary>
@@ -82,5 +89,9 @@ public sealed class PuloniaTaskResourceDescriptor
 
     /// <summary>保留资源身份，为已经提取的内容提供本地预览路径。</summary>
     public PuloniaTaskResourceDescriptor WithFullPath(string path) => new(DisplayName, RelativePath, path,
-        Location, IsDirectory, IsRootDirectory, Size, LastWriteTime, ChildResourceCount, Resource);
+        Location, IsDirectory, IsRootDirectory, Size, LastWriteTime, ChildResourceCount, Resource)
+    {
+        Tags = Tags,
+        Description = Description
+    };
 }
