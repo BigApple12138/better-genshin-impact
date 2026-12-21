@@ -424,9 +424,20 @@ public sealed class SmartAgentLoop
             //     仅在主界面且非限时挑战倒计时中执行，避免打断对话或破坏限时挑战
             var keyToolFinished = lastResult?.Success == true
                 && decision.Tool is "auto_dialogue" or "auto_fight";
-            var activelyTraveling = decision.Tool is "walk_toward_objective" or "teleport_near_objective" or "press_key"
-                && observation.Tracker?.DistanceMeters is > 10.0;
+            var activelyTraveling = lastResult?.Success == true
+                && decision.Tool is "walk_toward_objective" or "teleport_near_objective" or "press_key"
+                && observation.Tracker?.DistanceMeters is > 10.0
+                && stepsSinceVerification < VerificationIntervalSteps * 2;
+            // 战斗类目标进度未满（如 7/8）或挑战进行中（如“摧毁史莱姆气球 / P 中断挑战”）时不打开委托页校验：
+            // F1 会打断战斗/挑战，且留下菜单残留导致后续开战失败
+            var fightingUnfinished = (TrackerReader.IsCombatProgressIncomplete(observation.Tracker)
+                                      || TrackerReader.IsChallengeActive(observation.Tracker?.Text))
+                                     && stepsSinceVerification < VerificationIntervalSteps * 3;
             if (!keyToolFinished && (activelyTraveling || stepsSinceVerification < VerificationIntervalSteps))
+            {
+                continue;
+            }
+            if (fightingUnfinished)
             {
                 continue;
             }

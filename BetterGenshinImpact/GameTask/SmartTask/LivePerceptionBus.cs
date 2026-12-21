@@ -100,6 +100,9 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
         _logger = logger;
     }
 
+    private readonly SemaphoreSlim _captureGate = new(1, 1);
+    private int _nonMainUiConsecutiveCount;
+
     /// <summary>
     /// 仅供单元测试使用：不启动后台截屏线程，仅验证原子快照发布与过期判断逻辑。
     /// </summary>
@@ -138,19 +141,30 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
         {
             try
             {
-                using var ra = runtime.CaptureToRectArea();
-                var uiState = GameObserver.DetectUiState(ra);
-                var hasF = false;
-                double? markerX = null;
-                var width = ra.Width;
-
-                if (uiState == SmartUiState.MainUi)
+                if (await _captureGate.WaitAsync(50, ct).ConfigureAwait(false))
                 {
-                    hasF = Bv.FindF(ra);
-                    markerX = QuestMarkerDetector.FindPixelCenter(ra)?.X;
+                    try
+                    {
+                        using var ra = runtime.CaptureToRectArea();
+                        var uiState = GameObserver.DetectUiState(ra);
+                        var hasF = false;
+                        double? markerX = null;
+                        var width = ra.Width;
+
+                        if (uiState == SmartUiState.MainUi)
+                        {
+                            hasF = Bv.FindF(ra);
+                            markerX = QuestMarkerDetector.FindPixelCenter(ra)?.X;
+                        }
+
+                        PublishVisionUpdate(uiState, hasF, markerX, width, DateTimeOffset.UtcNow);
+                    }
+                    finally
+                    {
+                        _captureGate.Release();
+                    }
                 }
 
-                PublishVisionUpdate(uiState, hasF, markerX, width, DateTimeOffset.UtcNow);
                 await Task.Delay(VisionLoopIntervalMs, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -185,21 +199,29 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                     continue;
                 }
 
-                using var ra = runtime.CaptureToRectArea();
-                if (!Bv.IsInMainUi(ra))
+                if (await _captureGate.WaitAsync(120, ct).ConfigureAwait(false))
                 {
-                    await Task.Delay(OcrLoopIntervalMs, ct).ConfigureAwait(false);
-                    continue;
+                    try
+                    {
+                        using var ra = runtime.CaptureToRectArea();
+                        if (Bv.IsInMainUi(ra))
+                        {
+                            var trackerObs = _tracker.Read(ra);
+                            var playerCoord = GameObserver.TryLocatePlayer(ra, config);
+                            if (playerCoord != null)
+                            {
+                                _session.LastPlayerPosition = playerCoord;
+                            }
+
+                            PublishOcrUpdate(trackerObs, playerCoord, DateTimeOffset.UtcNow);
+                        }
+                    }
+                    finally
+                    {
+                        _captureGate.Release();
+                    }
                 }
 
-                var trackerObs = _tracker.Read(ra);
-                var playerCoord = GameObserver.TryLocatePlayer(ra, config);
-                if (playerCoord != null)
-                {
-                    _session.LastPlayerPosition = playerCoord;
-                }
-
-                PublishOcrUpdate(trackerObs, playerCoord, DateTimeOffset.UtcNow);
                 await Task.Delay(OcrLoopIntervalMs, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -219,7 +241,8 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// 原子合并视觉快环更新（内部保留最新 OCR 追踪与坐标；离开主界面时清空过时 F/标记）。
+    /// 原子合并视觉快环更新：单帧 Unknown 波动（如技能特效遮挡派蒙）保留最新 OCR 追踪，
+    /// 明确离开主界面或连续 3 帧 Unknown 时同步清空 Tracker 与 OcrUpdatedUtc，杜绝“新鲜的 null”。
     /// </summary>
     internal void PublishVisionUpdate(
         SmartUiState uiState,
@@ -232,14 +255,32 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
         {
             var prev = _latest;
             var seq = Interlocked.Increment(ref _frameSeq);
-            var keepMainUiData = uiState == SmartUiState.MainUi;
+            var isMainUi = uiState == SmartUiState.MainUi;
+            bool shouldClearOcr;
+            if (isMainUi)
+            {
+                _nonMainUiConsecutiveCount = 0;
+                shouldClearOcr = false;
+            }
+            else if (uiState == SmartUiState.Unknown)
+            {
+                _nonMainUiConsecutiveCount++;
+                shouldClearOcr = _nonMainUiConsecutiveCount >= 3;
+            }
+            else
+            {
+                _nonMainUiConsecutiveCount = 3;
+                shouldClearOcr = true;
+            }
+
             var next = prev with
             {
                 UiState = uiState,
-                InteractionPromptVisible = keepMainUiData && interactionPromptVisible,
-                MarkerCenterX = keepMainUiData ? markerCenterX : null,
+                InteractionPromptVisible = isMainUi && interactionPromptVisible,
+                MarkerCenterX = isMainUi ? markerCenterX : null,
                 FrameWidth = frameWidth > 0 ? frameWidth : prev.FrameWidth,
-                Tracker = keepMainUiData ? prev.Tracker : null,
+                Tracker = shouldClearOcr ? null : prev.Tracker,
+                OcrUpdatedUtc = shouldClearOcr ? DateTimeOffset.MinValue : prev.OcrUpdatedUtc,
                 VisionUpdatedUtc = nowUtc,
                 FrameSequence = seq
             };
@@ -267,7 +308,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
             {
                 Tracker = tracker,
                 PlayerPosition = playerPosition ?? prev.PlayerPosition,
-                OcrUpdatedUtc = nowUtc
+                OcrUpdatedUtc = tracker != null ? nowUtc : prev.OcrUpdatedUtc
             };
             Volatile.Write(ref _latest, next);
         }

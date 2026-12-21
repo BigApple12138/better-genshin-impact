@@ -85,7 +85,10 @@ public sealed class GameObserver
         if (observation.UiState == SmartUiState.MainUi)
         {
             var live = session.PerceptionBus?.Latest;
-            var useLiveOcr = live != null && live.UiState == SmartUiState.MainUi && live.IsOcrFresh(TimeSpan.FromMilliseconds(900));
+            var useLiveOcr = live != null
+                             && live.UiState == SmartUiState.MainUi
+                             && live.IsOcrFresh(TimeSpan.FromMilliseconds(2500))
+                             && live.Tracker != null;
 
             observation.Tracker = useLiveOcr ? live!.Tracker : _tracker.Read(ra);
             observation.InteractionPromptVisible = Bv.FindF(ra);

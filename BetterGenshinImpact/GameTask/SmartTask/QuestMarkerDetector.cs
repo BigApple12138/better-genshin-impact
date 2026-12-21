@@ -41,6 +41,11 @@ public static class QuestMarkerDetector
     private const double MinFillRatio = 0.35;
 
     /// <summary>
+    /// 标记轮廓面积与外接矩形面积最大占比：标准菱形约 0.50，圆形大招图标约 0.785，加设上限以过滤圆形/实心色块。
+    /// </summary>
+    private const double MaxFillRatio = 0.68;
+
+    /// <summary>
     /// 外接矩形最小宽高比（逼近正方形菱形，过滤竖长辫子/横长特效）。
     /// </summary>
     private const double MinAspect = 0.68;
@@ -70,6 +75,13 @@ public static class QuestMarkerDetector
     /// 右侧队伍/技能 HUD 起始宽度占比。
     /// </summary>
     private const double RightHudLeftRatio = 0.88;
+
+    /// <summary>
+    /// 右侧队伍栏及其左侧元素爆发图标区域边界占比（覆盖 4 人队伍名字左侧的大招图标），避免误杀右下角真实任务标记。
+    /// </summary>
+    private const double PartyHudLeftRatio = 0.77;
+    private const double PartyHudTopRatio = 0.15;
+    private const double PartyHudBottomRatio = 0.62;
 
     /// <summary>
     /// 屏幕中央角色本体区域边界占比（横向 0.42~0.58，纵向 0.40~0.85），
@@ -144,7 +156,8 @@ public static class QuestMarkerDetector
                 continue;
             }
             var area = Cv2.ContourArea(contour);
-            if (area < minArea || area / (rect.Width * (double)rect.Height) < MinFillRatio)
+            var fillRatio = area / (rect.Width * (double)rect.Height);
+            if (area < minArea || fillRatio < MinFillRatio || fillRatio > MaxFillRatio)
             {
                 continue;
             }
@@ -157,6 +170,12 @@ public static class QuestMarkerDetector
                 continue;
             }
             if (cy < height * TopHudHeightRatio || cy > height * BottomHudTopRatio || cx > width * RightHudLeftRatio)
+            {
+                continue;
+            }
+            // 排除右侧 4 人队伍栏及左侧元素爆发图标区域，防止八重神子/雷电将军等紫色大招图标误当成追踪标记
+            if (cx >= width * PartyHudLeftRatio
+                && cy >= height * PartyHudTopRatio && cy <= height * PartyHudBottomRatio)
             {
                 continue;
             }

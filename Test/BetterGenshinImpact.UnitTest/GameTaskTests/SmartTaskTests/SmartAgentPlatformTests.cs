@@ -612,10 +612,18 @@ public sealed class SmartAgentPlatformTests
         Assert.True(snap.IsVisionFresh(TimeSpan.FromSeconds(1), now));
         Assert.True(snap.IsOcrFresh(TimeSpan.FromSeconds(1), now));
 
+        // 单帧 Unknown 波动（如技能特效遮挡派蒙）应保留已有 OCR 追踪，避免误清空
+        bus.PublishVisionUpdate(SmartUiState.Unknown, false, null, 1920, now);
+        Assert.Equal(46, bus.Latest.Tracker?.DistanceMeters);
+        Assert.True(bus.Latest.IsOcrFresh(TimeSpan.FromSeconds(1), now));
+
+        // 明确切到对话界面时同步清空 Tracker 与 OcrUpdatedUtc，杜绝“新鲜的 null”
         bus.PublishVisionUpdate(SmartUiState.Talk, true, 960, 1920, now);
         Assert.Equal(SmartUiState.Talk, bus.Latest.UiState);
         Assert.False(bus.Latest.InteractionPromptVisible);
         Assert.Null(bus.Latest.MarkerCenterX);
+        Assert.Null(bus.Latest.Tracker);
+        Assert.False(bus.Latest.IsOcrFresh(TimeSpan.FromSeconds(1), now));
 
         // 2. 候选传送点优先过滤秘境，保留大世界锚点与七天神像
         var rawPoints = new[]
@@ -627,10 +635,11 @@ public sealed class SmartAgentPlatformTests
         var filtered = TeleportNearObjectiveSkill.FilterOverworldWaypoints(rawPoints, 5);
         Assert.Equal(["wp1", "g1"], filtered.Select(p => p.Id).ToArray());
 
-        // 3. 下坡紫标短暂沉底但距离仍在缩短时保持前进，不急停报 lost_marker
-        Assert.True(WalkTowardObjectiveSkill.ShouldKeepRunningWhenMarkerBrieflyLost(true, 500, 189, 173));
-        Assert.False(WalkTowardObjectiveSkill.ShouldKeepRunningWhenMarkerBrieflyLost(true, 3000, 189, 173));
-        Assert.False(WalkTowardObjectiveSkill.ShouldKeepRunningWhenMarkerBrieflyLost(false, 500, 189, 173));
+        // 3. 下坡紫标短暂沉底但距离未反增时短时续跑；超时或距离拉大（跑过头）立即停步
+        Assert.True(WalkTowardObjectiveSkill.ShouldKeepRunningWhenMarkerBrieflyLost(true, 500, 189, 173, 173));
+        Assert.False(WalkTowardObjectiveSkill.ShouldKeepRunningWhenMarkerBrieflyLost(true, 1900, 189, 173, 173));
+        Assert.False(WalkTowardObjectiveSkill.ShouldKeepRunningWhenMarkerBrieflyLost(true, 500, 189, 178, 173));
+        Assert.False(WalkTowardObjectiveSkill.ShouldKeepRunningWhenMarkerBrieflyLost(false, 500, 189, 173, 173));
     }
 
     [Fact]
@@ -657,5 +666,52 @@ public sealed class SmartAgentPlatformTests
         // 确认读到距离且几乎没有缩短（100m -> 100m）时才标记为受阻
         WalkTowardObjectiveSkill.MarkCurrentTeleportBlockedAndBuildHint(session, 100, 100);
         Assert.Contains("tp1", session.FailedTeleportIds);
+    }
+
+    /// <summary>
+    /// 追踪进度解析：取首个 “已完成/总数”，总数为 0 或缺失视为无进度。
+    /// </summary>
+    [Theory]
+    [InlineData("丘丘人的一小步 消灭所有魔物 3/8", 3, 8)]
+    [InlineData("消灭所有魔物7/8", 7, 8)]
+    [InlineData("消灭所有魔物 8 / 8", 8, 8)]
+    public void TrackerReader_ParseProgress_ReadsCurrentAndTotal(string text, int current, int total)
+    {
+        Assert.Equal((current, total), TrackerReader.ParseProgress(text));
+    }
+
+    /// <summary>
+    /// 没有进度或总数为 0 时不返回进度。
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("前往目标 394m")]
+    [InlineData("进度 0/0")]
+    public void TrackerReader_ParseProgress_ReturnsNullWhenMissing(string? text)
+    {
+        Assert.Null(TrackerReader.ParseProgress(text));
+    }
+
+    /// <summary>
+    /// 战斗类目标进度未满时视为未完成；满进度或非战斗类不算。
+    /// </summary>
+    [Fact]
+    public void TrackerReader_IsCombatProgressIncomplete_OnlyForUnfinishedCombat()
+    {
+        Assert.True(TrackerReader.IsCombatProgressIncomplete(new TrackerObservation("丘丘人的一小步 消灭所有魔物 7/8", null, null, null)));
+        Assert.False(TrackerReader.IsCombatProgressIncomplete(new TrackerObservation("丘丘人的一小步 消灭所有魔物 8/8", null, null, null)));
+        Assert.False(TrackerReader.IsCombatProgressIncomplete(null));
+    }
+
+    /// <summary>
+    /// 进入委托区域圈后追踪栏无距离：战斗类判定为已在圈内；有距离则不是。
+    /// </summary>
+    [Fact]
+    public void WalkTowardObjective_IsInsideObjectiveArea_RequiresCombatTextWithoutDistance()
+    {
+        Assert.True(WalkTowardObjectiveSkill.IsInsideObjectiveArea(new TrackerObservation("消灭所有魔物 0/8", null, null, null)));
+        Assert.False(WalkTowardObjectiveSkill.IsInsideObjectiveArea(new TrackerObservation("消灭所有魔物 0/8 48m", 48, null, null)));
+        Assert.False(WalkTowardObjectiveSkill.IsInsideObjectiveArea(null));
     }
 }

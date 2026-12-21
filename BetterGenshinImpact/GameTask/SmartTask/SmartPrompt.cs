@@ -41,6 +41,8 @@ public static class SmartPrompt
         "   - 若 walk_toward_objective 返回 terrain_blocked（或小地图显示前方隔河/悬崖），严禁继续盲目直线 walk_toward_objective！优先根据截图小地图道路方向，调用 teleport_near_objective(candidate_index=下一个未失败的候选序号) 换同岸/高处传送点，或用 press_key 沿桥/大路绕行。\n" +
         "C. 按类型执行：\n" +
         "   - 战斗/拆塔/护送类：接近目标（≤15m）或画面已见敌人/哨塔时再调用 auto_fight，严禁 25m 外原地空放技能或在怪堆里按 F 捡掉落物；auto_fight 返回 too_far 或 reposition_needed 时先靠近再打。\n" +
+            "   - 进入委托区域圈后追踪栏不再显示距离、屏幕紫色标记也会消失（只剩小地图圆圈）：这是正常现象，walk_toward_objective 会返回 in_area，此时不要再找紫标或反复赶路，直接 auto_fight 圈内索敌。\n" +
+            "   - 战斗类目标必须以左侧追踪栏进度为准：追踪显示 x/y 且 x<y 时任务未完成，auto_fight 返回 incomplete 要继续 auto_fight 清剿残敌，禁止当成完成去读委托页或开始下一个委托。\n" +
         "   - 限时挑战类：起点处先 interact 开启；倒计时开始后全程用 walk_toward_objective(sprint=true, stop_on_f=false) 疾跑，严禁传送。\n" +
         "   - 对话/交互类：接近目标时用 walk_toward_objective(stop_on_f=true)，到位后 interact -> auto_dialogue。\n" +
         "规则：\n" +

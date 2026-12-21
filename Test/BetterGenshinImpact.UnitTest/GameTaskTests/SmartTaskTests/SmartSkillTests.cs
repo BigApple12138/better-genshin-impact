@@ -1,4 +1,5 @@
 using BetterGenshinImpact.GameTask.AutoSkip;
+using BetterGenshinImpact.GameTask.SmartTask;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
 using OpenCvSharp;
 
@@ -282,5 +283,30 @@ public sealed class SmartSkillTests
     public void WalkTowardObjective_ShouldStopOnF_RespectsFlagAndDistance(bool stopOnF, double? distance, bool expected)
     {
         Assert.Equal(expected, WalkTowardObjectiveSkill.ShouldStopOnF(stopOnF, distance));
+    }
+
+    [Theory]
+    [InlineData("摧毁史莱姆气球 P 中断挑战", true)]
+    [InlineData("中断挑战", true)]
+    [InlineData("消灭所有魔物 3/8", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void TrackerReader_IsChallengeActive_DetectsInterruptPrompt(string? text, bool expected)
+    {
+        Assert.Equal(expected, TrackerReader.IsChallengeActive(text));
+    }
+
+    [Fact]
+    public void AutoFightSkill_ShouldDisableFinishDetect_ProtectsEscortAndBalloonChallenges()
+    {
+        var escort = CommissionKnowledgeBase.FindBestMatch(CommissionKnowledgeBase.BuiltinEntries, "危险运输现象");
+        var combat = CommissionKnowledgeBase.FindBestMatch(CommissionKnowledgeBase.BuiltinEntries, "丘丘人的一小步");
+
+        Assert.NotNull(escort);
+        Assert.Equal(CommissionCategory.Escort, escort!.Category);
+        Assert.True(AutoFightSkill.ShouldDisableFinishDetect(isActiveChallenge: true, knowledge: combat, trackerText: null));
+        Assert.True(AutoFightSkill.ShouldDisableFinishDetect(isActiveChallenge: false, knowledge: escort, trackerText: null));
+        Assert.True(AutoFightSkill.ShouldDisableFinishDetect(isActiveChallenge: false, knowledge: combat, trackerText: "摧毁史莱姆气球"));
+        Assert.False(AutoFightSkill.ShouldDisableFinishDetect(isActiveChallenge: false, knowledge: combat, trackerText: "消灭所有魔物 3/8"));
     }
 }

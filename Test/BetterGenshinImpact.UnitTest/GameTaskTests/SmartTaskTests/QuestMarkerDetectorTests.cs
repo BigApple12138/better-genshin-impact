@@ -95,6 +95,26 @@ public sealed class QuestMarkerDetectorTests
     }
 
     [Fact]
+    public void DetectPixelCenter_PurpleBurstIconInPartyHud_IsIgnored()
+    {
+        // 模拟八重神子紫色大招图标位于右侧队伍栏左侧（x≈0.82, y≈0.48）
+        using var frame = CreateFrame();
+        DrawDiamond(frame, 1050, 345, 14);
+
+        Assert.Null(QuestMarkerDetector.DetectPixelCenter(frame));
+    }
+
+    [Fact]
+    public void DetectPixelCenter_CircularPurpleIconInPlayArea_IsRejectedByMaxFillRatio()
+    {
+        // 尺寸合法但填充率接近圆形（≈0.785 > 0.68）的紫色圆斑应被拒绝
+        using var frame = CreateFrame();
+        Cv2.Circle(frame, new Point(320, 320), 14, MarkerPurpleBgr, -1);
+
+        Assert.Null(QuestMarkerDetector.DetectPixelCenter(frame));
+    }
+
+    [Fact]
     public void DetectPixelCenter_EmptyMat_ReturnsNull()
     {
         using var empty = new Mat();

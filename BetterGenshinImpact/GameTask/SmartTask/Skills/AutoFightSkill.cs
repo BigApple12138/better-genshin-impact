@@ -51,6 +51,16 @@ public sealed class AutoFightSkill : ISmartSkill
     /// </summary>
     private const int MaxAutoRepositions = 2;
 
+    /// <summary>
+    /// 追踪进度（如 7/8）连续多少个战斗分片没有增长就放弃继续，避免在打不到的残敌处耗尽时间。
+    /// </summary>
+    private const int MaxStalledSlices = 2;
+
+    /// <summary>
+    /// 进度未满时，剩余总时长不足该值（秒）就不再开新分片。
+    /// </summary>
+    private const int MinSliceRemainingSeconds = 8;
+
     /// <inheritdoc />
     public string Name => "auto_fight";
 
@@ -136,6 +146,7 @@ public sealed class AutoFightSkill : ISmartSkill
             // 3. 分片监控战斗循环：每片结束后复核追踪器计数与距离，必要时自动贴近残余敌人/哨塔/气球
             var totalWatch = Stopwatch.StartNew();
             var repositionsUsed = 0;
+            var stalledSlices = 0;
             var lastMessage = "自动战斗结束";
 
             while (true)
@@ -147,9 +158,20 @@ public sealed class AutoFightSkill : ISmartSkill
                     return new SmartToolResult(false, "timeout", $"自动战斗累计超过 {totalSeconds} 秒，已超时结束");
                 }
 
+                // 战斗入口要求在大世界主界面（否则队伍识别失败，抛“未匹配到任何战斗脚本”）
+                if (!await WaitMainUiAsync(runtime, ct).ConfigureAwait(false))
+                {
+                    return new SmartToolResult(false, "not_main_ui",
+                        "当前不在大世界主界面（可能残留菜单/委托页），已暂缓开战；请先 return_main_ui 回到大世界再继续战斗");
+                }
+
                 var currentSlice = Math.Min(sliceSeconds, remainingSeconds);
                 var beforeSliceTracker = ReadTrackerSafe(runtime, tracker, session);
-                var param = BuildOverworldFightParam(useStrategyName, config.AutoFightConfig, currentSlice);
+                var disableFinishDetect = ShouldDisableFinishDetect(
+                    TrackerReader.IsChallengeActive(beforeSliceTracker?.Text),
+                    session.ActiveCommissionKnowledge,
+                    beforeSliceTracker?.Text);
+                var param = BuildOverworldFightParam(useStrategyName, config.AutoFightConfig, currentSlice, disableFinishDetect);
 
                 using var sliceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 sliceCts.CancelAfter(TimeSpan.FromSeconds(currentSlice));
@@ -188,6 +210,7 @@ public sealed class AutoFightSkill : ISmartSkill
                 var afterSliceTracker = ReadTrackerSafe(runtime, tracker, session);
                 var stillCombatTarget = afterSliceTracker != null
                                         && (CommissionIntentClassifier.Classify(afterSliceTracker.Text) == CommissionIntent.Combat
+                                            || TrackerReader.IsChallengeActive(afterSliceTracker.Text)
                                             || needsCloseApproach);
                 var noProgressThisSlice = beforeSliceTracker != null
                                           && afterSliceTracker != null
@@ -226,6 +249,40 @@ public sealed class AutoFightSkill : ISmartSkill
                     continue;
                 }
 
+                // 3.2 实时跟进左侧追踪栏进度：战斗内部判“结束/超时”不代表任务完成，
+                //     追踪仍显示 已完成<总数（如 7/8）就继续下一片索敌清剿，不能当作完成返回
+                if (stillCombatTarget && TrackerReader.ParseProgress(afterSliceTracker?.Text) is { } progress
+                    && progress.Current < progress.Total)
+                {
+                    var beforeProgress = TrackerReader.ParseProgress(beforeSliceTracker?.Text);
+                    if (beforeProgress is { } before)
+                    {
+                        // 进度增长才清零；无增长累计；战前读不到进度时保持不变，避免被误清零后只能靠总时长兜底
+                        stalledSlices = progress.Current <= before.Current ? stalledSlices + 1 : 0;
+                    }
+
+                    var leftSeconds = totalSeconds - totalWatch.Elapsed.TotalSeconds;
+                    if (stalledSlices < MaxStalledSlices && leftSeconds >= MinSliceRemainingSeconds)
+                    {
+                        TaskControl.Logger.LogInformation(
+                            "智能委托：追踪进度 {Cur}/{Total} 未完成，继续索敌清剿（本片无增长累计 {Stalled} 次）",
+                            progress.Current, progress.Total, stalledSlices);
+                        continue;
+                    }
+
+                    return new SmartToolResult(false, "incomplete",
+                        $"战斗未完成：追踪显示 {progress.Current}/{progress.Total}（{afterSliceTracker?.Text}），" +
+                        "残余敌人需继续索敌或贴近后再次调用 auto_fight，请勿把本委托当作已完成");
+                }
+
+                // 3.3 进行中的挑战（如“摧毁史莱姆气球 / P 中断挑战”）通常没有 x/y 进度与距离：
+                //     只要左侧追踪栏仍显示“中断挑战”，绝不能把战斗内部提前退出当成委托已完成
+                if (TrackerReader.IsChallengeActive(afterSliceTracker?.Text) && !sliceTimedOut)
+                {
+                    return new SmartToolResult(false, "incomplete",
+                        $"挑战仍在进行中（追踪={afterSliceTracker?.Text}），自动战斗分片已提前退出，请继续追击或重新靠近目标后再次调用 auto_fight，切勿把本委托当作已完成");
+                }
+
                 if (!sliceTimedOut)
                 {
                     TaskControl.Logger.LogInformation("智能委托：自动战斗结束（{Message}）", lastMessage);
@@ -257,16 +314,44 @@ public sealed class AutoFightSkill : ISmartSkill
     /// <summary>
     /// 构造大世界智能委托专用的自动战斗参数：强制开启持续索敌与旋转找怪，避免背对敌人原地空放技能。
     /// </summary>
-    internal static AutoFightParam BuildOverworldFightParam(string strategyName, AutoFightConfig baseConfig, int sliceSeconds)
+    internal static AutoFightParam BuildOverworldFightParam(
+        string strategyName,
+        AutoFightConfig baseConfig,
+        int sliceSeconds,
+        bool disableFinishDetect = false)
     {
         var param = new AutoFightParam(strategyName, baseConfig);
         var configuredTimeout = param.Timeout > 0 ? param.Timeout : sliceSeconds;
         param.Timeout = Math.Min(configuredTimeout, sliceSeconds);
-        param.FightFinishDetectEnabled = true;
+        param.FightFinishDetectEnabled = !disableFinishDetect;
         param.PickDropsAfterFightEnabled = false;
         param.EnableCombatTargeting = true;
         param.FinishDetectConfig.RotateFindEnemyEnabled = true;
         return param;
+    }
+
+    /// <summary>
+    /// 判断当前是否应禁用编队界面脱战检测。
+    /// 对“摧毁史莱姆气球 / P 中断挑战”等护送/挑战目标，原神编队界面常误判为脱战导致 1 秒内秒退。
+    /// </summary>
+    internal static bool ShouldDisableFinishDetect(
+        bool isActiveChallenge,
+        CommissionKnowledgeEntry? knowledge,
+        string? trackerText)
+    {
+        if (isActiveChallenge)
+        {
+            return true;
+        }
+
+        if (knowledge?.Category == CommissionCategory.Escort)
+        {
+            return true;
+        }
+
+        return !string.IsNullOrWhiteSpace(trackerText)
+               && (trackerText.Contains("气球", StringComparison.Ordinal)
+                   || trackerText.Contains("危险运输", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -307,12 +392,41 @@ public sealed class AutoFightSkill : ISmartSkill
         return false;
     }
 
+    /// <summary>
+    /// 等待回到大世界主界面（最多约 1.5 秒），用于开战前确认没有残留菜单或委托页。
+    /// </summary>
+    private static async Task<bool> WaitMainUiAsync(GameRuntime runtime, CancellationToken ct)
+    {
+        for (var i = 0; i < 4; i++)
+        {
+            try
+            {
+                using var ra = runtime.CaptureToRectArea();
+                if (Bv.IsInMainUi(ra))
+                {
+                    return true;
+                }
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                // 截图失败视为暂不在主界面，下一轮重试
+            }
+
+            await Task.Delay(400, ct).ConfigureAwait(false);
+        }
+
+        return false;
+    }
+
     private static TrackerObservation? ReadTrackerSafe(GameRuntime runtime, TrackerReader tracker, SmartSkillSession? session = null)
     {
         try
         {
             var live = session?.PerceptionBus?.Latest;
-            if (live != null && live.UiState == SmartUiState.MainUi && live.IsOcrFresh(TimeSpan.FromMilliseconds(900)))
+            if (live != null
+                && live.UiState == SmartUiState.MainUi
+                && live.IsOcrFresh(TimeSpan.FromMilliseconds(2500))
+                && live.Tracker != null)
             {
                 return live.Tracker;
             }

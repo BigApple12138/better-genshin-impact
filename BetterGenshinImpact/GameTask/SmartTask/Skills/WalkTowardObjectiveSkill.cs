@@ -108,7 +108,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     public string Name => "walk_toward_objective";
 
     /// <inheritdoc />
-    public string Description => "朝当前追踪标记调整视角并向前行走，结合小地图实时坐标监测地形阻挡；进入对话或距离 ≤5m 提前结束，遇山崖/河流卡死提前返回 terrain_blocked 并标记当前传送点不可达；参数 seconds（1~15，默认 8）、sprint（可选布尔，默认 false）、stop_on_f（可选布尔，默认 false）。结果码：arrived / progressed / terrain_blocked / lost_marker / timeout。";
+    public string Description => "朝当前追踪标记调整视角并向前行走，结合小地图实时坐标监测地形阻挡；进入对话或距离 ≤5m 提前结束，遇山崖/河流卡死提前返回 terrain_blocked 并标记当前传送点不可达；参数 seconds（1~15，默认 8）、sprint（可选布尔，默认 false）、stop_on_f（可选布尔，默认 false）。结果码：arrived / in_area（已进入委托区域圈内，直接 auto_fight）/ progressed / terrain_blocked / lost_marker / timeout。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
@@ -132,6 +132,18 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
         {
             ct.ThrowIfCancellationRequested();
 
+            // 0. 已身处委托区域圈内：追踪栏不再显示距离、屏幕紫标也会消失（只剩小地图圆圈），
+            //    此时不能按 V（可能关掉追踪）也不能当作“丢标记”，应直接交给战斗/交互技能在圈内索敌
+            //    OCR 偶发漏读距离也会表现为“无距离”，所以隔一小段时间用新截图再确认一次，两次都无距离才认定
+            if (IsInsideObjectiveArea(ReadTrackerOnce(runtime, tracker, session, useLive: true)))
+            {
+                await runtime.Delay(400, ct).ConfigureAwait(false);
+                if (IsInsideObjectiveArea(ReadTrackerOnce(runtime, tracker, session, useLive: false)))
+                {
+                    return new SmartToolResult(true, "in_area", InAreaMessage);
+                }
+            }
+
             // 1. 看不到紫色追踪标记时先按 V 重新开启任务追踪
             if (!HasBlueTrackPoint(runtime))
             {
@@ -153,20 +165,26 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             var wStallMs = 0d;
             var lastLoopMs = 0d;
             var lastUnstuckStallMs = 0d;
+            var markerLostMs = 0d;
             var unstuckAttempts = 0;
             var nextDistanceCheckMs = 0d;
             var nextPositionCheckMs = 0d;
+            TrackerObservation? latestTracker = null;
+            var inAreaLostCount = 0;
 
             try
             {
                 // 2. 限时闭环（眼手并发）：优先零阻塞读取后台 LivePerceptionBus 的实时 OCR/坐标/界面快照，
-                //    不再在按键循环里同步跑 OCR 拖卡；仅在未挂载总线时回退本帧同步读取
+                //    不再在按键循环里同步跑 OCR 拖卡；若后台 OCR 暂未新鲜则按间隔懒抓兜底帧，绝不静默失明
                 while (stopwatch.Elapsed.TotalMilliseconds < totalMs)
                 {
                     ct.ThrowIfCancellationRequested();
                     var live = session.PerceptionBus?.Latest;
                     var hasFreshLiveVision = live != null && live.IsVisionFresh(TimeSpan.FromMilliseconds(350));
-                    var hasFreshLiveOcr = live != null && live.UiState == SmartUiState.MainUi && live.IsOcrFresh(TimeSpan.FromMilliseconds(1000));
+                    var hasFreshLiveOcr = live != null
+                                          && live.UiState == SmartUiState.MainUi
+                                          && live.IsOcrFresh(TimeSpan.FromMilliseconds(2500))
+                                          && live.Tracker != null;
 
                     // 2.1 已进入对话界面：无条件立即停止前进
                     if (hasFreshLiveVision && live!.UiState == SmartUiState.Talk)
@@ -174,13 +192,14 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         return new SmartToolResult(true, "arrived", "行走过程中已进入对话界面，停止前进");
                     }
 
-                    using var ra = hasFreshLiveVision ? null : runtime.CaptureToRectArea();
+                    var elapsedMs = stopwatch.Elapsed.TotalMilliseconds;
+                    var needFallbackOcrFrame = !hasFreshLiveOcr && (elapsedMs >= nextDistanceCheckMs || elapsedMs >= nextPositionCheckMs);
+                    using var ra = (!hasFreshLiveVision || needFallbackOcrFrame) ? runtime.CaptureToRectArea() : null;
                     if (ra != null && Bv.IsInTalkUi(ra))
                     {
                         return new SmartToolResult(true, "arrived", "行走过程中已进入对话界面，停止前进");
                     }
 
-                    var elapsedMs = stopwatch.Elapsed.TotalMilliseconds;
                     var deltaMs = Math.Max(0d, elapsedMs - lastLoopMs);
                     lastLoopMs = elapsedMs;
                     // 仅在实际按住 W 前进时累计停滞时长，避免转向或环视扫标期间误触发 terrain_blocked
@@ -189,11 +208,11 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         wStallMs += deltaMs;
                     }
 
-                    // 2.15 实时提瓦特坐标：优先读后台感知总线零耗时快照，否则每 1000ms 同步采样一次
+                    // 2.15 实时提瓦特坐标：优先读后台感知总线零耗时快照，否则按间隔同步采样一次
                     MapCoordinate? worldPos = null;
-                    if (hasFreshLiveOcr)
+                    if (hasFreshLiveOcr && live!.PlayerPosition != null)
                     {
-                        worldPos = live!.PlayerPosition;
+                        worldPos = live.PlayerPosition;
                     }
                     else if (ra != null && elapsedMs >= nextPositionCheckMs)
                     {
@@ -231,6 +250,11 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         {
                             nextDistanceCheckMs = elapsedMs + DistanceCheckIntervalMs;
                             observation = tracker.Read(ra);
+                        }
+
+                        if (observation != null)
+                        {
+                            latestTracker = observation;
                         }
 
                         if (observation?.DistanceMeters is { } distance)
@@ -308,8 +332,23 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
 
                     if (centerX == null)
                     {
-                        // 下坡/跳跃期间紫标常短暂沉到屏幕底边：若距离仍在稳定缩短（wStallMs < 2.2s），保持前进不要急停报 lost_marker
-                        if (ShouldKeepRunningWhenMarkerBrieflyLost(wDown, wStallMs, initialDistance, lastDistance))
+                        // 追踪栏无距离 + 紫标消失 = 已进入委托区域圈内（连续 3 次确认，避免 OCR 偶发漏读距离）
+                        // 此前读到过远距离（> InAreaMaxLastDistanceMeters）时，“无距离”更可能是 OCR 漏读，不判定为圈内
+                        if (IsInsideObjectiveArea(latestTracker)
+                            && (lastDistance == null || lastDistance <= InAreaMaxLastDistanceMeters)
+                            && ++inAreaLostCount >= 3)
+                        {
+                            ReleaseMovementKeys(ref wDown, ref shiftDown);
+                            return new SmartToolResult(true, "in_area", InAreaMessage);
+                        }
+
+                        if (wDown)
+                        {
+                            markerLostMs += deltaMs;
+                        }
+
+                        // 下坡/跳跃期间紫标常短暂沉到屏幕底边：用独立连续丢标时长（≤1.8s）与距离未反增校验，避免盲跑过头
+                        if (ShouldKeepRunningWhenMarkerBrieflyLost(wDown, markerLostMs, initialDistance, lastDistance, lastProgressDistance))
                         {
                             lostCount = 0;
                         }
@@ -331,6 +370,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                     if (sweep == SweepResult.MarkerFound)
                                     {
                                         lostCount = 0;
+                                        markerLostMs = 0d;
                                         continue;
                                     }
                                 }
@@ -342,6 +382,8 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                     else
                     {
                         lostCount = 0;
+                        markerLostMs = 0d;
+                        inAreaLostCount = 0;
                         // 按标记与画面中心的水平偏差调整视角，趋于对齐时按住 W（与可选 Shift 冲刺）前进
                         var (moveX, aligned) = ComputeSteering(centerX.Value, frameWidth);
                         if (moveX != 0)
@@ -539,16 +581,72 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     }
 
     /// <summary>
-    /// 下坡或跳跃过程中紫色追踪标记常短暂沉到屏幕底边；只要角色正在前进、距离已产生实质缩短且近期未停滞，
-    /// 就继续沿当前方向奔跑，避免像传统串行脚本那样频繁急停并误报 lost_marker。
+    /// 判定“已进圈”时，最近一次读到的追踪距离不能超过该值（米），超过则认为是 OCR 漏读而非真正进圈。
+    /// </summary>
+    private const double InAreaMaxLastDistanceMeters = 80;
+
+    /// <summary>
+    /// 已进入委托区域圈内时返回给模型的提示。
+    /// </summary>
+    private const string InAreaMessage =
+        "追踪栏已不显示距离且屏幕紫色标记消失，说明已进入委托区域圈内（只剩小地图圆圈）；无需再找紫标，请直接 auto_fight 在圈内索敌";
+
+    /// <summary>
+    /// 判断是否已进入战斗类委托的区域圈内：追踪文本存在（如“消灭所有魔物 0/8”或“摧毁史莱姆气球 / 中断挑战”）但读不到距离。
+    /// </summary>
+    /// <param name="tracker">追踪观察结果。</param>
+    /// <returns>战斗类目标或进行中挑战且无距离时为 true。</returns>
+    internal static bool IsInsideObjectiveArea(TrackerObservation? tracker)
+    {
+        return tracker != null
+               && tracker.DistanceMeters == null
+               && !string.IsNullOrWhiteSpace(tracker.Text)
+               && (CommissionIntentClassifier.Classify(tracker.Text) == CommissionIntent.Combat
+                   || TrackerReader.IsChallengeActive(tracker.Text));
+    }
+
+    /// <summary>
+    /// 技能入口处同步读取一次追踪栏（优先后台感知总线快照），失败返回 null。
+    /// </summary>
+    private static TrackerObservation? ReadTrackerOnce(GameRuntime runtime, TrackerReader tracker, SmartSkillSession session, bool useLive)
+    {
+        try
+        {
+            var live = session.PerceptionBus?.Latest;
+            if (useLive && live != null
+                && live.UiState == SmartUiState.MainUi
+                && live.IsOcrFresh(TimeSpan.FromMilliseconds(2500))
+                && live.Tracker != null)
+            {
+                return live.Tracker;
+            }
+
+            using var ra = runtime.CaptureToRectArea();
+            return Bv.IsInMainUi(ra) ? tracker.Read(ra) : null;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 下坡或跳跃过程中紫色追踪标记常短暂沉到屏幕底边；仅在连续丢标时间未超限（&lt;1.8s）、
+    /// 距离已产生实质缩短且未出现距离反向拉大（跑偏/跑过头）时短时续跑，避免盲跑到底。
     /// </summary>
     internal static bool ShouldKeepRunningWhenMarkerBrieflyLost(
         bool wDown,
-        double wStallMs,
+        double markerLostMs,
         double? initialDistance,
-        double? lastDistance)
+        double? lastDistance,
+        double? lastProgressDistance = null)
     {
-        if (!wDown || wStallMs >= 2200)
+        if (!wDown || markerLostMs >= 1800)
+        {
+            return false;
+        }
+
+        if (lastDistance != null && lastProgressDistance != null && lastDistance.Value > lastProgressDistance.Value + 3.0)
         {
             return false;
         }

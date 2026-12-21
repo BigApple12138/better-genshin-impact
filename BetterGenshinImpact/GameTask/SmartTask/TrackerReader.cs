@@ -20,6 +20,11 @@ public sealed class TrackerReader
     private static readonly Regex DistancePattern = new(@"(\d+(?:\.\d+)?)\s*m", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>
+    /// 追踪进度匹配正则：形如 “3/8” 的“已完成/总数”。
+    /// </summary>
+    private static readonly Regex ProgressPattern = new(@"(\d{1,3})\s*/\s*(\d{1,3})", RegexOptions.Compiled);
+
+    /// <summary>
     /// 追踪区域宽度（1080P 坐标）。
     /// </summary>
     private const double TrackerAreaWidth = 300;
@@ -77,6 +82,58 @@ public sealed class TrackerReader
         return double.TryParse(match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var meters)
             ? meters
             : null;
+    }
+
+    /// <summary>
+    /// 从追踪文本中解析目标进度（如“消灭所有魔物 3/8”）。只取首个“数字/数字”，总数为 0 视为无效。
+    /// </summary>
+    /// <param name="text">OCR 合并后的追踪文本。</param>
+    /// <returns>（已完成, 总数）；未识别到进度时返回 null。</returns>
+    public static (int Current, int Total)? ParseProgress(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        var match = ProgressPattern.Match(text);
+        if (!match.Success
+            || !int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var current)
+            || !int.TryParse(match.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var total)
+            || total <= 0)
+        {
+            return null;
+        }
+
+        return (current, total);
+    }
+
+    /// <summary>
+    /// 判断追踪器当前是否是“战斗类目标且进度未满”（如 7/8），用于战斗是否真正打完的实时判定。
+    /// </summary>
+    /// <param name="tracker">追踪观察结果。</param>
+    /// <returns>战斗类目标且 已完成 &lt; 总数 时为 true。</returns>
+    public static bool IsCombatProgressIncomplete(TrackerObservation? tracker)
+    {
+        if (tracker == null
+            || CommissionIntentClassifier.Classify(tracker.Text) != CommissionIntent.Combat
+            || ParseProgress(tracker.Text) is not { } progress)
+        {
+            return false;
+        }
+
+        return progress.Current < progress.Total;
+    }
+
+    /// <summary>
+    /// 判断追踪栏当前是否处于“进行中的挑战”状态（如“摧毁史莱姆气球 / P 中断挑战”），
+    /// 此类状态通常没有 <c>x/y</c> 进度与距离，但出现“中断挑战”即表示挑战尚未结束。
+    /// </summary>
+    /// <param name="text">追踪栏 OCR 文本。</param>
+    /// <returns>包含“中断挑战”时返回 true。</returns>
+    public static bool IsChallengeActive(string? text)
+    {
+        return !string.IsNullOrWhiteSpace(text) && text.Contains("中断挑战", StringComparison.Ordinal);
     }
 
     /// <summary>
