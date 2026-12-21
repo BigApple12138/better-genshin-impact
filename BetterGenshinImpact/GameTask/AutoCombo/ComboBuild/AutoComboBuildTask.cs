@@ -90,7 +90,8 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
             var avatarNames = avatars.Select(a => a.Name).ToList();
             Logger.LogInformation("识别队伍：{Avatars}", string.Join("、", avatarNames));
 
-            var config = _config.AutoComboBuildConfig;
+            // 自动连招卡片字段留空时回退到智能任务 LLM 配置，避免仅配置 Agent 控制台时建树报错
+            var config = ResolveEffectiveBuildConfig(_config);
 
             // 只暂存建树会话；CombatScenes 的绑定与生命周期由消费方（测试按钮/后续 AutoFight）负责
             AutoComboRuntime.Session = await BuildComboTreeAsync(avatars, config, Logger, ct);
@@ -149,7 +150,7 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
     /// 合并自动连招配置与 Agent 控制台统一 LLM 配置：优先使用自动连招卡片字段，留空时回退至 SmartTaskConfig，
     /// 避免仅在 Agent 控制台配置了密钥/模型时建树报错。
     /// </summary>
-    private static AutoComboBuildConfig ResolveEffectiveBuildConfig(AllConfig config)
+    internal static AutoComboBuildConfig ResolveEffectiveBuildConfig(AllConfig config)
     {
         var combo = config.AutoComboBuildConfig;
         var smart = config.SmartTaskConfig;

@@ -339,7 +339,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
                 var avatars = await AutoComboBuildTask.EnsureMainUiAndRecognizeTeamAsync(_runtime, _allConfig, Logger, ct);
                 Logger.LogInformation("自动秘境：识别队伍：{Avatars}，后台启动 LLM 建树", string.Join("、", avatars.Select(a => a.Name)));
 
-                var config = _allConfig.AutoComboBuildConfig;
+                var config = AutoComboBuildTask.ResolveEffectiveBuildConfig(_allConfig);
                 _comboBuildCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 _comboBuildTask = AutoComboBuildTask.BuildComboTreeAsync(avatars, config, Logger, _comboBuildCts.Token);
             }
@@ -401,6 +401,27 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
                 _comboBuildCts.Dispose();
                 _comboBuildCts = null;
             }
+
+            // 培养计划未进入战斗时后台建树可能已失败且从未被 await，这里统一观察异常，避免触发未观察异常回调
+            if (_comboBuildTask != null)
+            {
+                try
+                {
+                    await _comboBuildTask;
+                }
+                catch (OperationCanceledException)
+                {
+                    // 主动取消建树属于正常退出路径
+                }
+                catch (Exception e)
+                {
+                    Logger.LogWarning(e, "自动秘境：后台 LLM 建树任务异常");
+                }
+                finally
+                {
+                    _comboBuildTask = null;
+                }
+            }
         }
     }
 
@@ -434,7 +455,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
                     var avatars = await AutoComboBuildTask.EnsureMainUiAndRecognizeTeamAsync(_runtime, _allConfig, Logger, _ct);
                     Logger.LogInformation("自动秘境：识别队伍：{Avatars}，启动 LLM 建树", string.Join("、", avatars.Select(a => a.Name)));
 
-                    var config = _allConfig.AutoComboBuildConfig;
+                    var config = AutoComboBuildTask.ResolveEffectiveBuildConfig(_allConfig);
                     _comboBuildCts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
                     _comboBuildTask = AutoComboBuildTask.BuildComboTreeAsync(avatars, config, Logger, _comboBuildCts!.Token);
                 }
