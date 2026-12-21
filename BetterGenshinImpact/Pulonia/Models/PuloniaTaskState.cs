@@ -16,7 +16,7 @@ public sealed class PuloniaTaskState
     /// 7 起请求不再带 <c>execution_target</c>（逐节点派发已删除），运行记录增加执行实例 <c>instance</c>。
     /// 8 起请求增加 <c>start_task_address</c>，删除单次参数覆盖、运行总时限和续跑字段，快照不再固定资源版本。
     /// 9 起运行记录删除 <c>account_source</c>、<c>uid_check</c>、<c>observed_uid</c>，请求删除切换确认标记：运行账户统一由游戏里的 UID 决定。
-    /// 开发期不转换旧版本，读取只接受当前版本；旧文件需要删除后重建。
+    /// 读取时旧版本状态会忽略已删除字段并自动升级到当前版本；无法升级时另行备份旧文件并重新初始化，避免阻塞启动。
     /// </summary>
     public const int CurrentSchemaVersion = 9;
 

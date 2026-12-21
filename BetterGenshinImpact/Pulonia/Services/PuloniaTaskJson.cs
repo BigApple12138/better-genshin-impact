@@ -96,11 +96,26 @@ public static class PuloniaTaskJson
     /// </summary>
     public static PuloniaTaskState ReadState(string json)
     {
-        var state = Read<PuloniaTaskState>(json);
-        if (state.SchemaVersion != PuloniaTaskState.CurrentSchemaVersion)
+        // 先按当前严格契约读取；旧版本状态忽略已删除字段后迁移到当前结构，避免升级后旧状态卡死启动
+        var token = ReadJObject(json);
+        var version = token.Value<int?>("schema_version");
+        PuloniaTaskState state;
+        if (version == PuloniaTaskState.CurrentSchemaVersion)
+        {
+            state = ToObject<PuloniaTaskState>(token, CreateSettings());
+        }
+        else if (version is > 0 and < PuloniaTaskState.CurrentSchemaVersion)
+        {
+            // 旧版本状态：只剔除已知的已删除字段，其余字段仍按当前严格契约解析
+            StripLegacyStateFields(token);
+            state = ToObject<PuloniaTaskState>(token, CreateSettings());
+            state.SchemaVersion = PuloniaTaskState.CurrentSchemaVersion;
+        }
+        else
+        {
             throw new PuloniaTaskValidationException("state.json",
-                $"不支持运行状态格式版本 {state.SchemaVersion}，开发期不转换旧格式。请删除本实例目录 "
-                + "User/Pulonia/instances/<实例目录名>/ 下的 state.json 与 state.json.bak 后重新启动（主实例为 instances/primary）。");
+                $"不支持运行状态格式版本 {version}，当前支持版本 {PuloniaTaskState.CurrentSchemaVersion}。");
+        }
         if (state.Sequence < 0 || state.PendingRequests is null || state.PendingArchives is null
             || state.TriggerStates is null)
             throw new PuloniaTaskValidationException("state.json", "运行状态内容不完整或序列无效。");
@@ -144,6 +159,23 @@ public static class PuloniaTaskJson
     }
 
     /// <summary>
+    /// 判断 JSON 是否是可识别但低于当前版本的旧状态文件（用于自动升级失败后的安全备份重置）。
+    /// </summary>
+    internal static bool IsLegacyStateJson(string json)
+    {
+        try
+        {
+            var token = ReadJObject(json);
+            return token.Value<int?>("schema_version") is > 0 and var version
+                   && version < PuloniaTaskState.CurrentSchemaVersion;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// 输出当前运行状态文件。
     /// </summary>
     public static string WriteState(PuloniaTaskState state) => Write(state);
@@ -153,9 +185,92 @@ public static class PuloniaTaskJson
     /// </summary>
     public static PuloniaTaskRunRecord ReadRunRecord(string json)
     {
-        var record = Read<PuloniaTaskRunRecord>(json);
+        var token = ReadJObject(json);
+        // 旧版本历史记录可能含已删除字段（account_source 等）：只剔除已知旧字段，未知字段仍按严格契约拒绝
+        PuloniaTaskRunRecord record;
+        if (StripLegacyRunRecordFields(token))
+        {
+            record = ToObject<PuloniaTaskRunRecord>(token, CreateSettings());
+        }
+        else
+        {
+            try
+            {
+                record = ToObject<PuloniaTaskRunRecord>(token, CreateSettings());
+            }
+            catch (JsonSerializationException) when (HasLegacyRunRecordMarker(token))
+            {
+                StripLegacyRunRecordFields(token);
+                record = ToObject<PuloniaTaskRunRecord>(token, CreateSettings());
+            }
+        }
         ValidateRunRecord(record, "history");
         return record;
+    }
+
+    /// <summary>
+    /// 旧版运行记录已删除字段名（记录顶层）。
+    /// </summary>
+    private static readonly string[] LegacyRecordKeys =
+    [
+        "account_source", "uid_check", "observed_uid", "completed_task_addresses",
+        "resume_from_task_address", "resumed_from_run_id"
+    ];
+
+    /// <summary>
+    /// 旧版运行请求已删除字段名（request 对象内）。
+    /// </summary>
+    private static readonly string[] LegacyRequestKeys =
+    [
+        "parameter_overrides", "timeout_seconds", "execution_target", "account_id",
+        "allow_displace_online_instance", "uid_check", "switch_confirmed"
+    ];
+
+    /// <summary>
+    /// 判断 JSON 顶层是否含旧版运行记录字段或旧请求字段。
+    /// </summary>
+    private static bool HasLegacyRunRecordMarker(JObject token) =>
+        LegacyRecordKeys.Any(token.ContainsKey)
+        || (token["request"] is JObject request && LegacyRequestKeys.Any(request.ContainsKey))
+        || (token["node_results"] is JArray nodeResults
+            && nodeResults.OfType<JObject>().Any(item => item.ContainsKey("evidence")));
+
+    /// <summary>
+    /// 剔除旧版运行记录已删除字段；返回是否确实移除了字段。
+    /// </summary>
+    private static bool StripLegacyRunRecordFields(JObject token)
+    {
+        var changed = false;
+        foreach (var key in LegacyRecordKeys)
+            changed |= token.Remove(key);
+        if (token["request"] is JObject request)
+        {
+            foreach (var key in LegacyRequestKeys)
+                changed |= request.Remove(key);
+        }
+        // 旧版节点结果含已删除的 evidence 字段
+        if (token["node_results"] is JArray nodeResults)
+        {
+            foreach (var item in nodeResults.OfType<JObject>())
+                changed |= item.Remove("evidence");
+        }
+        return changed;
+    }
+
+    /// <summary>
+    /// 递归剔除旧版状态中各个运行记录的已删除字段。
+    /// </summary>
+    private static void StripLegacyStateFields(JObject token)
+    {
+        foreach (var key in new[] { "pending_requests", "pending_archives" })
+        {
+            if (token[key] is not JArray array)
+                continue;
+            foreach (var item in array.OfType<JObject>())
+                StripLegacyRunRecordFields(item);
+        }
+        if (token["active_run"] is JObject active)
+            StripLegacyRunRecordFields(active);
     }
 
     /// <summary>
@@ -214,16 +329,27 @@ public static class PuloniaTaskJson
     /// 读取单一对象，拒绝重复键、额外根值、未知属性与过深 JSON。
     /// </summary>
     /// <param name="json">JSON 文本。</param>
-    internal static T Read<T>(string json)
+    internal static T Read<T>(string json) => ToObject<T>(ReadJObject(json), CreateSettings());
+
+    /// <summary>
+    /// 读取单一 JSON 根对象并拒绝重复键、根对象后的额外内容与过深嵌套。
+    /// </summary>
+    private static JObject ReadJObject(string json)
     {
         using var input = new StringReader(json);
         using var reader = new JsonTextReader(input) { DateParseHandling = DateParseHandling.None, MaxDepth = 256 };
         var token = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
         if (reader.Read())
             throw new JsonSerializationException("JSON 根对象后不能包含其他内容。");
-        return token.ToObject<T>(JsonSerializer.Create(CreateSettings()))
-               ?? throw new JsonSerializationException("JSON 对象不能为空。");
+        return token;
     }
+
+    /// <summary>
+    /// 使用指定解析配置把已加载的 JSON 对象转换为目标类型；空对象视为错误。
+    /// </summary>
+    private static T ToObject<T>(JObject token, JsonSerializerSettings settings) =>
+        token.ToObject<T>(JsonSerializer.Create(settings))
+        ?? throw new JsonSerializationException("JSON 对象不能为空。");
 
     /// <summary>
     /// 固定格式输出；不使用项目的 System.Text.Json 配置。
@@ -251,6 +377,7 @@ public static class PuloniaTaskJson
         ContractResolver = SharedContractResolver,
         MaxDepth = 256
     };
+
 
     /// <summary>
     /// 递归更新副本身份，不改变原树。

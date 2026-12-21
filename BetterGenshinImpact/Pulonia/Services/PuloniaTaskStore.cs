@@ -406,6 +406,16 @@ public sealed partial class PuloniaTaskStore : IDisposable
                 catch (Exception backupError) when (backupError is Newtonsoft.Json.JsonException
                                                      or PuloniaTaskValidationException)
                 {
+                    // 旧版本状态无法自动升级时：备份旧文件后重新初始化，不让升级后的旧数据永久卡死新一条龙
+                    if (PuloniaTaskJson.IsLegacyStateJson(json)
+                        || (backupJson != null && PuloniaTaskJson.IsLegacyStateJson(backupJson)))
+                    {
+                        var legacyBackupPath = QuarantineLegacyStateFiles(path);
+                        _preserveStateBackups.Remove(path);
+                        return new PuloniaTaskStateLoadResult(new PuloniaTaskState(), false,
+                            $"检测到旧版运行状态且无法自动升级，已将旧文件备份为 {Path.GetFileName(legacyBackupPath)} 并重新初始化运行状态。");
+                    }
+
                     throw new PuloniaTaskValidationException(path,
                         $"正式运行状态和备份都无法读取，已停止自动运行。备份错误：{backupError.Message}",
                         primaryError);
@@ -416,6 +426,28 @@ public sealed partial class PuloniaTaskStore : IDisposable
         {
             _gate.Release();
         }
+    }
+
+    /// <summary>
+    /// 把无法自动升级的旧版 state.json 与 state.json.bak 改名保留（不删除），返回正式文件的新路径。
+    /// </summary>
+    private static string QuarantineLegacyStateFiles(string statePath)
+    {
+        var stamp = DateTimeOffset.Now.ToString("yyyyMMdd-HHmmss");
+        var suffix = ".legacy-" + stamp;
+        var target = statePath + suffix;
+        var attempt = 1;
+        while (File.Exists(target) || File.Exists(statePath + ".bak" + suffix))
+        {
+            suffix = $".legacy-{stamp}-{attempt++}";
+            target = statePath + suffix;
+        }
+
+        if (File.Exists(statePath))
+            File.Move(statePath, target);
+        if (File.Exists(statePath + ".bak"))
+            File.Move(statePath + ".bak", statePath + ".bak" + suffix);
+        return target;
     }
 
     /// <summary>

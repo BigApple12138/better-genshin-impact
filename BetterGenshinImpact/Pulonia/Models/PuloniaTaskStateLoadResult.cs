@@ -16,11 +16,17 @@ public sealed class PuloniaTaskStateLoadResult
     public bool RecoveredFromBackup { get; }
 
     /// <summary>
+    /// 加载状态时产生的额外恢复提示（如旧版状态无法升级、旧文件已备份重置）；无提示时为 null。
+    /// </summary>
+    public string? Notice { get; }
+
+    /// <summary>
     /// 建立状态读取结果。
     /// </summary>
-    public PuloniaTaskStateLoadResult(PuloniaTaskState state, bool recoveredFromBackup)
+    public PuloniaTaskStateLoadResult(PuloniaTaskState state, bool recoveredFromBackup, string? notice = null)
     {
         State = state;
         RecoveredFromBackup = recoveredFromBackup;
+        Notice = notice;
     }
 }

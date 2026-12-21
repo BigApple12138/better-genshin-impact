@@ -64,6 +64,11 @@ internal sealed class PuloniaTaskRunStateStore : IDisposable
     public Exception? Failure => Volatile.Read(ref _persistenceFailure);
 
     /// <summary>
+    /// 最近一次从文件加载状态时产生的额外恢复提示（如旧版状态已备份重置）。
+    /// </summary>
+    public string? LastLoadNotice { get; private set; }
+
+    /// <summary>
     /// 从文件加载本实例的状态（含备份回退），作为后续写入的起点。只在服务初始化时调用一次。
     /// </summary>
     /// <param name="ct">取消令牌。</param>
@@ -72,6 +77,7 @@ internal sealed class PuloniaTaskRunStateStore : IDisposable
     {
         var loaded = await _store.LoadStateAsync(_instanceKey, ct).ConfigureAwait(false);
         Volatile.Write(ref _persistentState, loaded.State);
+        LastLoadNotice = loaded.Notice;
         return loaded.RecoveredFromBackup;
     }
 
