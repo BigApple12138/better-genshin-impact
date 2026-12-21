@@ -1,3 +1,4 @@
+using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoSkip;
 using BetterGenshinImpact.GameTask.SmartTask;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
@@ -308,5 +309,32 @@ public sealed class SmartSkillTests
         Assert.True(AutoFightSkill.ShouldDisableFinishDetect(isActiveChallenge: false, knowledge: escort, trackerText: null));
         Assert.True(AutoFightSkill.ShouldDisableFinishDetect(isActiveChallenge: false, knowledge: combat, trackerText: "摧毁史莱姆气球"));
         Assert.False(AutoFightSkill.ShouldDisableFinishDetect(isActiveChallenge: false, knowledge: combat, trackerText: "消灭所有魔物 3/8"));
+    }
+
+    [Fact]
+    public void AutoFightSkill_ResolveTrackerHint_UsesVisibleMarkerAndClamps()
+    {
+        // 追踪标记可见时作为索敌提示点返回；缺失横向或纵向坐标时返回 null
+        var hint = AutoFightSkill.ResolveTrackerHint(new TrackerObservation("消灭所有魔物 0/5", null, 0.62, 0.38));
+        Assert.NotNull(hint);
+        Assert.Equal(0.62, hint!.Value.X, 3);
+        Assert.Equal(0.38, hint.Value.Y, 3);
+
+        Assert.Null(AutoFightSkill.ResolveTrackerHint(new TrackerObservation("追踪", 10, null, 0.5)));
+        Assert.Null(AutoFightSkill.ResolveTrackerHint(null));
+    }
+
+    [Fact]
+    public void AvatarRecognition_SelectTargetBarIndex_PrefersBarNearTaskHint()
+    {
+        // 有两个血条时：无提示选离预瞄点最近的，有任务提示则选离提示点最近的
+        var bars = new List<(int x, int y, int width, int height)>
+        {
+            (800, 400, 100, 20),   // 中心 (850, 410)
+            (300, 200, 100, 20)    // 中心 (350, 210)
+        };
+
+        Assert.Equal(0, AvatarRecognition.SelectTargetBarIndex(bars, 900, 450));
+        Assert.Equal(1, AvatarRecognition.SelectTargetBarIndex(bars, 900, 450, (360, 220)));
     }
 }

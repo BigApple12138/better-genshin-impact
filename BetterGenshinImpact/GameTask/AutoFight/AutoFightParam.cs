@@ -1,3 +1,4 @@
+using System;
 using BetterGenshinImpact.GameTask.AutoFight.Strategy;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.Model;
@@ -69,6 +70,11 @@ public class AutoFightParam : BaseTaskParam
     public bool QinDoublePickUp { get; set; } = false;
     public static bool SwimmingEnabled  { get; set; } = false;
     public bool EnableCombatTargeting { get; set; } = false;
+    /// <summary>
+    /// 可选的任务目标屏幕提示点供应器（归一化坐标 0~1）；返回非空时持续索敌优先瞄准该点附近的血条，
+    /// 脱锁时也朝该方向转视角，供智能委托把视角锁定到任务追踪标记对应的目标。
+    /// </summary>
+    public Func<(double X, double Y)?>? TargetHintProvider { get; set; }
     public int TargetingDetectionInterval { get; set; } = 50;
     public bool DrawRecognitionResults { get; set; } = true;
     public double LockLostWaitTime { get; set; } = 0.5;

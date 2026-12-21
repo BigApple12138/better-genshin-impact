@@ -412,6 +412,45 @@ public static class AvatarRecognition
     }
 
     /// <summary>
+    /// 从候选血条中选择持续索敌目标：有任务目标提示点时选离提示最近的，否则选离预瞄点最近的。
+    /// </summary>
+    /// <param name="bars">候选血条列表（像素坐标）。</param>
+    /// <param name="aimX">预瞄点 X（通常为屏幕中心）。</param>
+    /// <param name="aimY">预瞄点 Y。</param>
+    /// <param name="hintPx">任务目标提示点（像素坐标），可为空。</param>
+    /// <returns>选中的血条下标；列表为空时返回 -1。</returns>
+    internal static int SelectTargetBarIndex(
+        IReadOnlyList<(int x, int y, int width, int height)> bars,
+        double aimX,
+        double aimY,
+        (double X, double Y)? hintPx = null)
+    {
+        if (bars.Count == 0)
+        {
+            return -1;
+        }
+
+        var refX = hintPx?.X ?? aimX;
+        var refY = hintPx?.Y ?? aimY;
+        var bestIndex = 0;
+        var bestScore = double.MaxValue;
+        for (var i = 0; i < bars.Count; i++)
+        {
+            var b = bars[i];
+            var cx = b.x + b.width / 2.0;
+            var cy = b.y + b.height / 2.0;
+            var score = Math.Abs(cx - refX) + Math.Abs(cy - refY);
+            if (score < bestScore)
+            {
+                bestScore = score;
+                bestIndex = i;
+            }
+        }
+
+        return bestIndex;
+    }
+
+    /// <summary>
     /// 战斗中持续索敌循环：在战斗过程中持续尝试面朝敌人。
     /// 受 EnableCombatTargeting 配置项控制总开关。
     /// 当 SkipSeek 为 true 时（如部分角色重击索敌期间）跳过本帧。
@@ -422,7 +461,8 @@ public static class AvatarRecognition
     public static async Task ContinuousTargetingLoopAsync(
         GameRuntime runtime,
         CancellationToken ct,
-        Func<bool>? isFightEnd = null)
+        Func<bool>? isFightEnd = null,
+        Func<(double X, double Y)?>? targetHintProvider = null)
     {
         var dpi = runtime.SystemInfo.DpiScale;
         // 资源缩放比例
@@ -463,6 +503,20 @@ public static class AvatarRecognition
                     var bars = FindBloodBars(runtime, capture);
                     var valid = bars.Where(b => b.x > (int)(200 * assetScale)).ToList();
 
+                    // 可选任务目标提示（归一化坐标）：存在时优先锁定该提示附近的血条，避免追着无关怪物打
+                    (double X, double Y)? hintNormalized = null;
+                    try
+                    {
+                        hintNormalized = targetHintProvider?.Invoke();
+                    }
+                    catch
+                    {
+                        // 提示供应器异常时退化为普通索敌
+                    }
+                    (double X, double Y)? hintPx = hintNormalized is { } hn
+                        ? (hn.X * capture.Width, hn.Y * capture.Height)
+                        : null;
+
                     var drawList = new List<MaskWindowDrawingShape>();
 
                     bool hasLegendaryBar = valid.Any(b => IsLegendaryBar(b.x, b.y, assetScale));
@@ -471,9 +525,8 @@ public static class AvatarRecognition
                     if (valid.Count > 0 && !hasLegendaryBar)
                     {
                         lastSeenTargetTime = DateTime.UtcNow;
-                        var nearest = valid.OrderBy(b =>
-                            Math.Abs((b.x + b.width / 2) - preAimX) +
-                            Math.Abs((b.y + b.height / 2) - preAimY)).First();
+                        var nearestIndex = SelectTargetBarIndex(valid, preAimX, preAimY, hintPx);
+                        var nearest = valid[nearestIndex];
                         var offsetX = (nearest.x + nearest.width / 2) - preAimX;
                         var offsetY = (nearest.y + nearest.height / 2) - preAimY;
                         lock (_seekLock)
@@ -486,13 +539,12 @@ public static class AvatarRecognition
                         // 叠加层：最近血条绿色粗框，其余红色细框
                         if (drawResults)
                         {
-                            foreach (var b in valid)
+                            for (var index = 0; index < valid.Count; index++)
                             {
+                                var b = valid[index];
                                 var rect = new OpenCvSharp.Rect(b.x, b.y, b.width, b.height);
-                                bool isTarget = b.x == nearest.x && b.y == nearest.y &&
-                                                b.width == nearest.width && b.height == nearest.height;
                                 drawList.Add(capture.ToMaskWindowDrawingRect(rect,
-                                    isTarget
+                                    index == nearestIndex
                                         ? _targetPen
                                         : null));
                             }
@@ -531,10 +583,31 @@ public static class AvatarRecognition
                             if (!lastSeenTargetTime.HasValue ||
                                 (DateTime.UtcNow - lastSeenTargetTime.Value).TotalSeconds >= lockLostWaitTime)
                             {
-                                lock (_seekLock)
+                                // 有任务目标提示时朝提示方向转视角，否则向右扫描寻找敌人
+                                var rotatedTowardHint = false;
+                                if (hintPx is { } hp)
                                 {
-                                    if (_skipSeekCount > 0) continue;
-                                    InputHub.Foreground.Mouse.MoveMouseBy((int)(250 * dpi), 0);
+                                    var hintOffsetX = hp.X - capture.Width * 0.5;
+                                    var hintOffsetY = hp.Y - preAimY;
+                                    if (Math.Abs(hintOffsetX) > 40 || Math.Abs(hintOffsetY) > 40)
+                                    {
+                                        lock (_seekLock)
+                                        {
+                                            if (_skipSeekCount > 0) continue;
+                                            InputHub.Foreground.Mouse.MoveMouseBy(
+                                                (int)(hintOffsetX * 0.35 * dpi), (int)(hintOffsetY * 0.25 * dpi));
+                                        }
+                                        rotatedTowardHint = true;
+                                    }
+                                }
+
+                                if (!rotatedTowardHint)
+                                {
+                                    lock (_seekLock)
+                                    {
+                                        if (_skipSeekCount > 0) continue;
+                                        InputHub.Foreground.Mouse.MoveMouseBy((int)(250 * dpi), 0);
+                                    }
                                 }
                             }
                         }

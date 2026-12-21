@@ -172,6 +172,8 @@ public sealed class AutoFightSkill : ISmartSkill
                     session.ActiveCommissionKnowledge,
                     beforeSliceTracker?.Text);
                 var param = BuildOverworldFightParam(useStrategyName, config.AutoFightConfig, currentSlice, disableFinishDetect);
+                // 持续索敌优先瞄准任务追踪标记方向的目标，避免自动战斗追着路边无关怪物打
+                param.TargetHintProvider = () => ReadTrackerHint(session);
 
                 using var sliceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 sliceCts.CancelAfter(TimeSpan.FromSeconds(currentSlice));
@@ -333,6 +335,40 @@ public sealed class AutoFightSkill : ISmartSkill
         param.EnableCombatTargeting = true;
         param.FinishDetectConfig.RotateFindEnemyEnabled = true;
         return param;
+    }
+
+    /// <summary>
+    /// 从实时感知会话读取任务追踪标记位置（归一化坐标），供自动战斗索敌优先瞄准任务目标；标记缺失或过期时返回 null。
+    /// </summary>
+    internal static (double X, double Y)? ReadTrackerHint(SmartSkillSession? session)
+    {
+        var live = session?.PerceptionBus?.Latest;
+        if (live == null
+            || live.UiState != SmartUiState.MainUi
+            || !live.IsOcrFresh(TimeSpan.FromMilliseconds(2500)))
+        {
+            return null;
+        }
+
+        return ResolveTrackerHint(live.Tracker);
+    }
+
+    /// <summary>
+    /// 将追踪标记的归一化坐标转换为索敌提示点；任一坐标缺失时返回 null。
+    /// </summary>
+    internal static (double X, double Y)? ResolveTrackerHint(TrackerObservation? tracker)
+    {
+        if (tracker?.MarkerXNormalized is not { } x || tracker.MarkerYNormalized is not { } y)
+        {
+            return null;
+        }
+
+        if (double.IsNaN(x) || double.IsNaN(y) || double.IsInfinity(x) || double.IsInfinity(y))
+        {
+            return null;
+        }
+
+        return (Math.Clamp(x, 0.0, 1.0), Math.Clamp(y, 0.0, 1.0));
     }
 
     /// <summary>
