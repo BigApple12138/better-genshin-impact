@@ -445,7 +445,9 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         {
                             lastDistance = distance;
                             initialDistance ??= distance;
-                            if (distance <= ArriveDistanceMeters)
+                            // 对话/交互意图需贴近到 F 范围(~2m)才算到达；5m 就停下会永远触发不了 F 提示
+                            var arriveThreshold = stopOnF ? 2.0 : ArriveDistanceMeters;
+                            if (distance <= arriveThreshold)
                             {
                                 return new SmartToolResult(true, "arrived", $"已到达目标附近（追踪距离 {distance:0.#}m）");
                             }
@@ -619,6 +621,13 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                 wDown = true;
                             }
 
+                            // 对话/交互意图贴近(≤4m)且面向标记后主动按 F 触发对话，不依赖 F 提示检测，
+                            // 避免"到了却永远不出 F 提示"绕椅空转熔断
+                            if (stopOnF && lastDistance is <= 4)
+                            {
+                                InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_F);
+                            }
+
                             // 冲刺单点裁决：以安全门（含滞回）为准，避免与 ShouldSprint 重复裁决抖动
                             var wantSprint = sprint && gateAllowSprint;
                             if (wantSprint && !shiftDown)
@@ -634,7 +643,18 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         }
                         else
                         {
-                            ReleaseMovementKeys(ref wDown, ref shiftDown);
+                            // 边看边走：转向时保持前进（像人一样弧线逼近），不"停下转视角再走"造成顿挫；
+                            // 仅收冲刺，危险/攀爬/到达时才真正停步
+                            if (!wDown)
+                            {
+                                InputHub.Foreground.Keyboard.KeyDown(User32.VK.VK_W);
+                                wDown = true;
+                            }
+                            if (shiftDown)
+                            {
+                                InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_LSHIFT);
+                                shiftDown = false;
+                            }
                         }
                     }
 

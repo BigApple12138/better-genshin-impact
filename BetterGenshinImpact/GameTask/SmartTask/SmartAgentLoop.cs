@@ -339,6 +339,7 @@ public sealed class SmartAgentLoop
         // 3. 主循环：稀疏 LLM 决策 + 确定性回退，直到完成、超时或无法决策
         var futileCombatWalk = 0;
         var forceSwitchCommission = false;
+        string? prevTrackerText = null;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
@@ -403,6 +404,15 @@ public sealed class SmartAgentLoop
             {
                 stepsSinceCommissionProgress++;
             }
+
+            // 多阶段委托（鲁道夫→玛乔丽→鲁道夫）doneCount 只在结尾增长；
+            // 追踪目标文本变化=进入新子目标，视为进展，避免合法导航被无进展熔断误杀
+            var trackerText = observation.Tracker?.Text;
+            if (!string.IsNullOrWhiteSpace(trackerText) && trackerText != prevTrackerText)
+            {
+                stepsSinceCommissionProgress = 0;
+            }
+            prevTrackerText = trackerText;
 
             // 连续无进展回退熔断：避免回退策略在 track_commission / read_commissions 间无限死循环
             // 只有真实推进（到达/进圈/距离缩短/见敌/完成数增长/对话交互成功）才算进展，
