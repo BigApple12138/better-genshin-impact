@@ -17,8 +17,9 @@ public static class CommissionPathMatcher
 {
     /// <summary>
     /// 标题已匹配时，允许路径终点与大地图目标坐标的最大误差（提瓦特坐标系单位）。
+    /// 大地图中心常为委托区域圈中心，与路径终点（怪物落点）偏差可达百米，故标题命中时放宽。
     /// </summary>
-    public const double MaxDistanceWhenTitleMatched = 90.0;
+    public const double MaxDistanceWhenTitleMatched = 250.0;
 
     /// <summary>
     /// 仅靠纯坐标匹配时（无标题命中），允许路径终点与大地图目标坐标的最大误差。

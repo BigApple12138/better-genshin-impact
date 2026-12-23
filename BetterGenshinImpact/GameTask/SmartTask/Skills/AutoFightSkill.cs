@@ -117,7 +117,7 @@ public sealed class AutoFightSkill : ISmartSkill
                     runtime,
                     config,
                     session,
-                    new JObject { ["seconds"] = 4, ["sprint"] = true, ["stop_on_f"] = false },
+                    new JObject { ["seconds"] = 4, ["sprint"] = true, ["stop_on_f"] = false, ["mark_teleport_blocked"] = false },
                     ct).ConfigureAwait(false);
 
                 if (approachResult.Code == "terrain_blocked")
@@ -298,7 +298,7 @@ public sealed class AutoFightSkill : ISmartSkill
                         runtime,
                         config,
                         session,
-                        new JObject { ["seconds"] = 4, ["sprint"] = true, ["stop_on_f"] = false },
+                        new JObject { ["seconds"] = 4, ["sprint"] = true, ["stop_on_f"] = false, ["mark_teleport_blocked"] = false },
                         ct).ConfigureAwait(false);
 
                     if (walkRes.Code == "terrain_blocked")
@@ -335,6 +335,13 @@ public sealed class AutoFightSkill : ISmartSkill
                             "智能委托：追踪进度 {Cur}/{Total} 未完成，继续索敌清剿（本片无增长累计 {Stalled} 次）",
                             progress.Current, progress.Total, stalledSlices);
                         continue;
+                    }
+
+                    // 时限耗尽但本片有击杀推进：返回 progressed（成功），让状态机计入进展，避免误杀有进展战斗
+                    if (beforeProgress is { } bp && progress.Current > bp.Current)
+                    {
+                        return new SmartToolResult(true, "progressed",
+                            $"战斗有进展：追踪 {progress.Current}/{progress.Total}，继续清剿残余");
                     }
 
                     return new SmartToolResult(false, "incomplete",

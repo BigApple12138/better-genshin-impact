@@ -65,6 +65,11 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
 
         var candidateIndex = SmartArgumentReader.Int(args, "candidate_index", -1, MaxCandidateTeleports - 1, -1);
         var usePathing = SmartArgumentReader.Bool(args, "use_pathing", true);
+        // 显式序号越界/无候选时重置为 -1，避免永久短路 use_pathing 路径层
+        if (candidateIndex >= 0 && candidateIndex >= session.CandidateTeleports.Count)
+        {
+            candidateIndex = -1;
+        }
 
         var enteredMapOrMenu = false;
         var teleported = false;
@@ -75,6 +80,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             var tracker = new TrackerReader();
 
             // 1. 前置检查：需要处于主界面且当前有追踪目标
+            string? initialTrackerText = null;
             using (var initial = runtime.CaptureToRectArea())
             {
                 if (!Bv.IsInMainUi(initial))
@@ -82,7 +88,8 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                     return new SmartToolResult(false, "teleport_failed", "当前不在主界面，无法打开任务菜单");
                 }
 
-                if (tracker.Read(initial) == null)
+                initialTrackerText = tracker.Read(initial)?.Text;
+                if (initialTrackerText == null)
                 {
                     return new SmartToolResult(false, "no_objective", "当前没有追踪中的委托目标");
                 }
@@ -127,16 +134,19 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
 
             await runtime.Delay(MapReadyDelayMs, ct);
 
-            // 3. 尝试读取大地图中心（即当前追踪目标）的真实提瓦特坐标
+            // 3. 尝试读取大地图中心（即当前追踪目标）的真实提瓦特坐标（两次尝试，单次失败不弃整个路径层）
             var tpTask = new TpTask(runtime, config, ct);
             Point2f? objectivePos = null;
-            try
+            for (var attempt = 0; attempt < 2 && objectivePos == null; attempt++)
             {
-                objectivePos = tpTask.GetPositionFromBigMapNullable(nameof(MapTypes.Teyvat));
-            }
-            catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
-            {
-                TaskControl.Logger.LogDebug(e, "智能委托：大地图坐标识别失败，将回退到屏幕中心传送点匹配");
+                try
+                {
+                    objectivePos = tpTask.GetPositionFromBigMapNullable(nameof(MapTypes.Teyvat));
+                }
+                catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+                {
+                    TaskControl.Logger.LogDebug(e, "智能委托：大地图坐标识别失败（第 {Attempt} 次）", attempt + 1);
+                }
             }
 
             if (objectivePos is { } objPos && (Math.Abs(objPos.X) > 0.01f || Math.Abs(objPos.Y) > 0.01f))
@@ -150,8 +160,12 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 // 3.1 第一层：匹配本地 User\AutoPathing 现成委托路径，命中则直接交由原生 PathExecutor 沿路跑图
                 if (usePathing && candidateIndex < 0)
                 {
+                    // 标题为空（未走 track_commission）时用追踪栏文本兜底，避免只剩纯坐标 35 档
+                    var pathTitle = !string.IsNullOrWhiteSpace(session.ActiveCommissionTitle)
+                        ? session.ActiveCommissionTitle
+                        : initialTrackerText;
                     var matchedPath = CommissionPathMatcher.FindMatchingTask(
-                        session.ActiveCommissionTitle,
+                        pathTitle,
                         objPos,
                         nameof(MapTypes.Teyvat));
                     if (matchedPath != null)
@@ -159,17 +173,25 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                         TaskControl.Logger.LogInformation("智能委托：命中本地委托路径脚本「{Name}」，改由原生 PathExecutor 沿路前往",
                             matchedPath.Info?.Name ?? matchedPath.FileName);
                         await new ReturnMainUiTask(runtime).Start(ct).ConfigureAwait(false);
-                        var pathExecutor = new PathExecutor(runtime, config, ct);
-                        var pathResult = await pathExecutor.Pathing(matchedPath).ConfigureAwait(false);
-                        if (pathResult.IsSuccess)
+                        try
                         {
-                            teleported = true;
-                            return new SmartToolResult(true, "ok",
-                                $"已命中本地委托路径「{matchedPath.Info?.Name ?? matchedPath.FileName}」并沿路抵达目标点 ({objPos.X:0.#}, {objPos.Y:0.#})");
-                        }
+                            var pathExecutor = new PathExecutor(runtime, config, ct);
+                            var pathResult = await pathExecutor.Pathing(matchedPath).ConfigureAwait(false);
+                            if (pathResult.IsSuccess)
+                            {
+                                teleported = true;
+                                return new SmartToolResult(true, "ok",
+                                    $"已命中本地委托路径「{matchedPath.Info?.Name ?? matchedPath.FileName}」并沿路抵达目标点 ({objPos.X:0.#}, {objPos.Y:0.#})");
+                            }
 
-                        TaskControl.Logger.LogWarning("智能委托：委托路径脚本「{Name}」未完全走完，降级为候选传送点精准传送",
-                            matchedPath.Info?.Name ?? matchedPath.FileName);
+                            TaskControl.Logger.LogWarning("智能委托：委托路径脚本「{Name}」未完全走完，降级为候选传送点精准传送",
+                                matchedPath.Info?.Name ?? matchedPath.FileName);
+                        }
+                        catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+                        {
+                            // 路径执行异常不中断任务，降级为候选传送点精准传送
+                            TaskControl.Logger.LogWarning(e, "智能委托：委托路径脚本执行异常，降级为候选传送点精准传送");
+                        }
                     }
                 }
 

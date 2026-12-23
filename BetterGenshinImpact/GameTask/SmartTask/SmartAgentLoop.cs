@@ -337,6 +337,8 @@ public sealed class SmartAgentLoop
         }
 
         // 3. 主循环：稀疏 LLM 决策 + 确定性回退，直到完成、超时或无法决策
+        var futileCombatWalk = 0;
+        var forceSwitchCommission = false;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
@@ -369,6 +371,17 @@ public sealed class SmartAgentLoop
                 tag = "[回退]";
             }
 
+            // 战斗/行走往返长期无进展时强制切换委托，避免在不可达目标上烧尽 LLM 预算
+            if (forceSwitchCommission && observation.Commissions is { Entries.Count: > 0 })
+            {
+                var nextEntry = observation.Commissions.Entries[steps % observation.Commissions.Entries.Count];
+                decision = new SmartDecision("track_commission",
+                    new JObject { ["index"] = nextEntry.Index },
+                    "回退：战斗/行走往返无进展，切换委托");
+                tag = "[回退]";
+                forceSwitchCommission = false;
+            }
+
             // 3.2 执行决策并观察；若本步是决策选择的 read_commissions 则按进度判定完成，
             //     并重置自动校验计数，避免下一步立刻重复读取委托页
             var prevDoneCount = doneCount;
@@ -392,10 +405,15 @@ public sealed class SmartAgentLoop
             }
 
             // 连续无进展回退熔断：避免回退策略在 track_commission / read_commissions 间无限死循环
+            // 只有真实推进（到达/进圈/距离缩短/见敌/完成数增长/对话交互成功）才算进展，
+            // 避免 walk↔fight 反射循环把三种卡滞检测交替清零、烧尽预算
+            var realStepProgress = lastResult?.Success == true
+                && lastResult.Code is "arrived" or "in_area" or "progressed" or "enemy_visible";
             var madeProgress = tag != "[回退]"
                 || doneCount > prevDoneCount
                 || (lastResult?.Success == true
-                    && decision.Tool is "walk_toward_objective" or "auto_dialogue" or "auto_fight" or "interact");
+                    && decision.Tool is "auto_dialogue" or "interact")
+                || realStepProgress;
             if (madeProgress)
             {
                 consecutiveFallbackStall = 0;
@@ -409,6 +427,22 @@ public sealed class SmartAgentLoop
                     _logger.LogWarning("智能委托状态机熔断停止：{Message}", message);
                     return new SmartAgentLoopResult(false, doneCount > 0, message, steps, llmCalls, doneCount, logDirectory);
                 }
+            }
+
+            // walk↔fight 往返无进展计数：连续 10 步无真实推进则下一步强制切换委托
+            if (decision.Tool is "walk_toward_objective" or "auto_fight"
+                && !realStepProgress && doneCount == prevDoneCount)
+            {
+                futileCombatWalk++;
+            }
+            else
+            {
+                futileCombatWalk = 0;
+            }
+            if (futileCombatWalk >= 10)
+            {
+                forceSwitchCommission = true;
+                futileCombatWalk = 0;
             }
 
             // 全局无进展熔断：即使 LLM 持续返回合法 JSON，连续 45 步未推进完成数也强制止损
@@ -437,7 +471,9 @@ public sealed class SmartAgentLoop
             {
                 continue;
             }
-            if (fightingUnfinished)
+            // 关键完成类工具（对话/战斗）成功后必须校验，不被旧总线快照的 fightingUnfinished 压制，
+            // 避免 auto_fight 已返回 ok 却因 ≤2.5s 旧追踪仍显 7/8 而反复再开战
+            if (fightingUnfinished && !keyToolFinished)
             {
                 continue;
             }

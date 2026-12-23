@@ -188,6 +188,13 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             var climbEscapeAttempts = 0;
             var hazardReorientCount = 0;
             var gateAllowSprint = false;
+            var fbWaterStreak = 0;
+            var fbVoidStreak = 0;
+            // 战斗内短贴近受阻不应拉黑传送点（围栏小障碍），由调用方传 mark_teleport_blocked=false
+            var markTeleportOnBlocked = SmartArgumentReader.Bool(args, "mark_teleport_blocked", true);
+            string BlockedHint() => markTeleportOnBlocked
+                ? MarkCurrentTeleportBlockedAndBuildHint(session, initialDistance, lastDistance)
+                : "请结合截图小地图道路/桥梁/水面绕行，或改用其它传送点。";
 
             try
             {
@@ -228,6 +235,8 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             gateMotion = live!.Motion;
                             gateWater = live.WaterAhead;
                             gateVoid = live.VoidAhead;
+                            fbWaterStreak = 0;
+                            fbVoidStreak = 0;
                         }
                         else
                         {
@@ -243,7 +252,12 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             else
                             {
                                 gateMotion = Bv.GetMotionStatus(motionRa);
-                                (gateWater, gateVoid) = LocomotionSafetyGate.ProbeForward(motionRa.SrcMat);
+                                // 兜底探测同样两帧确认，与总线消抖语义一致，避免单帧误报
+                                var (wRaw, vRaw) = LocomotionSafetyGate.ProbeForward(motionRa.SrcMat);
+                                fbWaterStreak = wRaw ? fbWaterStreak + 1 : 0;
+                                fbVoidStreak = vRaw ? fbVoidStreak + 1 : 0;
+                                gateWater = fbWaterStreak >= 2;
+                                gateVoid = fbVoidStreak >= 2;
                             }
                         }
 
@@ -297,7 +311,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                     TaskControl.Logger.LogInformation("智能委托：行走误入攀爬，已退出并改向（第 {Count} 次）", climbEscapeAttempts);
                                     if (climbEscapeAttempts >= MaxClimbEscapeAttempts)
                                     {
-                                        var climbHint = MarkCurrentTeleportBlockedAndBuildHint(session, initialDistance, lastDistance);
+                                        var climbHint = BlockedHint();
                                         return new SmartToolResult(false, "terrain_blocked",
                                             $"多次误入攀爬，前方山壁/障碍不可直走，停止直线硬冲。{climbHint}");
                                     }
@@ -328,7 +342,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                         waterAhead, voidAhead, hazardReorientCount);
                                     if (hazardReorientCount >= LocomotionSafetyGate.MaxHazardReorient)
                                     {
-                                        var hazardHint = MarkCurrentTeleportBlockedAndBuildHint(session, initialDistance, lastDistance);
+                                        var hazardHint = BlockedHint();
                                         return new SmartToolResult(false, "terrain_blocked",
                                             $"前方水面/悬崖/障碍多次拦截，不可直走，停止直线硬冲。{hazardHint}");
                                     }
@@ -415,11 +429,12 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                 wStallMs = 0d;
                                 lastUnstuckStallMs = 0d;
                                 unstuckAttempts = 0;
+                                hazardReorientCount = 0; // 有真实推进时清零危险改向计数，避免累计误判 terrain_blocked
                             }
                             else if (wDown && wStallMs >= TerrainBlockedThresholdMs)
                             {
                                 // 连续按住 W 超过 5.5 秒且距离与地图坐标均无有效推进：判定被山崖/河流/城墙阻挡
-                                var nextHint = MarkCurrentTeleportBlockedAndBuildHint(session, initialDistance, lastDistance);
+                                var nextHint = BlockedHint();
                                 var posNote = lastWorldPos != null
                                     ? $"当前坐标 ({lastWorldPos.X:0.#},{lastWorldPos.Y:0.#})"
                                     : $"当前追踪距离 {distance:0.#}m";
@@ -448,7 +463,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         else if (wDown && anchorWorldPos != null && wStallMs >= TerrainBlockedThresholdMs)
                         {
                             // 即使 OCR 未读到距离，只要持续按住 W 且小地图真实坐标连续 5.5 秒无有效位移，同样触发地形阻挡早停
-                            var nextHint = MarkCurrentTeleportBlockedAndBuildHint(session, initialDistance, lastDistance);
+                            var nextHint = BlockedHint();
                             var posNote = lastWorldPos != null
                                 ? $"当前坐标 ({lastWorldPos.X:0.#},{lastWorldPos.Y:0.#})"
                                 : "地图坐标停滞";

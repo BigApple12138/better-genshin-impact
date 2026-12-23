@@ -192,9 +192,14 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                         }
                         else
                         {
-                            _waterStreak = 0;
-                            _voidStreak = 0;
-                            _enemyStreak = 0;
+                            // 单帧 Unknown（特效遮派蒙）保留 streak，与 PublishVisionUpdate 保留前值语义一致；
+                            // 仅明确离开主界面才清零，避免恢复首帧把保留的危险覆盖为 false
+                            if (uiState != SmartUiState.Unknown)
+                            {
+                                _waterStreak = 0;
+                                _voidStreak = 0;
+                                _enemyStreak = 0;
+                            }
                         }
 
                         _visionTick++;

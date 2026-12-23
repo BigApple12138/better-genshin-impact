@@ -534,6 +534,40 @@ public sealed class SmartAgentPlatformTests
     }
 
     [Fact]
+    public void CommissionPathMatcher_TitleMatch_RelaxedTo250_CoordinateOnlyStill35()
+    {
+        var candidates = new List<CommissionPathMatcher.PathCandidate>
+        {
+            new("a.json", "持盾的危机-千风神殿-1", "Teyvat", -1737.9, 2179)
+        };
+        // 大地图中心与路径终点偏差 150：标题命中放宽到 250 应命中
+        var hit = CommissionPathMatcher.MatchBestCandidate(candidates, "持盾的危机", -1737.5, 2329, "Teyvat");
+        Assert.NotNull(hit);
+        // 无标题纯坐标 150 > 35 应拒
+        Assert.Null(CommissionPathMatcher.MatchBestCandidate(candidates, null, -1737.5, 2329, "Teyvat"));
+    }
+
+    [Fact]
+    public void Fallback_AllCandidatesFailed_DoesNotTeleportToFailedPoint()
+    {
+        var obs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Tracker = new TrackerObservation("消灭所有魔物 0/5", 500, 0.5, 0.4),
+            LastTool = "read_commissions",
+            LastToolCode = "ok",
+            NearbyTeleports =
+            [
+                new TeleportCandidateSummary(0, "a", "锚点A", "蒙德", 0, 0, 200, "北 200", true),
+                new TeleportCandidateSummary(1, "b", "锚点B", "蒙德", 0, 0, 300, "东 300", true)
+            ]
+        };
+        var d = SmartFallbackPolicy.Decide(obs);
+        Assert.NotNull(d);
+        Assert.NotEqual("teleport_near_objective", d!.Tool);
+    }
+
+    [Fact]
     public void MapBearingAndCandidateTeleportSelection_SkipsFailedWaypointAndFallsBackOnFailedExplicit()
     {
         // 原神坐标系：+Y 向北，+X 向西

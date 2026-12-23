@@ -104,7 +104,9 @@ public static class SmartFallbackPolicy
         var skipTeleport = obs.LastTool == "teleport_near_objective"
             || (obs.LastTool == "walk_toward_objective" && obs.LastToolCode == "progressed")
             || (obs.NearbyTeleports is { Count: > 0 } && distance <= 350.0);
-        if (distance > TeleportDistanceThresholdMeters && !skipTeleport && !activeTimedChallenge)
+        // 全部候选已受阻时不再无 index 传送（会回退到受阻 candidates[0] 成环）
+        var hasUnfailedCandidate = obs.NearbyTeleports == null || obs.NearbyTeleports.Any(t => !t.Failed);
+        if (distance > TeleportDistanceThresholdMeters && !skipTeleport && !activeTimedChallenge && hasUnfailedCandidate)
         {
             return new SmartDecision("teleport_near_objective", new JObject(), "回退：追踪目标超过 150 米，传送至附近");
         }
