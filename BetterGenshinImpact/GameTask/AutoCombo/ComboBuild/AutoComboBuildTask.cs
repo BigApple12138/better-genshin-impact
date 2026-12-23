@@ -147,6 +147,27 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
     }
 
     /// <summary>
+    /// 后台建树入口（供秘境等并行场景）：优先命中本地缓存（0 LLM 秒级重放），未命中才调用 LLM 建树并落盘。
+    /// 避免每次运行都重新 LLM 建树，保证本地持久化生效。
+    /// </summary>
+    public static async Task<ComboTreeSession> BuildOrLoadComboAsync(
+        Avatar[] avatars, AllConfig config, ILogger logger, CancellationToken ct)
+    {
+        var cached = await AutoComboCacheStore.TryLoadAsync(avatars, logger, ct).ConfigureAwait(false);
+        if (cached != null)
+        {
+            AutoComboRuntime.Session = cached;
+            logger.LogInformation("自动连招：命中本地持久化缓存，0 LLM 调用重放");
+            return cached;
+        }
+
+        var effectiveConfig = ResolveEffectiveBuildConfig(config);
+        var built = await BuildComboTreeAsync(avatars, effectiveConfig, logger, ct).ConfigureAwait(false);
+        AutoComboRuntime.Session = built;
+        return built;
+    }
+
+    /// <summary>
     /// 合并自动连招配置与 Agent 控制台统一 LLM 配置：优先使用自动连招卡片字段，留空时回退至 SmartTaskConfig，
     /// 避免仅在 Agent 控制台配置了密钥/模型时建树报错。
     /// </summary>

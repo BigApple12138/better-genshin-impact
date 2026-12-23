@@ -187,7 +187,21 @@ public class Avatar
     {
         if (Bv.IsInRevivePrompt(region))
         {
-            Logger.LogWarning("检测到复苏界面，存在角色被击败，前往七天神像复活");
+            // 先给原地复活（自动吃药/奶妈/复苏道具）一个窗口，避免一死亡就退出秘境浪费时间；
+            // 仅当原地无法复活时才前往七天神像
+            Logger.LogInformation("检测到复苏界面，先尝试原地复活，避免直接退出");
+            for (var i = 0; i < 6; i++)
+            {
+                runtime.Sleep(500, ct);
+                using var recheck = runtime.CaptureToRectArea();
+                if (!Bv.IsInRevivePrompt(recheck))
+                {
+                    Logger.LogInformation("原地复活成功，继续战斗");
+                    return;
+                }
+            }
+
+            Logger.LogWarning("原地复活失败，前往七天神像复活");
             // 先打开地图
             InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE); // NOTE: 此处按下Esc是为了关闭复苏界面，无需改键
             runtime.Sleep(600, ct);
