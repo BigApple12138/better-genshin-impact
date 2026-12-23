@@ -262,9 +262,13 @@ public sealed class AutoFightSkill : ISmartSkill
                         $"追踪进度已完成（{completedProgress.Current}/{completedProgress.Total}），自动校验委托进度");
                 }
 
-                // 普通战斗委托追踪栏消失通常表示魔物已清理；返回成功由状态机 F1 校验，避免误报成功或卡死超时
+                // 普通战斗委托追踪栏消失通常表示魔物已清理；但若战前进度未满(如0/1)而追踪突然消失，
+                // 多是转场/读失败/未真正接敌（狂风之核等飞行Boss未锁怪），不能报成功，交由后续重试/贴近
+                var beforeProg0 = TrackerReader.ParseProgress(beforeSliceTracker?.Text);
+                var beforeIncomplete = beforeProg0 is { } bp0 && bp0.Current < bp0.Total;
                 if (afterSliceTracker == null
                     && beforeSliceTracker != null
+                    && !beforeIncomplete
                     && !TrackerReader.IsChallengeActive(beforeSliceTracker.Text)
                     && CommissionIntentClassifier.Classify(beforeSliceTracker.Text) == CommissionIntent.Combat)
                 {

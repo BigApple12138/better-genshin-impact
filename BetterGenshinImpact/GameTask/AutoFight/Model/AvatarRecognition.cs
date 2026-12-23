@@ -532,6 +532,7 @@ public static class AvatarRecognition
                     var drawList = new List<MaskWindowDrawingShape>();
 
                     bool hasLegendaryBar = valid.Any(b => IsLegendaryBar(b.x, b.y, assetScale));
+                    bool onlyLegendaryBars = valid.Count > 0 && valid.All(b => IsLegendaryBar(b.x, b.y, assetScale));
 
                     // 2. 血条追踪：存在有效普通血条且无传奇时，朝任务提示附近/最近血条方向移动鼠标；
                     //    若任务标记可见但所有血条都离标记很远，则不追无关怪物，继续朝标记方向转视角
@@ -542,7 +543,9 @@ public static class AvatarRecognition
                         ? SelectTargetBarIndex(valid, preAimX, preAimY, hintPx,
                             strictTargetHint && hintPx != null ? strictHintDistance : double.PositiveInfinity)
                         : -1;
-                    if (nearestIndex >= 0 && !hasLegendaryBar)
+                    // 有任务提示点时传奇/Boss 血条就是任务目标（狂风之核等），必须锁定；
+                    // 场上只有传奇血条（纯Boss战）也锁定；无提示且混有普通怪时保留原"不盲锁传奇"行为
+                    if (nearestIndex >= 0 && (!hasLegendaryBar || hintPx != null || onlyLegendaryBars))
                     {
                         lastSeenTargetTime = DateTime.UtcNow;
                         var nearest = valid[nearestIndex];
