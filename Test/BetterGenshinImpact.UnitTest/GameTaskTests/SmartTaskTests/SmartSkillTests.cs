@@ -389,6 +389,18 @@ public sealed class SmartSkillTests
     }
 
     [Theory]
+    [InlineData(true, 100.0, "消灭所有魔物 0/5", 0, true)]
+    [InlineData(true, 20.0, "消灭所有魔物 0/5", 0, false)]
+    [InlineData(true, null, "消灭所有魔物 0/5", 0, false)]
+    [InlineData(true, 100.0, "与鲁道夫对话 高处39m", 0, false)]
+    [InlineData(true, 100.0, "消灭所有魔物 0/5", 1, false)]
+    [InlineData(false, 100.0, "消灭所有魔物 0/5", 0, false)]
+    public void WalkShouldSprint_GatesByDistanceHeightAndHazard(bool sprint, double? dist, string? text, int hazard, bool expected)
+    {
+        Assert.Equal(expected, WalkTowardObjectiveSkill.ShouldSprint(sprint, dist, text, hazard));
+    }
+
+    [Theory]
     [InlineData("摧毁史莱姆气球 0/1", true)]
     [InlineData("危险运输现象", true)]
     [InlineData("消灭所有魔物 0/5", false)]

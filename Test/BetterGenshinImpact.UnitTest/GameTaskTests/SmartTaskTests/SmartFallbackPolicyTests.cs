@@ -25,6 +25,29 @@ public sealed class SmartFallbackPolicyTests
     }
 
     [Fact]
+    public void Decide_WalkTerrainBlocked_SwitchesToNextUnfailedTeleportCandidate()
+    {
+        var obs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Tracker = new TrackerObservation("与鲁道夫对话 高处39m", 39, 0.5, 0.4),
+            LastTool = "walk_toward_objective",
+            LastToolCode = "terrain_blocked",
+            NearbyTeleports =
+            [
+                new TeleportCandidateSummary(0, "id0", "锚点A", "蒙德", 0, 0, 112, "东南 112", true),
+                new TeleportCandidateSummary(1, "id1", "锚点B", "蒙德", 0, 0, 205, "正东 205", false)
+            ]
+        };
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("teleport_near_objective", decision!.Tool);
+        Assert.Equal(1, decision.Args["candidate_index"]!.Value<int>());
+    }
+
+    [Fact]
     public void Decide_TalkUi_ReturnsAutoDialogue()
     {
         // 对话界面最优先：即使同时有 F 提示与追踪标记也只推进对话

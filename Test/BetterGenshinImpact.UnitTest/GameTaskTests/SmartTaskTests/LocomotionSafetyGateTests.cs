@@ -1,0 +1,83 @@
+using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.SmartTask.Skills;
+using OpenCvSharp;
+
+namespace BetterGenshinImpact.UnitTest.GameTaskTests.SmartTaskTests;
+
+/// <summary>
+/// 移动安全门（Freefall 架构移植）测试：硬危险优先、保守冲刺、水/深渊颜色探测。
+/// </summary>
+public sealed class LocomotionSafetyGateTests
+{
+    /// <summary>失焦最高优先：即使其它条件允许冲刺也暂停。</summary>
+    [Fact]
+    public void Decide_NotInFocus_Pauses()
+    {
+        var v = LocomotionSafetyGate.Decide(false, MotionStatus.Normal, false, false, false, 100, false, 0);
+        Assert.Equal(LocomotionSafetyGate.Verdict.Pause, v);
+    }
+
+    /// <summary>空中优先下落攻击，避免取消滑翔摔死。</summary>
+    [Fact]
+    public void Decide_Fly_Plunges()
+    {
+        var v = LocomotionSafetyGate.Decide(true, MotionStatus.Fly, false, false, false, 100, false, 0);
+        Assert.Equal(LocomotionSafetyGate.Verdict.Plunge, v);
+    }
+
+    /// <summary>攀爬优先退出。</summary>
+    [Fact]
+    public void Decide_Climb_Exits()
+    {
+        var v = LocomotionSafetyGate.Decide(true, MotionStatus.Climb, false, false, false, 100, false, 0);
+        Assert.Equal(LocomotionSafetyGate.Verdict.ExitClimb, v);
+    }
+
+    /// <summary>前方水/深渊/停滞/危险次数超限都停步改向。</summary>
+    [Theory]
+    [InlineData(true, false, false, 0)]
+    [InlineData(false, true, false, 0)]
+    [InlineData(false, false, true, 0)]
+    [InlineData(false, false, false, 3)]
+    public void Decide_Hazard_StopReorient(bool water, bool voidAhead, bool stalled, int hazard)
+    {
+        var v = LocomotionSafetyGate.Decide(true, MotionStatus.Normal, water, voidAhead, stalled, 100, false, hazard);
+        Assert.Equal(LocomotionSafetyGate.Verdict.StopReorient, v);
+    }
+
+    /// <summary>高处目标只步行不冲刺；长距离平地才冲刺；近距步行。</summary>
+    [Theory]
+    [InlineData(100.0, true, false)]
+    [InlineData(100.0, false, true)]
+    [InlineData(20.0, false, false)]
+    public void Decide_SprintGating(double dist, bool highPlace, bool expectSprint)
+    {
+        var v = LocomotionSafetyGate.Decide(true, MotionStatus.Normal, false, false, false, dist, highPlace, 0);
+        Assert.Equal(expectSprint ? LocomotionSafetyGate.Verdict.Sprint : LocomotionSafetyGate.Verdict.Walk, v);
+    }
+
+    /// <summary>水面/深渊颜色判定。</summary>
+    [Fact]
+    public void ColorProbes_DetectWaterAndVoid()
+    {
+        Assert.True(LocomotionSafetyGate.IsWaterColor(new Vec3b(180, 120, 60)));
+        Assert.False(LocomotionSafetyGate.IsWaterColor(new Vec3b(60, 120, 180)));
+        Assert.True(LocomotionSafetyGate.IsVoidColor(new Vec3b(20, 20, 20)));
+        Assert.False(LocomotionSafetyGate.IsVoidColor(new Vec3b(60, 120, 180)));
+    }
+
+    /// <summary>底部中央条带探测：合成水面帧应报水，合成暗帧应报深渊。</summary>
+    [Fact]
+    public void ProbeForward_DetectsWaterAndVoidStrips()
+    {
+        using var water = new Mat(720, 1280, MatType.CV_8UC3, new Scalar(180, 120, 60));
+        var (w, v) = LocomotionSafetyGate.ProbeForward(water);
+        Assert.True(w);
+        Assert.False(v);
+
+        using var dark = new Mat(720, 1280, MatType.CV_8UC3, new Scalar(20, 20, 20));
+        var (w2, v2) = LocomotionSafetyGate.ProbeForward(dark);
+        Assert.False(w2);
+        Assert.True(v2);
+    }
+}

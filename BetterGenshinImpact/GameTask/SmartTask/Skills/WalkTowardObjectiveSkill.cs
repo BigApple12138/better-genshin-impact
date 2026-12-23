@@ -186,6 +186,8 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             var inAreaLostCount = 0;
             var nextMotionCheckMs = 0d;
             var climbEscapeAttempts = 0;
+            var hazardReorientCount = 0;
+            var gateAllowSprint = false;
 
             try
             {
@@ -215,7 +217,8 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         return new SmartToolResult(true, "arrived", "行走过程中已进入对话界面，停止前进");
                     }
 
-                    // 2.12 误入攀爬/滑翔检测：行走不应爬山或滑翔，发现立即退出并改向，避免沿山壁直爬
+                    // 2.12 移动安全门（移植 Freefall 安全门+离线快决策）：每个感知 tick 用最新画面裁决，
+                    //      眼睛看到的水/悬崖/攀爬/滑翔立刻作用于手，避免开环冲刺摔死/淹死
                     if (elapsedMs >= nextMotionCheckMs)
                     {
                         nextMotionCheckMs = elapsedMs + MotionCheckIntervalMs;
@@ -224,42 +227,79 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         if (motionRa != null)
                         {
                             var motion = Bv.GetMotionStatus(motionRa);
-                            if (motion == MotionStatus.Climb)
+                            var (waterAhead, voidAhead) = LocomotionSafetyGate.ProbeForward(motionRa.SrcMat);
+                            var highPlace = latestTracker?.Text?.Contains("高处", StringComparison.Ordinal) == true;
+                            var verdict = LocomotionSafetyGate.Decide(
+                                inFocus: true,
+                                motion: motion,
+                                waterAhead: waterAhead,
+                                voidAhead: voidAhead,
+                                stalled: wDown && wStallMs >= JumpUnstuckIntervalMs,
+                                distance: lastDistance,
+                                highPlace: highPlace,
+                                hazardCount: hazardReorientCount);
+
+                            switch (verdict)
                             {
-                                climbEscapeAttempts++;
-                                ReleaseMovementKeys(ref wDown, ref shiftDown);
-                                InputHub.Foreground.SimulateAction(GIActions.Drop);
-                                await runtime.Delay(120, ct).ConfigureAwait(false);
-                                InputHub.Foreground.Keyboard.KeyDown(User32.VK.VK_S);
-                                try
-                                {
-                                    await runtime.Delay(500, ct).ConfigureAwait(false);
-                                }
-                                finally
-                                {
-                                    InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_S);
-                                }
+                                case LocomotionSafetyGate.Verdict.Pause:
+                                    ReleaseMovementKeys(ref wDown, ref shiftDown);
+                                    continue;
 
-                                var turn = climbEscapeAttempts % 2 == 1 ? -350 : 350;
-                                InputHub.Foreground.Mouse.MoveMouseBy((int)(turn * runtime.SystemInfo.DpiScale), 0);
-                                TaskControl.Logger.LogInformation("智能委托：行走误入攀爬，已退出并改向（第 {Count} 次）", climbEscapeAttempts);
-                                if (climbEscapeAttempts >= MaxClimbEscapeAttempts)
-                                {
-                                    var climbHint = MarkCurrentTeleportBlockedAndBuildHint(session, initialDistance, lastDistance);
-                                    return new SmartToolResult(false, "terrain_blocked",
-                                        $"多次误入攀爬，前方山壁/障碍不可直走，停止直线硬冲。{climbHint}");
-                                }
+                                case LocomotionSafetyGate.Verdict.Plunge:
+                                    // 已在空中/滑翔：不能按 X 取消滑翔（会直坠摔死），改用下落攻击安全落地
+                                    ReleaseMovementKeys(ref wDown, ref shiftDown);
+                                    InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+                                    await runtime.Delay(300, ct).ConfigureAwait(false);
+                                    continue;
 
-                                continue;
-                            }
+                                case LocomotionSafetyGate.Verdict.ExitClimb:
+                                    climbEscapeAttempts++;
+                                    ReleaseMovementKeys(ref wDown, ref shiftDown);
+                                    InputHub.Foreground.SimulateAction(GIActions.Drop);
+                                    await runtime.Delay(120, ct).ConfigureAwait(false);
+                                    InputHub.Foreground.Keyboard.KeyDown(User32.VK.VK_S);
+                                    try
+                                    {
+                                        await runtime.Delay(500, ct).ConfigureAwait(false);
+                                    }
+                                    finally
+                                    {
+                                        InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_S);
+                                    }
 
-                            if (motion == MotionStatus.Fly)
-                            {
-                                // 已在空中/滑翔：不能按 X 取消滑翔（会直坠摔死），改用下落攻击安全落地
-                                ReleaseMovementKeys(ref wDown, ref shiftDown);
-                                InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-                                await runtime.Delay(300, ct).ConfigureAwait(false);
-                                continue;
+                                    var climbTurn = climbEscapeAttempts % 2 == 1 ? -350 : 350;
+                                    InputHub.Foreground.Mouse.MoveMouseBy((int)(climbTurn * runtime.SystemInfo.DpiScale), 0);
+                                    TaskControl.Logger.LogInformation("智能委托：行走误入攀爬，已退出并改向（第 {Count} 次）", climbEscapeAttempts);
+                                    if (climbEscapeAttempts >= MaxClimbEscapeAttempts)
+                                    {
+                                        var climbHint = MarkCurrentTeleportBlockedAndBuildHint(session, initialDistance, lastDistance);
+                                        return new SmartToolResult(false, "terrain_blocked",
+                                            $"多次误入攀爬，前方山壁/障碍不可直走，停止直线硬冲。{climbHint}");
+                                    }
+
+                                    continue;
+
+                                case LocomotionSafetyGate.Verdict.StopReorient:
+                                    hazardReorientCount++;
+                                    ReleaseMovementKeys(ref wDown, ref shiftDown);
+                                    var hazardTurn = hazardReorientCount % 2 == 1 ? -420 : 420;
+                                    InputHub.Foreground.Mouse.MoveMouseBy((int)(hazardTurn * runtime.SystemInfo.DpiScale), 0);
+                                    TaskControl.Logger.LogInformation(
+                                        "智能委托：安全门拦截（水={Water} 深渊={Void} 停滞={Stall}），停步改向（第 {Count} 次）",
+                                        waterAhead, voidAhead, wDown && wStallMs >= JumpUnstuckIntervalMs, hazardReorientCount);
+                                    if (hazardReorientCount >= LocomotionSafetyGate.MaxHazardReorient)
+                                    {
+                                        var hazardHint = MarkCurrentTeleportBlockedAndBuildHint(session, initialDistance, lastDistance);
+                                        return new SmartToolResult(false, "terrain_blocked",
+                                            $"前方水面/悬崖/障碍多次拦截，不可直走，停止直线硬冲。{hazardHint}");
+                                    }
+
+                                    await runtime.Delay(200, ct).ConfigureAwait(false);
+                                    continue;
+
+                                default:
+                                    gateAllowSprint = verdict == LocomotionSafetyGate.Verdict.Sprint;
+                                    break;
                             }
                         }
                     }
@@ -456,10 +496,18 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                 InputHub.Foreground.Keyboard.KeyDown(User32.VK.VK_W);
                                 wDown = true;
                             }
-                            if (sprint && !shiftDown)
+
+                            var wantSprint = sprint && gateAllowSprint
+                                && ShouldSprint(sprint, lastDistance, latestTracker?.Text, climbEscapeAttempts);
+                            if (wantSprint && !shiftDown)
                             {
                                 InputHub.Foreground.Keyboard.KeyDown(User32.VK.VK_LSHIFT);
                                 shiftDown = true;
+                            }
+                            else if (!wantSprint && shiftDown)
+                            {
+                                InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_LSHIFT);
+                                shiftDown = false;
                             }
                         }
                         else
@@ -505,6 +553,30 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     public static bool ShouldStopOnF(bool stopOnF, double? lastDistanceMeters)
     {
         return stopOnF && (lastDistanceMeters == null || lastDistanceMeters.Value <= StopOnFMaxDistanceMeters);
+    }
+
+    /// <summary>
+    /// 判断当前是否允许冲刺：仅在长距离且无危险信号时冲刺，避免冲下悬崖/冲进水里摔死淹死。
+    /// 目标在"高处"、距离未知/较近、或刚发生过攀爬脱困时一律步行。
+    /// </summary>
+    /// <param name="sprint">调用方是否请求冲刺。</param>
+    /// <param name="lastDistanceMeters">最近一次读取的追踪距离（米）。</param>
+    /// <param name="trackerText">追踪栏文本（含"高处"等垂直提示）。</param>
+    /// <param name="hazardAttempts">本次行走已发生的攀爬脱困次数。</param>
+    /// <returns>允许冲刺为 true。</returns>
+    internal static bool ShouldSprint(bool sprint, double? lastDistanceMeters, string? trackerText, int hazardAttempts)
+    {
+        if (!sprint || hazardAttempts > 0)
+        {
+            return false;
+        }
+
+        if (trackerText != null && trackerText.Contains("高处", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return lastDistanceMeters is > 35;
     }
 
     /// <summary>

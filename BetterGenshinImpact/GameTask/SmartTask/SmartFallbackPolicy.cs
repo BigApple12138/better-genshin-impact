@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.GameTask.SmartTask;
@@ -106,6 +107,22 @@ public static class SmartFallbackPolicy
         if (distance > TeleportDistanceThresholdMeters && !skipTeleport && !activeTimedChallenge)
         {
             return new SmartDecision("teleport_near_objective", new JObject(), "回退：追踪目标超过 150 米，传送至附近");
+        }
+
+        // 4.5 行走被地形阻挡/丢标时，不再直线硬冲或原地环视，自动换下一个未受阻的候选传送点（绕开悬崖/河流/城墙）
+        if (obs.LastTool == "walk_toward_objective"
+            && obs.LastToolCode is "terrain_blocked" or "lost_marker"
+            && obs.NearbyTeleports is { Count: > 0 }
+            && !activeTimedChallenge)
+        {
+            var nextCandidate = obs.NearbyTeleports.FirstOrDefault(t => !t.Failed);
+            if (nextCandidate != null)
+            {
+                return new SmartDecision(
+                    "teleport_near_objective",
+                    new JObject { ["candidate_index"] = nextCandidate.Index },
+                    $"回退：行走受阻，改传候选 [{nextCandidate.Index}]「{nextCandidate.Name}」绕开地形");
+            }
         }
 
         // 5. 追踪标记可见，或刚传送后虽背对标记但追踪栏已有距离：朝目标行走（技能内自带环视找紫标）
