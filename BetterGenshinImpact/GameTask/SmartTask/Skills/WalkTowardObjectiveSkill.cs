@@ -287,7 +287,8 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                 distance: lastDistance,
                                 highPlace: highPlace,
                                 hazardCount: hazardReorientCount,
-                                currentlySprinting: shiftDown);
+                                currentlySprinting: shiftDown,
+                                nearTarget: lastDistance is <= 8);
 
                             // 高处目标攀爬登顶视为有效推进，重置停滞计时，避免爬墙时被误判 terrain_blocked；
                             // 但累计攀爬时长超限（不可爬高墙反复爬-坠）则判定地形不可直走，避免无限循环烧预算

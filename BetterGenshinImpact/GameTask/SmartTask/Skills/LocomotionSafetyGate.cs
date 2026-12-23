@@ -61,7 +61,8 @@ public static class LocomotionSafetyGate
         double? distance,
         bool highPlace,
         int hazardCount,
-        bool currentlySprinting = false)
+        bool currentlySprinting = false,
+        bool nearTarget = false)
     {
         if (!inFocus)
         {
@@ -80,9 +81,10 @@ public static class LocomotionSafetyGate
             return highPlace ? Verdict.Walk : Verdict.ExitClimb;
         }
 
-        // 高处目标仅在攀爬阶段豁免"深渊/暗区"（那是要翻越的墙）；登顶后（Normal）恢复拦截，避免跑过平台对侧坠崖
-        var voidHazard = voidAhead && !(highPlace && motion == MotionStatus.Climb);
-        if (waterAhead || voidHazard || stalled || hazardCount >= MaxHazardReorient)
+        // 近目标（≤8m，如教堂门口/台阶/护栏）时深色地面/栏杆常被误判深渊，豁免环境危险，避免贴脸还 terrain_blocked
+        var voidHazard = voidAhead && !(highPlace && motion == MotionStatus.Climb) && !nearTarget;
+        var waterHazard = waterAhead && !nearTarget;
+        if (waterHazard || voidHazard || (stalled && !nearTarget) || hazardCount >= MaxHazardReorient)
         {
             return Verdict.StopReorient;
         }

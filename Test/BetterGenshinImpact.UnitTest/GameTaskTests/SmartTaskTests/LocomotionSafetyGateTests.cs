@@ -68,6 +68,17 @@ public sealed class LocomotionSafetyGateTests
             LocomotionSafetyGate.Decide(true, MotionStatus.Normal, true, false, false, 20, true, 0));
     }
 
+    /// <summary>近目标(≤8m)豁免环境危险误报（教堂门口/台阶/护栏），避免贴脸 terrain_blocked。</summary>
+    [Fact]
+    public void Decide_NearTarget_SuppressesFalseHazard()
+    {
+        Assert.NotEqual(LocomotionSafetyGate.Verdict.StopReorient,
+            LocomotionSafetyGate.Decide(true, MotionStatus.Normal, false, true, true, 2, false, 0, false, true));
+        // 远目标仍拦截
+        Assert.Equal(LocomotionSafetyGate.Verdict.StopReorient,
+            LocomotionSafetyGate.Decide(true, MotionStatus.Normal, false, true, false, 100, false, 0, false, false));
+    }
+
     /// <summary>攀爬优先退出。</summary>
     [Fact]
     public void Decide_Climb_Exits()
