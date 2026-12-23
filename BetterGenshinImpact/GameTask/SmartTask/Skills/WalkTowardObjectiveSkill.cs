@@ -257,10 +257,12 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                 motion: motion,
                                 waterAhead: waterAhead,
                                 voidAhead: voidAhead,
-                                stalled: wDown && wStallMs >= JumpUnstuckIntervalMs,
+                                // 停滞交给下方侧移/terrain_blocked 逻辑裁决，安全门只管环境危险，避免双重裁决互相抵消
+                                stalled: false,
                                 distance: lastDistance,
                                 highPlace: highPlace,
-                                hazardCount: hazardReorientCount);
+                                hazardCount: hazardReorientCount,
+                                currentlySprinting: shiftDown);
 
                             switch (verdict)
                             {
@@ -305,11 +307,25 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                 case LocomotionSafetyGate.Verdict.StopReorient:
                                     hazardReorientCount++;
                                     ReleaseMovementKeys(ref wDown, ref shiftDown);
+                                    // 重置停滞计时，给改向后的重新推进一个完整窗口，避免立即再次判停滞
+                                    wStallMs = 0;
+                                    lastUnstuckStallMs = 0;
                                     var hazardTurn = hazardReorientCount % 2 == 1 ? -420 : 420;
                                     InputHub.Foreground.Mouse.MoveMouseBy((int)(hazardTurn * runtime.SystemInfo.DpiScale), 0);
+                                    // 侧移一步真正绕开障碍，而非只转视角
+                                    var sideKey = hazardReorientCount % 2 == 1 ? User32.VK.VK_A : User32.VK.VK_D;
+                                    InputHub.Foreground.Keyboard.KeyDown(sideKey);
+                                    try
+                                    {
+                                        await runtime.Delay(400, ct).ConfigureAwait(false);
+                                    }
+                                    finally
+                                    {
+                                        InputHub.Foreground.Keyboard.KeyUp(sideKey);
+                                    }
                                     TaskControl.Logger.LogInformation(
-                                        "智能委托：安全门拦截（水={Water} 深渊={Void} 停滞={Stall}），停步改向（第 {Count} 次）",
-                                        waterAhead, voidAhead, wDown && wStallMs >= JumpUnstuckIntervalMs, hazardReorientCount);
+                                        "智能委托：安全门拦截（水={Water} 深渊={Void}），停步侧移改向（第 {Count} 次）",
+                                        waterAhead, voidAhead, hazardReorientCount);
                                     if (hazardReorientCount >= LocomotionSafetyGate.MaxHazardReorient)
                                     {
                                         var hazardHint = MarkCurrentTeleportBlockedAndBuildHint(session, initialDistance, lastDistance);
@@ -529,8 +545,8 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                 wDown = true;
                             }
 
-                            var wantSprint = sprint && gateAllowSprint
-                                && ShouldSprint(sprint, lastDistance, latestTracker?.Text, climbEscapeAttempts);
+                            // 冲刺单点裁决：以安全门（含滞回）为准，避免与 ShouldSprint 重复裁决抖动
+                            var wantSprint = sprint && gateAllowSprint;
                             if (wantSprint && !shiftDown)
                             {
                                 InputHub.Foreground.Keyboard.KeyDown(User32.VK.VK_LSHIFT);
@@ -714,11 +730,9 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
         double? initialDistance,
         double? lastDistance)
     {
-        // 只有明确读到过初始与当前距离且确实几乎没缩短时才把当前传送点记为受阻；
-        // 距离 OCR 缺失不代表该传送点不可用，避免误标后永久跳过可用传送点。
-        var hasKnownDistance = initialDistance.HasValue && lastDistance.HasValue;
-        var minimalProgress = hasKnownDistance && (initialDistance!.Value - lastDistance!.Value) < 10.0;
-        if (minimalProgress && !string.IsNullOrWhiteSpace(session.LastTeleportId))
+        // 地形受阻/多次攀爬/多次危险拦截时，无条件把最近使用的传送点记为受阻，
+        // 避免回退策略反复选回同一点造成传送↔行走死循环；距离 OCR 缺失不再作为豁免条件。
+        if (!string.IsNullOrWhiteSpace(session.LastTeleportId))
         {
             session.FailedTeleportIds.Add(session.LastTeleportId);
             for (var i = 0; i < session.CandidateTeleports.Count; i++)

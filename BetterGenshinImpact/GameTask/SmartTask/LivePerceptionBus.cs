@@ -91,7 +91,9 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
     private long _frameSeq;
     private int _disposed;
     private int _visionTick;
-    private bool _lastEnemyVisible;
+    private int _waterStreak;
+    private int _voidStreak;
+    private int _enemyStreak;
 
     public LivePerceptionBus(
         GameRuntime runtime,
@@ -154,6 +156,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                     try
                     {
                         using var ra = runtime.CaptureToRectArea();
+                        var frameTime = DateTimeOffset.UtcNow; // 截屏时刻打时间戳，避免低估帧龄
                         var uiState = GameObserver.DetectUiState(ra);
                         var hasF = false;
                         double? markerX = null;
@@ -161,6 +164,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                         var motion = MotionStatus.Normal;
                         var water = false;
                         var voidAhead = false;
+                        var enemy = false;
                         var width = ra.Width;
 
                         if (uiState == SmartUiState.MainUi)
@@ -171,22 +175,30 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                             markerY = center?.Y;
                             // 眼睛直接产出运动状态与前方水/悬崖，供手的安全门 10Hz 反射，避免手重复截屏
                             motion = Bv.GetMotionStatus(ra);
-                            (water, voidAhead) = Skills.LocomotionSafetyGate.ProbeForward(ra.SrcMat);
-                            // 敌人血条低频（~3Hz）检测，供大脑在赶路途中及时切战斗
+                            var (wRaw, vRaw) = Skills.LocomotionSafetyGate.ProbeForward(ra.SrcMat);
+                            _waterStreak = wRaw ? _waterStreak + 1 : 0;
+                            _voidStreak = vRaw ? _voidStreak + 1 : 0;
+                            water = _waterStreak >= 2;   // 连续 2 帧确认，抑制单帧误报
+                            voidAhead = _voidStreak >= 2;
+                            // 敌人血条低频（~3Hz）+尺寸过滤+连续确认，只读不污染传奇血条计数
                             if (_visionTick % 3 == 0)
                             {
-                                _lastEnemyVisible = AutoFight.Model.AvatarRecognition
-                                    .FindBloodBars(runtime, ra)
-                                    .Any(b => b.x > (int)(200 * runtime.SystemInfo.AssetScale));
+                                var bars = AutoFight.Model.AvatarRecognition.FindBloodBars(runtime, ra, updateLegendaryTracker: false);
+                                var raw = bars.Any(b => b.x > (int)(200 * runtime.SystemInfo.AssetScale)
+                                    && b.width >= 15 && b.width <= 250 && b.height >= 3 && b.height <= 40);
+                                _enemyStreak = raw ? _enemyStreak + 1 : 0;
                             }
+                            enemy = _enemyStreak >= 2;
                         }
                         else
                         {
-                            _lastEnemyVisible = false;
+                            _waterStreak = 0;
+                            _voidStreak = 0;
+                            _enemyStreak = 0;
                         }
 
                         _visionTick++;
-                        PublishVisionUpdate(uiState, hasF, markerX, width, DateTimeOffset.UtcNow, motion, water, voidAhead, markerY, _lastEnemyVisible);
+                        PublishVisionUpdate(uiState, hasF, markerX, width, frameTime, motion, water, voidAhead, markerY, enemy);
                     }
                     finally
                     {
@@ -313,10 +325,11 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                 InteractionPromptVisible = isMainUi && interactionPromptVisible,
                 MarkerCenterX = isMainUi ? markerCenterX : null,
                 MarkerCenterY = isMainUi ? markerCenterY : null,
-                Motion = isMainUi ? motion : MotionStatus.Normal,
-                WaterAhead = isMainUi && waterAhead,
-                VoidAhead = isMainUi && voidAhead,
-                EnemyVisible = isMainUi && enemyVisible,
+                // 单帧 Unknown（特效遮派蒙）保留前值安全字段，避免滑翔/临崖瞬间安全门放行；明确离开主界面才清空
+                Motion = isMainUi ? motion : (shouldClearOcr ? MotionStatus.Normal : prev.Motion),
+                WaterAhead = isMainUi ? waterAhead : (!shouldClearOcr && prev.WaterAhead),
+                VoidAhead = isMainUi ? voidAhead : (!shouldClearOcr && prev.VoidAhead),
+                EnemyVisible = isMainUi ? enemyVisible : (!shouldClearOcr && prev.EnemyVisible),
                 FrameWidth = frameWidth > 0 ? frameWidth : prev.FrameWidth,
                 Tracker = shouldClearOcr ? null : prev.Tracker,
                 OcrUpdatedUtc = shouldClearOcr ? DateTimeOffset.MinValue : prev.OcrUpdatedUtc,

@@ -92,6 +92,11 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             if (candidateIndex >= 0 && candidateIndex < session.CandidateTeleports.Count)
             {
                 var explicitCandidate = session.CandidateTeleports[candidateIndex];
+                // 显式候选已受阻时回退到最近未受阻候选，避免重复传送走不通的点
+                if (explicitCandidate.Failed)
+                {
+                    explicitCandidate = session.CandidateTeleports.FirstOrDefault(c => !c.Failed) ?? explicitCandidate;
+                }
                 var tpTaskDirect = new TpTask(runtime, config, ct);
                 enteredMapOrMenu = true;
                 TaskControl.Logger.LogInformation("智能委托：按指定候选序号 [{Index}] 传送至「{Name}」({X:0.#}, {Y:0.#})",
@@ -100,7 +105,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 session.LastTeleportId = explicitCandidate.Id;
                 teleported = true;
                 return new SmartToolResult(true, "ok",
-                    $"已切换到候选传送点 [{candidateIndex}] {explicitCandidate.Name}（相对目标 {explicitCandidate.DirectionFromObjective}）");
+                    $"已切换到候选传送点 [{explicitCandidate.Index}] {explicitCandidate.Name}（相对目标 {explicitCandidate.DirectionFromObjective}）");
             }
 
             // 2. 按 J 打开任务菜单，双击右下角“切换追踪”按钮让地图以任务点为中心

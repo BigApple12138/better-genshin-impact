@@ -68,7 +68,7 @@ public static class SmartFallbackPolicy
             var markerVisible = obs.Tracker?.MarkerXNormalized != null;
             var chaseMarkerFirst = markerVisible && TrackerReader.IsChallengeActive(obs.Tracker?.Text);
             var walkedToObjective = obs.LastTool == "walk_toward_objective"
-                && obs.LastToolCode is "arrived" or "lost_marker" or "in_area";
+                && obs.LastToolCode is "arrived" or "lost_marker" or "in_area" or "enemy_visible";
             var engageDistance = chaseMarkerFirst ? ChallengeEngageDistanceMeters : CombatEngageDistanceMeters;
             var justTrackedNewCommission = obs.LastTool == "track_commission";
             var closeEnoughToFight = (distance is { } currentDistance && currentDistance <= engageDistance)

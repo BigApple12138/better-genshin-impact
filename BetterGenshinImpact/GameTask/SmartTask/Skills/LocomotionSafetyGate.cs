@@ -60,14 +60,16 @@ public static class LocomotionSafetyGate
         bool stalled,
         double? distance,
         bool highPlace,
-        int hazardCount)
+        int hazardCount,
+        bool currentlySprinting = false)
     {
         if (!inFocus)
         {
             return Verdict.Pause;
         }
 
-        if (motion == MotionStatus.Fly)
+        // 空中且下方不是水：下落攻击防摔死；若下方是水（游泳/落水）则交给水面分支脱困，避免反复普攻
+        if (motion == MotionStatus.Fly && !waterAhead)
         {
             return Verdict.Plunge;
         }
@@ -87,7 +89,9 @@ public static class LocomotionSafetyGate
             return Verdict.Walk;
         }
 
-        return distance is > 35 ? Verdict.Sprint : Verdict.Walk;
+        // 冲刺滞回：>40m 才起冲，已在冲则 >30m 维持，避免 35m 附近抖动
+        var sprint = distance is > 40 || (currentlySprinting && distance is > 30);
+        return sprint ? Verdict.Sprint : Verdict.Walk;
     }
 
     /// <summary>
@@ -113,8 +117,8 @@ public static class LocomotionSafetyGate
     }
 
     /// <summary>
-    /// 从整帧画面底部中央条带采样平均颜色，探测前方地面是否为水/深渊。
-    /// 条带取画面下方 12% 高、中央 40% 宽，近似角色正前方地面。
+    /// 从画面底部左右两条条带采样平均颜色，探测前方地面是否为水/深渊。
+    /// 避开中央 30%~70%（第三人称角色模型占据处），减少深色衣装/夜景误报深渊。
     /// </summary>
     /// <param name="frame">整帧 BGR 图像。</param>
     /// <returns>（水面, 深渊）探测结果。</returns>
@@ -128,16 +132,22 @@ public static class LocomotionSafetyGate
         int h = frame.Height, w = frame.Width;
         int y0 = (int)(h * 0.86);
         int y1 = (int)(h * 0.98);
-        int x0 = (int)(w * 0.30);
-        int x1 = (int)(w * 0.70);
-        if (y1 <= y0 || x1 <= x0)
+        if (y1 <= y0)
         {
             return (false, false);
         }
 
-        using var roi = new Mat(frame, new Rect(x0, y0, x1 - x0, y1 - y0));
-        var mean = Cv2.Mean(roi);
-        var bgr = new Vec3b((byte)mean.Val0, (byte)mean.Val1, (byte)mean.Val2);
+        // 左右两条避开角色中央区域
+        var left = new Rect((int)(w * 0.08), y0, (int)(w * 0.22), y1 - y0);
+        var right = new Rect((int)(w * 0.70), y0, (int)(w * 0.22), y1 - y0);
+        using var roiL = new Mat(frame, left);
+        using var roiR = new Mat(frame, right);
+        var mL = Cv2.Mean(roiL);
+        var mR = Cv2.Mean(roiR);
+        var bgr = new Vec3b(
+            (byte)((mL.Val0 + mR.Val0) / 2),
+            (byte)((mL.Val1 + mR.Val1) / 2),
+            (byte)((mL.Val2 + mR.Val2) / 2));
         return (IsWaterColor(bgr), IsVoidColor(bgr));
     }
 }

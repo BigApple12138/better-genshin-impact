@@ -25,6 +25,24 @@ public sealed class LocomotionSafetyGateTests
         Assert.Equal(LocomotionSafetyGate.Verdict.Plunge, v);
     }
 
+    /// <summary>游泳/落水（Fly+水面）走停步改向脱困，而非反复下落攻击。</summary>
+    [Fact]
+    public void Decide_Swimming_StopReorientNotPlunge()
+    {
+        var v = LocomotionSafetyGate.Decide(true, MotionStatus.Fly, true, false, false, 100, false, 0);
+        Assert.Equal(LocomotionSafetyGate.Verdict.StopReorient, v);
+    }
+
+    /// <summary>冲刺滞回：已在冲时 30~40m 维持，未冲时 30~40m 不冲。</summary>
+    [Theory]
+    [InlineData(35.0, true, true)]
+    [InlineData(35.0, false, false)]
+    public void Decide_SprintHysteresis(double dist, bool sprinting, bool expectSprint)
+    {
+        var v = LocomotionSafetyGate.Decide(true, MotionStatus.Normal, false, false, false, dist, false, 0, sprinting);
+        Assert.Equal(expectSprint ? LocomotionSafetyGate.Verdict.Sprint : LocomotionSafetyGate.Verdict.Walk, v);
+    }
+
     /// <summary>攀爬优先退出。</summary>
     [Fact]
     public void Decide_Climb_Exits()

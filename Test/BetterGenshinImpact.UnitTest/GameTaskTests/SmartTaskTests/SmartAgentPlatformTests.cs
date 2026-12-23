@@ -683,18 +683,15 @@ public sealed class SmartAgentPlatformTests
     }
 
     [Fact]
-    public void WalkTowardObjectiveSkill_MissingDistance_DoesNotPoisonTeleportCandidate()
+    public void WalkTowardObjectiveSkill_TerrainBlocked_MarksLastTeleportUnconditionally()
     {
         var session = new SmartSkillSession { LastTeleportId = "tp1" };
         session.CandidateTeleports.Add(new TeleportCandidateSummary(0, "tp1", "锚点1", "蒙德", 10, 20, 30, "北", false));
 
-        // 距离 OCR 缺失时不应把传送点标记为受阻
+        // 地形受阻时无条件标记最近传送点（即使距离 OCR 缺失），避免回退选回同点死循环
         WalkTowardObjectiveSkill.MarkCurrentTeleportBlockedAndBuildHint(session, null, null);
-        Assert.Empty(session.FailedTeleportIds);
-
-        // 确认读到距离且几乎没有缩短（100m -> 100m）时才标记为受阻
-        WalkTowardObjectiveSkill.MarkCurrentTeleportBlockedAndBuildHint(session, 100, 100);
         Assert.Contains("tp1", session.FailedTeleportIds);
+        Assert.True(session.CandidateTeleports[0].Failed);
     }
 
     /// <summary>

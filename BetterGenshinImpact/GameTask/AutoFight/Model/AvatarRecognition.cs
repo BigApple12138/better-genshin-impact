@@ -186,7 +186,7 @@ public static class AvatarRecognition
     /// </summary>
     /// <param name="runtime">未传入截图时用于截图的运行环境，同时提供素材缩放比例</param>
     /// <param name="existingCapture">已有截图，由调用方负责释放</param>
-    public static List<(int x, int y, int width, int height)> FindBloodBars(GameRuntime runtime, ImageRegion? existingCapture = null)
+    public static List<(int x, int y, int width, int height)> FindBloodBars(GameRuntime runtime, ImageRegion? existingCapture = null, bool updateLegendaryTracker = true)
     {
         var results = new List<(int x, int y, int width, int height)>();
         // 资源缩放比例
@@ -221,7 +221,11 @@ public static class AvatarRecognition
             }
 
             // 自动更新传奇血条动态追踪（排除左侧 UI 区域 x<=200，避免队伍头像等红色元素被误计为传奇血条）
-            UpdateLegendaryBarTracker(results.Where(r => r.x > (int)(200 * assetScale)).Select(r => (r.x, r.y)));
+            // 感知总线等只读调用方传 false，避免跨线程污染 AutoFight 的传奇血条计数语义
+            if (updateLegendaryTracker)
+            {
+                UpdateLegendaryBarTracker(results.Where(r => r.x > (int)(200 * assetScale)).Select(r => (r.x, r.y)));
+            }
 
             return results;
         }
