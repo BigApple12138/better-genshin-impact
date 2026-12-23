@@ -255,9 +255,10 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
 
                             if (motion == MotionStatus.Fly)
                             {
+                                // 已在空中/滑翔：不能按 X 取消滑翔（会直坠摔死），改用下落攻击安全落地
                                 ReleaseMovementKeys(ref wDown, ref shiftDown);
-                                InputHub.Foreground.SimulateAction(GIActions.Drop);
-                                await runtime.Delay(150, ct).ConfigureAwait(false);
+                                InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+                                await runtime.Delay(300, ct).ConfigureAwait(false);
                                 continue;
                             }
                         }
