@@ -606,19 +606,21 @@ public sealed class SmartAgentPlatformTests
 
         // 眼睛直接产出运动状态/水/悬崖/标记Y，供手 10Hz 反射
         bus.PublishVisionUpdate(SmartUiState.MainUi, false, 960, 1920, now,
-            MotionStatus.Fly, true, false, 300);
+            MotionStatus.Fly, true, false, 300, true);
         var snap = bus.Latest;
         Assert.Equal(MotionStatus.Fly, snap.Motion);
         Assert.True(snap.WaterAhead);
         Assert.False(snap.VoidAhead);
         Assert.Equal(300, snap.MarkerCenterY);
+        Assert.True(snap.EnemyVisible);
 
-        // 离开主界面清空危险/运动，避免过时反射
-        bus.PublishVisionUpdate(SmartUiState.Talk, false, null, 1920, now, MotionStatus.Fly, true, true, 300);
+        // 离开主界面清空危险/运动/敌人，避免过时反射
+        bus.PublishVisionUpdate(SmartUiState.Talk, false, null, 1920, now, MotionStatus.Fly, true, true, 300, true);
         Assert.Equal(MotionStatus.Normal, bus.Latest.Motion);
         Assert.False(bus.Latest.WaterAhead);
         Assert.False(bus.Latest.VoidAhead);
         Assert.Null(bus.Latest.MarkerCenterY);
+        Assert.False(bus.Latest.EnemyVisible);
     }
 
     [Fact]

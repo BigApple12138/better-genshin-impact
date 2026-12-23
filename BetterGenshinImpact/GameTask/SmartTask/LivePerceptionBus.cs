@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
@@ -27,7 +28,8 @@ public sealed record LiveWorldState(
     MotionStatus Motion = MotionStatus.Normal,
     bool WaterAhead = false,
     bool VoidAhead = false,
-    double? MarkerCenterY = null)
+    double? MarkerCenterY = null,
+    bool EnemyVisible = false)
 {
     public static LiveWorldState Empty { get; } = new(
         SmartUiState.Unknown,
@@ -88,6 +90,8 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
     private LiveWorldState _latest = LiveWorldState.Empty;
     private long _frameSeq;
     private int _disposed;
+    private int _visionTick;
+    private bool _lastEnemyVisible;
 
     public LivePerceptionBus(
         GameRuntime runtime,
@@ -168,9 +172,21 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                             // 眼睛直接产出运动状态与前方水/悬崖，供手的安全门 10Hz 反射，避免手重复截屏
                             motion = Bv.GetMotionStatus(ra);
                             (water, voidAhead) = Skills.LocomotionSafetyGate.ProbeForward(ra.SrcMat);
+                            // 敌人血条低频（~3Hz）检测，供大脑在赶路途中及时切战斗
+                            if (_visionTick % 3 == 0)
+                            {
+                                _lastEnemyVisible = AutoFight.Model.AvatarRecognition
+                                    .FindBloodBars(runtime, ra)
+                                    .Any(b => b.x > (int)(200 * runtime.SystemInfo.AssetScale));
+                            }
+                        }
+                        else
+                        {
+                            _lastEnemyVisible = false;
                         }
 
-                        PublishVisionUpdate(uiState, hasF, markerX, width, DateTimeOffset.UtcNow, motion, water, voidAhead, markerY);
+                        _visionTick++;
+                        PublishVisionUpdate(uiState, hasF, markerX, width, DateTimeOffset.UtcNow, motion, water, voidAhead, markerY, _lastEnemyVisible);
                     }
                     finally
                     {
@@ -266,7 +282,8 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
         MotionStatus motion = MotionStatus.Normal,
         bool waterAhead = false,
         bool voidAhead = false,
-        double? markerCenterY = null)
+        double? markerCenterY = null,
+        bool enemyVisible = false)
     {
         lock (_mergeLock)
         {
@@ -299,6 +316,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                 Motion = isMainUi ? motion : MotionStatus.Normal,
                 WaterAhead = isMainUi && waterAhead,
                 VoidAhead = isMainUi && voidAhead,
+                EnemyVisible = isMainUi && enemyVisible,
                 FrameWidth = frameWidth > 0 ? frameWidth : prev.FrameWidth,
                 Tracker = shouldClearOcr ? null : prev.Tracker,
                 OcrUpdatedUtc = shouldClearOcr ? DateTimeOffset.MinValue : prev.OcrUpdatedUtc,

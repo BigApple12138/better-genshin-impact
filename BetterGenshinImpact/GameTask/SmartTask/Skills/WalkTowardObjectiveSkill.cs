@@ -448,6 +448,15 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         return new SmartToolResult(true, "arrived", "目标附近已检测到 F 交互提示，停止前进");
                     }
 
+                    // 2.4 战斗意图下眼睛看到敌人血条且已接近：提前交回大脑切自动战斗，闭合"眼→脑"事件
+                    if (hasFreshLiveVision && live!.EnemyVisible
+                        && CommissionIntentClassifier.Classify(latestTracker?.Text) == CommissionIntent.Combat
+                        && (lastDistance == null || lastDistance <= 22))
+                    {
+                        ReleaseMovementKeys(ref wDown, ref shiftDown);
+                        return new SmartToolResult(true, "enemy_visible", "行进中检测到敌人血条且已接近，交回自动战斗");
+                    }
+
                     var centerX = hasFreshLiveVision ? live!.MarkerCenterX : (ra != null ? FindBlueTrackPointCenterX(ra) : null);
                     var frameWidth = hasFreshLiveVision ? live!.FrameWidth : (ra?.Width ?? 1920);
 
