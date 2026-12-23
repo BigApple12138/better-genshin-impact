@@ -203,11 +203,21 @@ public sealed class AutoFightSkill : ISmartSkill
 
                 using var sliceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 sliceCts.CancelAfter(TimeSpan.FromSeconds(currentSlice));
+                // 每片重新记录开战时间，配合 BlockCheckBeforeBattleSeconds 防止敌人尚未进战斗时被编队界面误判为战斗结束
+                AutoFightTask.FightStartTime = DateTime.Now;
                 bool sliceTimedOut = false;
                 SoloTaskResult<NoData>? result = null;
                 try
                 {
                     result = await new AutoFightEntryTask(runtime, config).RunAsync(param, sliceCts.Token).ConfigureAwait(false);
+                }
+                catch (SoloTaskAbortException e) when (!ct.IsCancellationRequested)
+                {
+                    if (e.Result.Kind == SoloTaskResultKind.Failed)
+                    {
+                        return new SmartToolResult(false, "failed", e.Result.Message);
+                    }
+                    lastMessage = string.IsNullOrWhiteSpace(e.Result.Message) ? "自动战斗结束" : e.Result.Message;
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested && sliceCts.IsCancellationRequested)
                 {
@@ -236,6 +246,22 @@ public sealed class AutoFightSkill : ISmartSkill
 
                 // 3.1 复核追踪器：若仍显示战斗/拆塔目标且距离较远，自动跟进贴近下一波/下一座哨塔/远处弓箭手
                 var afterSliceTracker = ReadTrackerSafe(runtime, tracker, session);
+                var afterProgress = TrackerReader.ParseProgress(afterSliceTracker?.Text);
+                if (afterProgress is { } completedProgress && completedProgress.Current >= completedProgress.Total)
+                {
+                    return new SmartToolResult(true, "ok",
+                        $"追踪进度已完成（{completedProgress.Current}/{completedProgress.Total}），自动校验委托进度");
+                }
+
+                // 普通战斗委托追踪栏消失通常表示魔物已清理；返回成功由状态机 F1 校验，避免误报成功或卡死超时
+                if (afterSliceTracker == null
+                    && beforeSliceTracker != null
+                    && !TrackerReader.IsChallengeActive(beforeSliceTracker.Text)
+                    && CommissionIntentClassifier.Classify(beforeSliceTracker.Text) == CommissionIntent.Combat)
+                {
+                    return new SmartToolResult(true, "ok", "追踪目标已消失，自动校验委托进度");
+                }
+
                 var stillCombatTarget = afterSliceTracker != null
                                         && (CommissionIntentClassifier.Classify(afterSliceTracker.Text) == CommissionIntent.Combat
                                             || TrackerReader.IsChallengeActive(afterSliceTracker.Text)
@@ -368,6 +394,10 @@ public sealed class AutoFightSkill : ISmartSkill
         param.PickDropsAfterFightEnabled = baseConfig.PickDropsAfterFightEnabled;
         param.EnableCombatTargeting = true;
         param.FinishDetectConfig.RotateFindEnemyEnabled = true;
+        // 开战初期敌人可能尚未进入战斗，编队界面可以正常打开，不能据此直接判定战斗结束
+        param.FinishDetectConfig.BlockCheckBeforeBattleSeconds = Math.Max(
+            param.FinishDetectConfig.BlockCheckBeforeBattleSeconds,
+            Math.Min(8.0, Math.Max(0.0, sliceSeconds - 3.0)));
         return param;
     }
 

@@ -361,6 +361,33 @@ public sealed class SmartSkillTests
         Assert.True(AutoFightSkill.NeedsMarkerDrivenApproach(new TrackerObservation("击退所有敌人 中断挑战", null, 0.5, 0.3), null));
     }
 
+    [Fact]
+    public void AutoFightSkill_BuildOverworldFightParam_BlocksEarlyFinishDetection()
+    {
+        // 参数基类会读取全局配置根，单元测试环境无应用启动时需要先注入默认配置
+        var configProperty = typeof(BetterGenshinImpact.Service.ConfigService).GetProperty(
+            nameof(BetterGenshinImpact.Service.ConfigService.Config),
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!;
+        var previous = configProperty.GetValue(null);
+        try
+        {
+            if (previous is null)
+                configProperty.SetValue(null, new BetterGenshinImpact.Core.Config.AllConfig());
+
+            // 编队界面在敌人尚未进战斗时可正常打开，开战初期必须阻断战斗结束检测
+            var param = AutoFightSkill.BuildOverworldFightParam(
+                "自动选择", new BetterGenshinImpact.GameTask.AutoFight.AutoFightConfig(), 15);
+
+            Assert.True(param.EnableCombatTargeting);
+            Assert.True(param.FinishDetectConfig.RotateFindEnemyEnabled);
+            Assert.True(param.FinishDetectConfig.BlockCheckBeforeBattleSeconds >= 8);
+        }
+        finally
+        {
+            configProperty.SetValue(null, previous);
+        }
+    }
+
     [Theory]
     [InlineData("摧毁史莱姆气球 0/1", true)]
     [InlineData("危险运输现象", true)]
