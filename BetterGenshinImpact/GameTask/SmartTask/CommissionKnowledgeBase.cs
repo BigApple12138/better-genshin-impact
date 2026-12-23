@@ -530,6 +530,13 @@ public sealed class CommissionKnowledgeBase
             "千万不要主动攻击丘丘人，直接靠近按 F 对话。",
             Aliases: ["诗歌交流"]),
         new(
+            "惊喜大礼",
+            CommissionCategory.Dialogue,
+            "蒙德城内向鲁道夫对话，再找玛乔丽挑选礼物后回报鲁道夫（NPC 在教堂/城内高台）",
+            ["传送到蒙德城锚点并沿社区路径进入大教堂", "与鲁道夫对话选择去找玛乔丽", "到玛乔丽处对话选礼物后回报鲁道夫"],
+            "NPC 在城内高台/教堂内，优先用社区城市路径；靠近后按 F 对话，不要攻击。",
+            Aliases: ["与鲁道夫对话", "鲁道夫", "玛乔丽"]),
+        new(
             "风的指引",
             CommissionCategory.ElementalPuzzle,
             "清理落叶堆或完成元素交互后向 NPC 汇报",

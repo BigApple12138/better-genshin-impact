@@ -160,10 +160,20 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 // 3.1 第一层：匹配本地 User\AutoPathing 现成委托路径，命中则直接交由原生 PathExecutor 沿路跑图
                 if (usePathing && candidateIndex < 0)
                 {
-                    // 标题为空（未走 track_commission）时用追踪栏文本兜底，避免只剩纯坐标 35 档
+                    // 标题为空（未走 track_commission）时用追踪栏文本兜底；再经知识库别名把
+                    // 目标文本（如"与鲁道夫对话"）解析为委托名（惊喜大礼），命中社区城市路径
                     var pathTitle = !string.IsNullOrWhiteSpace(session.ActiveCommissionTitle)
                         ? session.ActiveCommissionTitle
                         : initialTrackerText;
+                    if (string.IsNullOrWhiteSpace(session.ActiveCommissionTitle))
+                    {
+                        var knowledge = CommissionKnowledgeBase.FindBestMatch(
+                            CommissionKnowledgeBase.BuiltinEntries, initialTrackerText);
+                        if (knowledge != null)
+                        {
+                            pathTitle = knowledge.Title;
+                        }
+                    }
                     var matchedPath = CommissionPathMatcher.FindMatchingTask(
                         pathTitle,
                         objPos,

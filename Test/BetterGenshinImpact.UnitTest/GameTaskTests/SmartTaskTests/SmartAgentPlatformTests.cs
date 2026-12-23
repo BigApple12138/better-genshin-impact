@@ -534,6 +534,23 @@ public sealed class SmartAgentPlatformTests
     }
 
     [Fact]
+    public void KnowledgeAlias_RudolfObjective_ResolvesToCommissionAndCityPath()
+    {
+        // 目标文本"与鲁道夫对话"经知识库别名解析为委托"惊喜大礼"
+        var k = CommissionKnowledgeBase.FindBestMatch(CommissionKnowledgeBase.BuiltinEntries, "与鲁道夫对话");
+        Assert.NotNull(k);
+        Assert.Equal("惊喜大礼", k!.Title);
+
+        // 社区城市路径（蒙德城大教堂）可被标题命中
+        var candidates = new List<CommissionPathMatcher.PathCandidate>
+        {
+            new("蒙德城__去往蒙德大教堂.json", "惊喜大礼-蒙德城-1", "Teyvat", -700, 2300)
+        };
+        var hit = CommissionPathMatcher.MatchBestCandidate(candidates, "惊喜大礼", -685.9, 2355, "Teyvat");
+        Assert.NotNull(hit);
+    }
+
+    [Fact]
     public void CommissionPathMatcher_TitleMatch_RelaxedTo250_CoordinateOnlyStill35()
     {
         var candidates = new List<CommissionPathMatcher.PathCandidate>
