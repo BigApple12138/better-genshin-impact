@@ -133,6 +133,14 @@
                     </ui:NavigationViewItem.Icon>
                 </ui:NavigationViewItem>
 
+                <ui:NavigationViewItem Content="Agent 控制台"
+                                       NavigationCacheMode="Enabled"
+                                       TargetPageType="{x:Type pages:AgentConsolePage}">
+                    <ui:NavigationViewItem.Icon>
+                        <ui:SymbolIcon Symbol="Bot24" />
+                    </ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+
                 <ui:NavigationViewItem Content="{i18n:T 实时触发}"
                                        NavigationCacheMode="Enabled"
                                        TargetPageType="{x:Type pages:TriggerSettingsPage}">
@@ -177,15 +185,19 @@
 
                 <!--<ui:NavigationViewItemSeparator />-->
 
+                <!-- 旧版一条龙：已被「新一条龙」替代，精简模式下隐藏但保留源码以减少同步 upstream 冲突。 -->
                 <ui:NavigationViewItem Content="{i18n:T 一条龙}"
                                        NavigationCacheMode="Enabled"
-                                       TargetPageType="{x:Type pages:OneDragonFlowPage}">
+                                       TargetPageType="{x:Type pages:OneDragonFlowPage}"
+                                       Visibility="{Binding Config.CommonConfig.ShowLegacyMenus, Converter={StaticResource BooleanToVisibilityConverter}}">
                     <ui:NavigationViewItem.Icon>
                         <ui:SymbolIcon Symbol="AnimalTurtle24" />
                     </ui:NavigationViewItem.Icon>
                 </ui:NavigationViewItem>
 
-                <ui:NavigationViewItem Content="{i18n:T 全自动}">
+                <!-- 旧版全自动组（调度器/JS/地图追踪/录制回放）：已被 Pulonia 任务计划替代，精简模式下隐藏。 -->
+                <ui:NavigationViewItem Content="{i18n:T 全自动}"
+                                       Visibility="{Binding Config.CommonConfig.ShowLegacyMenus, Converter={StaticResource BooleanToVisibilityConverter}}">
                     <ui:NavigationViewItem.Icon>
                         <ui:SymbolIcon Symbol="Bot24" />
                     </ui:NavigationViewItem.Icon>
@@ -227,7 +239,8 @@
                     </ui:NavigationViewItem.MenuItems>
                 </ui:NavigationViewItem>
 
-                <ui:NavigationViewItem Content="{i18n:T 辅助工具}">
+                <ui:NavigationViewItem Content="{i18n:T 辅助工具}"
+                                       Visibility="{Binding Config.CommonConfig.ShowLegacyMenus, Converter={StaticResource BooleanToVisibilityConverter}}">
                     <ui:NavigationViewItem.Icon>
                         <ui:SymbolIcon Symbol="BoxToolbox24" />
                     </ui:NavigationViewItem.Icon>
@@ -283,17 +296,19 @@
                 </ui:NavigationViewItem>-->
                 <ui:NavigationViewItem Content="{i18n:T 通知}"
                                        NavigationCacheMode="Enabled"
-                                       TargetPageType="{x:Type pages:NotificationSettingsPage}">
+                                       TargetPageType="{x:Type pages:NotificationSettingsPage}"
+                                       Visibility="{Binding Config.CommonConfig.ShowLegacyMenus, Converter={StaticResource BooleanToVisibilityConverter}}">
                     <ui:NavigationViewItem.Icon>
                         <ui:SymbolIcon Symbol="Alert24" />
                     </ui:NavigationViewItem.Icon>
                 </ui:NavigationViewItem>
             </ui:NavigationView.MenuItems>
             <ui:NavigationView.FooterMenuItems>
-                <!--  插件：功能选择与插件管理，见 Docs/design/plugin-system.md 第 13 节  -->
+                <!--  插件：功能选择与插件管理，精简模式下默认隐藏  -->
                 <ui:NavigationViewItem Content="{i18n:T 插件}"
                                        NavigationCacheMode="Enabled"
-                                       TargetPageType="{x:Type pages:PluginsPage}">
+                                       TargetPageType="{x:Type pages:PluginsPage}"
+                                       Visibility="{Binding Config.CommonConfig.ShowLegacyMenus, Converter={StaticResource BooleanToVisibilityConverter}}">
                     <ui:NavigationViewItem.Icon>
                         <ui:SymbolIcon Symbol="PuzzlePiece24" />
                     </ui:NavigationViewItem.Icon>

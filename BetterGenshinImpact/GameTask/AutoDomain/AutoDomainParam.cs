@@ -260,8 +260,11 @@ public class AutoDomainParam : BaseTaskParam
     /// <summary>是否启用低世界等级适配：选择入口时检查解锁状态并自动降低难度。</summary>
     public bool TrainingGuideLowARAdaptationEnabled { get; set; }
 
-    /// <summary>Fallback domain after training targets are complete. Empty disables fallback.</summary>
+    /// <summary>Fallback domain after training targets are complete. Empty disables explicit fallback.</summary>
     public string TrainingGuideFallbackDomainName { get; set; } = string.Empty;
+
+    /// <summary>未配置备选秘境且培养目标完成后，是否自动继续刷取最后一个有效养成秘境直到体力/轮次用完。</summary>
+    public bool TrainingGuideContinueLastDomainWhenNoFallback { get; set; } = true;
 
     /// <summary>Sunday or limited-time reward selection for the fallback domain.</summary>
     public string TrainingGuideFallbackSundaySelectedValue { get; set; } = string.Empty;

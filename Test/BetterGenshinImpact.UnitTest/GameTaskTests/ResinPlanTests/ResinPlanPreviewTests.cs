@@ -211,4 +211,15 @@ public sealed class ResinPlanPreviewTests
         => Assert.Equal([(ResinPlanStage.TrainingDomain, null), (ResinPlanStage.Stygian, null), (ResinPlanStage.LeyLine, null),
                 (ResinPlanStage.FallbackDomain, (string?)ResinPlanReasons.NoFallbackDomain)],
             ResinPlanSchedule.Build(Default, null, DomainType).Select(item => (item.Stage, item.SkipCode)));
+
+    /// <summary>活动列表中未找到幽境危战时直接跳过，避免强行进入或报错。</summary>
+    [Fact]
+    public void NotFoundStygian_SkipsStygian()
+    {
+        var events = new ResinPlanEventReport { Recognized = true, StygianBurst = StygianBurstState.NotFound };
+        var steps = ResinPlanSchedule.Build(Default, events, DomainType);
+        var stygian = Assert.Single(steps, item => item.Stage == ResinPlanStage.Stygian);
+        Assert.Equal(AutoStygianOnslaughtTask.EventEndedReason, stygian.SkipCode);
+        Assert.Equal("活动列表中未找到幽境危战，跳过幽境危战。", stygian.SkipMessage);
+    }
 }

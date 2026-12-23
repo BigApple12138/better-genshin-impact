@@ -130,14 +130,24 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
             TaskControl.Logger.LogWarning("智能每日委托：等待主界面超时，按当前界面继续尝试");
         }
 
-        // 2. 构建会话状态、后台实时感知总线（眼睛）、观察器、技能注册表、状态机与运行日志器
+        // 2. 构建会话状态、后台实时感知总线（眼睛）、实时自动拾取租约、观察器、技能注册表、状态机与运行日志器
         var session = new SmartSkillSession();
         LivePerceptionBus? perceptionBus = null;
+        IDisposable? autoPickLease = null;
         if (!planOnly)
         {
             perceptionBus = new LivePerceptionBus(_runtime, _config, session, TaskControl.Logger);
             session.PerceptionBus = perceptionBus;
             perceptionBus.Start(ct);
+
+            try
+            {
+                autoPickLease = TaskTriggerDispatcher.Instance().AddTrigger("AutoPick");
+            }
+            catch (Exception e)
+            {
+                TaskControl.Logger.LogDebug(e, "智能每日委托：启用实时自动拾取触发器失败，继续执行");
+            }
         }
         var observer = new GameObserver(_runtime, _config, new TrackerReader());
         var registry = new SmartSkillRegistry();
@@ -321,6 +331,7 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
         }
         finally
         {
+            autoPickLease?.Dispose();
             session.PerceptionBus = null;
             if (perceptionBus != null)
             {

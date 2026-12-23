@@ -1,11 +1,15 @@
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Input;
+using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboRun;
 using BetterGenshinImpact.GameTask.AutoFight;
+using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoFight.Strategy;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
@@ -41,10 +45,10 @@ public sealed class AutoFightSkill : ISmartSkill
     private const double CloseApproachDistanceMeters = 8.0;
 
     /// <summary>
-    /// 单次监控战斗分片时长（秒）：常规 20 秒，拆塔/追气球 14 秒以便高频跟进移动目标。
+    /// 单次监控战斗分片时长（秒）：常规 15 秒（保证 25s 预算下仍有余量完成圈内索敌并打第 2 片），拆塔/追气球 12 秒以便高频跟进移动目标。
     /// </summary>
-    private const int DefaultSliceSeconds = 20;
-    private const int CloseApproachSliceSeconds = 14;
+    private const int DefaultSliceSeconds = 15;
+    private const int CloseApproachSliceSeconds = 12;
 
     /// <summary>
     /// 最多自动追敌/跟进次数，避免在不可达目标处死循环。
@@ -295,6 +299,12 @@ public sealed class AutoFightSkill : ISmartSkill
                     var leftSeconds = totalSeconds - totalWatch.Elapsed.TotalSeconds;
                     if (stalledSlices < MaxStalledSlices && leftSeconds >= MinSliceRemainingSeconds)
                     {
+                        // 圈内无紫标距离时：只要本片击杀数停滞，或战斗内部提前脱战退出（说明脚边已无怪），立刻环扫血条并冲刺逼近残余敌人
+                        if (afterSliceTracker?.DistanceMeters == null && (stalledSlices > 0 || !sliceTimedOut))
+                        {
+                            await SearchAndAdvanceToEnemyInAreaAsync(runtime, Math.Max(1, stalledSlices), ct).ConfigureAwait(false);
+                        }
+
                         TaskControl.Logger.LogInformation(
                             "智能委托：追踪进度 {Cur}/{Total} 未完成，继续索敌清剿（本片无增长累计 {Stalled} 次）",
                             progress.Current, progress.Total, stalledSlices);
@@ -355,10 +365,90 @@ public sealed class AutoFightSkill : ISmartSkill
         var configuredTimeout = param.Timeout > 0 ? param.Timeout : sliceSeconds;
         param.Timeout = Math.Min(configuredTimeout, sliceSeconds);
         param.FightFinishDetectEnabled = !disableFinishDetect;
-        param.PickDropsAfterFightEnabled = false;
+        param.PickDropsAfterFightEnabled = baseConfig.PickDropsAfterFightEnabled;
         param.EnableCombatTargeting = true;
         param.FinishDetectConfig.RotateFindEnemyEnabled = true;
         return param;
+    }
+
+    /// <summary>
+    /// 委托区域圈内（无紫标距离）战斗进度停滞时的定向索敌逼近：先中键复位镜头俯仰，环扫 360° 识别红色敌人血条；
+    /// 找到血条则对准并冲刺靠近，未找到则转向营地另一方向冲刺探索，避免在角落原地空放技能。
+    /// </summary>
+    private static async Task SearchAndAdvanceToEnemyInAreaAsync(
+        GameRuntime runtime,
+        int attempt,
+        CancellationToken ct)
+    {
+        var dpi = runtime.SystemInfo.DpiScale;
+        var assetScale = runtime.SystemInfo.AssetScale;
+
+        // 1. 中键复位镜头俯仰，防止视角朝天或朝地漏检血条
+        InputHub.Foreground.Mouse.MiddleButtonClick();
+        await runtime.Delay(220, ct).ConfigureAwait(false);
+
+        // 2. 分 6 步水平环扫 360°，一旦发现有效敌人血条立即居中并冲刺贴近
+        var foundEnemy = false;
+        const int scanSteps = 6;
+        for (var step = 0; step < scanSteps; step++)
+        {
+            ct.ThrowIfCancellationRequested();
+            using (var capture = runtime.CaptureToRectArea())
+            {
+                if (!Bv.IsInMainUi(capture))
+                {
+                    return;
+                }
+
+                var bars = AvatarRecognition.FindBloodBars(runtime, capture)
+                    .Where(b => b.x > (int)(200 * assetScale))
+                    .ToList();
+                if (bars.Count > 0)
+                {
+                    var centerX = capture.Width * 0.5;
+                    var best = bars.OrderBy(b => Math.Abs((b.x + b.width * 0.5) - centerX)).First();
+                    var offsetX = (best.x + best.width * 0.5) - centerX;
+                    if (Math.Abs(offsetX) > 35)
+                    {
+                        InputHub.Foreground.Mouse.MoveMouseBy((int)(offsetX * 0.45 * dpi), 0);
+                        await runtime.Delay(120, ct).ConfigureAwait(false);
+                    }
+
+                    foundEnemy = true;
+                    TaskControl.Logger.LogInformation("智能委托：圈内环扫发现残余敌人血条（第 {Step} 步），冲刺逼近", step + 1);
+                    break;
+                }
+            }
+
+            if (step < scanSteps - 1)
+            {
+                InputHub.Foreground.Mouse.MoveMouseBy((int)(420 * dpi), 0);
+                await runtime.Delay(180, ct).ConfigureAwait(false);
+            }
+        }
+
+        // 3. 若环扫一周未见血条（如弓箭手躲在掩体/坡后），转向不同方向探索营地另一侧
+        if (!foundEnemy)
+        {
+            var turnSign = attempt % 2 == 0 ? 1 : -1;
+            InputHub.Foreground.Mouse.MoveMouseBy((int)(turnSign * 520 * dpi), 0);
+            await runtime.Delay(150, ct).ConfigureAwait(false);
+            TaskControl.Logger.LogInformation("智能委托：圈内环扫未见血条，转向冲刺探索营地残余敌人（第 {Attempt} 次）", attempt);
+        }
+
+        // 4. 冲刺前进贴近目标（确保 finally 必然抬键）
+        var sprintMs = foundEnemy ? 1600 : 2200;
+        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+        InputHub.Foreground.SimulateAction(GIActions.SprintKeyboard, KeyType.KeyDown);
+        try
+        {
+            await runtime.Delay(sprintMs, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            InputHub.Foreground.SimulateAction(GIActions.SprintKeyboard, KeyType.KeyUp);
+            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+        }
     }
 
     /// <summary>

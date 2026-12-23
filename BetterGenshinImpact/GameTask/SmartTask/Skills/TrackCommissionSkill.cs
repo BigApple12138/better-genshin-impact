@@ -35,11 +35,6 @@ public sealed class TrackCommissionSkill : ISmartSkill
     /// </summary>
     private const int MaxEscapeAttempts = 3;
 
-    /// <summary>
-    /// 每次按 ESC 后等待界面关闭的延时（毫秒）。
-    /// </summary>
-    private const int EscapeDelayMs = 800;
-
     /// <inheritdoc />
     public string Name => "track_commission";
 
@@ -132,9 +127,12 @@ public sealed class TrackCommissionSkill : ISmartSkill
             var knowledgeNote = knowledge != null
                 ? $"；知识库命中[{knowledge.Category}]：{knowledge.Goal}"
                 : string.Empty;
+            var timedChallengeNote = knowledge?.Category == CommissionCategory.TimedChallenge
+                ? "；【注意】该委托属于限时跑酷类，若无本地预录路径脚本不建议原地盲跑，请优先切换追踪其他未完成委托"
+                : string.Empty;
 
             return new SmartToolResult(true, "ok",
-                $"已点击委托 [{clickedText}] 的追踪按钮{mapTrackNote}；当前追踪：{(string.IsNullOrEmpty(trackedText) ? "未识别到追踪文本" : trackedText)}{knowledgeNote}");
+                $"已点击委托 [{clickedText}] 的追踪按钮{mapTrackNote}；当前追踪：{(string.IsNullOrEmpty(trackedText) ? "未识别到追踪文本" : trackedText)}{knowledgeNote}{timedChallengeNote}");
         }
         catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
         {
@@ -198,8 +196,9 @@ public sealed class TrackCommissionSkill : ISmartSkill
 
         var compact = new string(text.Where(c => !char.IsWhiteSpace(c)).ToArray());
         if (compact.Contains("取消追踪", StringComparison.Ordinal)
+            || compact.Contains("停止追踪", StringComparison.Ordinal)
             || compact.Contains("Cancel", StringComparison.OrdinalIgnoreCase)
-            || compact.Contains("StopTracking", StringComparison.OrdinalIgnoreCase))
+            || compact.Contains("StopTrack", StringComparison.OrdinalIgnoreCase))
         {
             return TrackButtonAction.AlreadyTracked;
         }
@@ -301,7 +300,8 @@ public sealed class TrackCommissionSkill : ISmartSkill
     }
 
     /// <summary>
-    /// 确认当前已回到主界面；若仍在委托页/大地图等可关闭界面则按 ESC 关闭，最多尝试固定次数。
+    /// 确认当前已回到主界面；先轮询等待界面退场动画，若仍在委托页/大地图等可关闭界面再按 ESC 关闭并轮询确认，
+    /// 避免在淡出动画期间误按多余 ESC 或提前 200ms 误判未返回主界面。
     /// </summary>
     /// <param name="runtime">运行环境。</param>
     /// <param name="ct">取消令牌。</param>
@@ -310,24 +310,36 @@ public sealed class TrackCommissionSkill : ISmartSkill
     {
         for (var attempt = 0; attempt <= MaxEscapeAttempts; attempt++)
         {
-            using var capture = runtime.CaptureToRectArea();
-            if (Bv.IsInMainUi(capture))
+            var pollRounds = attempt == 0 ? 3 : 5;
+            for (var poll = 0; poll < pollRounds; poll++)
             {
-                return MainUiCheckResult.MainUi;
+                using (var capture = runtime.CaptureToRectArea())
+                {
+                    if (Bv.IsInMainUi(capture))
+                    {
+                        return MainUiCheckResult.MainUi;
+                    }
+
+                    // 对话界面按 ESC 会退出对话，交由上层决策处理
+                    if (Bv.IsInTalkUi(capture))
+                    {
+                        return MainUiCheckResult.TalkUi;
+                    }
+                }
+
+                if (poll < pollRounds - 1)
+                {
+                    await runtime.Delay(250, ct);
+                }
             }
 
-            // 对话界面按 ESC 会退出对话，交由上层决策处理；重试次数用尽同样返回失败
-            if (Bv.IsInTalkUi(capture))
-            {
-                return MainUiCheckResult.TalkUi;
-            }
             if (attempt == MaxEscapeAttempts)
             {
                 return MainUiCheckResult.NotMainUi;
             }
 
             InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
-            await runtime.Delay(EscapeDelayMs, ct);
+            await runtime.Delay(300, ct);
         }
 
         return MainUiCheckResult.NotMainUi;

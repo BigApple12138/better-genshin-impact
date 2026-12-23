@@ -333,7 +333,9 @@ public sealed class SmartAgentPlatformTests
         Assert.Equal(TrackCommissionSkill.TrackButtonAction.Click, TrackCommissionSkill.ClassifyTrackButtonText("F 追踪"));
         Assert.Equal(TrackCommissionSkill.TrackButtonAction.Click, TrackCommissionSkill.ClassifyTrackButtonText("Track"));
         Assert.Equal(TrackCommissionSkill.TrackButtonAction.AlreadyTracked, TrackCommissionSkill.ClassifyTrackButtonText("取消追踪"));
+        Assert.Equal(TrackCommissionSkill.TrackButtonAction.AlreadyTracked, TrackCommissionSkill.ClassifyTrackButtonText("停止追踪"));
         Assert.Equal(TrackCommissionSkill.TrackButtonAction.AlreadyTracked, TrackCommissionSkill.ClassifyTrackButtonText("Stop Tracking"));
+        Assert.Equal(TrackCommissionSkill.TrackButtonAction.AlreadyTracked, TrackCommissionSkill.ClassifyTrackButtonText("Stop Track"));
         Assert.Equal(TrackCommissionSkill.TrackButtonAction.None, TrackCommissionSkill.ClassifyTrackButtonText("冰凉凉的大团危机！"));
     }
 
@@ -580,7 +582,7 @@ public sealed class SmartAgentPlatformTests
         Assert.True(param.EnableCombatTargeting);
         Assert.True(param.FinishDetectConfig.RotateFindEnemyEnabled);
         Assert.True(param.FightFinishDetectEnabled);
-        Assert.False(param.PickDropsAfterFightEnabled);
+        Assert.Equal(cfg.PickDropsAfterFightEnabled, param.PickDropsAfterFightEnabled);
         Assert.Equal(18, param.Timeout);
 
         Assert.True(SmartAutoFightSkill.ShouldPreApproach(22.0, 14.0));

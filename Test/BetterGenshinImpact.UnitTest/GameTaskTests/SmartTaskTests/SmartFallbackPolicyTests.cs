@@ -360,6 +360,62 @@ public sealed class SmartFallbackPolicyTests
     }
 
     [Fact]
+    public void Decide_AfterSuccessfulTeleportStillOver150m_WalksInsteadOfLoopingTeleport()
+    {
+        // 最近传送锚点距目标仍有 259m 且落地背对紫标时，不能重复传送回同一锚点，应直接疾跑前进找标
+        var obs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Tracker = new TrackerObservation("消灭所有魔物 0/5 259m", 259, null, null),
+            LastTool = "teleport_near_objective",
+            LastToolCode = "ok"
+        };
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("walk_toward_objective", decision!.Tool);
+        Assert.True(decision.Args["sprint"]!.Value<bool>());
+    }
+
+    [Fact]
+    public void Decide_WalkingProgressedOver150m_ContinuesWalkingInsteadOfTeleportingBack()
+    {
+        // 从 259m 走到 215m 正在持续拉近距离时，不能又传送回原锚点
+        var obs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Tracker = new TrackerObservation("消灭所有魔物 0/5 215m", 215, 0.5, 0.4),
+            LastTool = "walk_toward_objective",
+            LastToolCode = "progressed"
+        };
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("walk_toward_objective", decision!.Tool);
+        Assert.True(decision.Args["sprint"]!.Value<bool>());
+    }
+
+    [Fact]
+    public void Decide_RightAfterTrackCommissionWithoutDistance_DoesNotAutoFight()
+    {
+        // 刚切换追踪到新委托且距离暂未识别时，不能误判为已在怪区而原地 1000m 外开战
+        var obs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Tracker = new TrackerObservation("消灭所有魔物 0/5", null, 0.5, 0.5),
+            LastTool = "track_commission",
+            LastToolCode = "ok"
+        };
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.NotEqual("auto_fight", decision!.Tool);
+    }
+
+    [Fact]
     public void Decide_TeleportJustFailed_FallsBackToWalk()
     {
         // 传送刚刚失败时不再立刻重复传送，改向追踪标记行走，避免反复开关地图

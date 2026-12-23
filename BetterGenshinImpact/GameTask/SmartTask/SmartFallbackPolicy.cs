@@ -69,8 +69,10 @@ public static class SmartFallbackPolicy
             var walkedToObjective = obs.LastTool == "walk_toward_objective"
                 && obs.LastToolCode is "arrived" or "lost_marker" or "in_area";
             var engageDistance = chaseMarkerFirst ? ChallengeEngageDistanceMeters : CombatEngageDistanceMeters;
+            var justTrackedNewCommission = obs.LastTool == "track_commission";
             var closeEnoughToFight = (distance is { } currentDistance && currentDistance <= engageDistance)
                 || (distance == null
+                    && !justTrackedNewCommission
                     && !chaseMarkerFirst
                     && (walkedToObjective
                         || CommissionIntentClassifier.HasActiveCombatObjective(obs.Tracker?.Text)
@@ -96,16 +98,21 @@ public static class SmartFallbackPolicy
             return new SmartDecision("interact", new JObject(), "回退：目标附近检测到 F 交互提示");
         }
 
-        // 4. 追踪目标距离过远、非进行中的限时挑战且上次不是传送失败：传送到目标附近
-        //    传送失败后回退为直接向追踪标记行走，避免反复开关地图浪费时间
-        var teleportJustFailed = obs.LastTool == "teleport_near_objective" && obs.LastToolCode == "teleport_failed";
-        if (distance > TeleportDistanceThresholdMeters && !teleportJustFailed && !activeTimedChallenge)
+        // 4. 追踪目标距离过远、非进行中的限时挑战且尚未刚传送/正在赶路推进：传送到目标附近
+        //    刚传送完（即便最近锚点距目标仍有 200~300m）或正在行走缩短距离时，不再重复传送回同一锚点
+        var skipTeleport = obs.LastTool == "teleport_near_objective"
+            || (obs.LastTool == "walk_toward_objective" && obs.LastToolCode == "progressed")
+            || (obs.NearbyTeleports is { Count: > 0 } && distance <= 350.0);
+        if (distance > TeleportDistanceThresholdMeters && !skipTeleport && !activeTimedChallenge)
         {
             return new SmartDecision("teleport_near_objective", new JObject(), "回退：追踪目标超过 150 米，传送至附近");
         }
 
-        // 5. 追踪标记可见：朝标记行走，按任务类型决定是否开启冲刺与是否见 F 即停
-        if (obs.Tracker?.MarkerXNormalized != null)
+        // 5. 追踪标记可见，或刚传送后虽背对标记但追踪栏已有距离：朝目标行走（技能内自带环视找紫标）
+        var shouldWalkAfterTeleport = obs.LastTool == "teleport_near_objective"
+            && distance is > 0
+            && !string.IsNullOrWhiteSpace(obs.Tracker?.Text);
+        if (obs.Tracker?.MarkerXNormalized != null || shouldWalkAfterTeleport)
         {
             var walkArgs = new JObject { ["seconds"] = 8 };
             if (intent == CommissionIntent.TimedChallenge

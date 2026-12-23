@@ -51,6 +51,9 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
     /// <summary>活动日历；只在使用模拟时间时代替游戏活动页。</summary>
     private readonly ResinEventCalendarService _calendar;
 
+    /// <summary>本次运行中“秘境养成”最后实际进入的秘境名；未配置备选秘境且仍有剩余树脂时继续刷取。</summary>
+    private string? _lastTrainingDomainName;
+
     /// <summary>创建体力计划任务。</summary>
     /// <param name="runtime">本次运行使用的运行环境。</param>
     /// <param name="config">配置根。</param>
@@ -79,6 +82,7 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
             return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, problem);
         }
 
+        _lastTrainingDomainName = null;
         var run = new ResinPlanRun(param.MaxResin);
         Logger.LogInformation("→ {Name} 开始：{Budget}", TaskName,
             param.MaxResin > 0 ? $"本次最多消耗 {param.MaxResin} 点树脂" : "使用全部原粹与浓缩树脂");
@@ -109,24 +113,40 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
                 continue;
             }
 
-            var step = run.AddStep(item);
-            if (pauseTraining && item.PausedByBurst)
+            var effectiveItem = item;
+            if (item is { Stage: ResinPlanStage.FallbackDomain, SkipCode: ResinPlanReasons.NoFallbackDomain }
+                && !string.IsNullOrWhiteSpace(_lastTrainingDomainName))
             {
-                Skip(step, ResinPlanReasons.StygianBurst, ResinPlanReasons.BurstMessage(item.Name));
+                // 未设置备选秘境但仍有剩余树脂时，继续刷取最后一个养成秘境直到体力用完
+                Logger.LogInformation("{Name}：未配置备选秘境，继续刷取最后一个养成秘境「{Domain}」消耗剩余树脂", TaskName, _lastTrainingDomainName);
+                effectiveItem = item with
+                {
+                    Target = _lastTrainingDomainName,
+                    DomainName = _lastTrainingDomainName,
+                    DomainSunday = string.Empty,
+                    SkipCode = null,
+                    SkipMessage = string.Empty
+                };
             }
-            else if (item.SkipCode is { } skipCode)
+
+            var step = run.AddStep(effectiveItem);
+            if (pauseTraining && effectiveItem.PausedByBurst)
             {
-                Skip(step, skipCode, item.SkipMessage);
+                Skip(step, ResinPlanReasons.StygianBurst, ResinPlanReasons.BurstMessage(effectiveItem.Name));
             }
-            else if (item.Stage == ResinPlanStage.Craft)
+            else if (effectiveItem.SkipCode is { } skipCode)
             {
-                await RunCraftAsync(param, run, step, item, ct);
+                Skip(step, skipCode, effectiveItem.SkipMessage);
             }
-            else if (await PlanUsageAsync(run, step, item, ct) is { } usage)
+            else if (effectiveItem.Stage == ResinPlanStage.Craft)
             {
-                await RunItemAsync(param, run, step, item, usage, ct);
+                await RunCraftAsync(param, run, step, effectiveItem, ct);
+            }
+            else if (await PlanUsageAsync(run, step, effectiveItem, ct) is { } usage)
+            {
+                await RunItemAsync(param, run, step, effectiveItem, usage, ct);
                 // 紊乱爆发期优先用掉体力后，暂停首领与秘境
-                pauseTraining |= item is { Stage: ResinPlanStage.Event, Overflow: null } && !ShouldResumeAfterBurst(step);
+                pauseTraining |= effectiveItem is { Stage: ResinPlanStage.Event, Overflow: null } && !ShouldResumeAfterBurst(step);
             }
         }
 
@@ -295,7 +315,12 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
                 var domain = domainName.Length == 0
                     ? BuildTrainingDomainParam(param.Domain.Param, usage)
                     : BuildManualDomainParam(param.Domain.Param, domainName, item.DomainSunday, usage);
-                await ExecuteAsync(run, step, async () => await new AutoDomainTask(_runtime, _config).ExecuteAsync(domain, ct), ct);
+                var domainTask = new AutoDomainTask(_runtime, _config);
+                await ExecuteAsync(run, step, async () => await domainTask.ExecuteAsync(domain, ct), ct);
+                if (item.Stage == ResinPlanStage.TrainingDomain && !string.IsNullOrWhiteSpace(domainTask.LastTrainingGuideDomainName))
+                {
+                    _lastTrainingDomainName = domainTask.LastTrainingGuideDomainName;
+                }
                 return;
             }
 
@@ -335,8 +360,9 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
         domain.DomainName = AutoDomainTask.TrainingGuideOption;
         domain.TrainingGuideCalculateRunsEnabled = true;
         domain.TrainingTargetsJson = null;
-        // 备选秘境改到剩余树脂阶段执行，保证承接顺序固定
+        // 备选秘境（及未配备选时回退最后一个秘境）改到剩余树脂阶段执行，保证承接顺序固定
         domain.TrainingGuideFallbackDomainName = string.Empty;
+        domain.TrainingGuideContinueLastDomainWhenNoFallback = false;
         domain.TrainingGuideFallbackSundaySelectedValue = string.Empty;
         domain.RewardRecognitionEnabled = true;
         domain.TargetItems = [];

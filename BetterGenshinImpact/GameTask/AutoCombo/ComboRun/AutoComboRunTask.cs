@@ -45,8 +45,8 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
     /// <summary>宿主场景的战斗意图：结束检测开关、拾取、超时等，任务按开关决定自身行为；在 RunAsync 开头赋值</summary>
     private AutoFightParam _param = null!;
 
-    /// <summary>本次运行消费的建树会话：构造时强制注入，任务自身不读取任何静态状态</summary>
-    private readonly ComboTreeSession _session;
+    /// <summary>本次运行消费的建树会话：为 null 时在 RunAsync 启动时自动从本地缓存加载或按需建树</summary>
+    private readonly ComboTreeSession? _session;
 
     /// <summary>
     /// 本次运行所在的运行环境
@@ -68,8 +68,8 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
     /// </summary>
     /// <param name="runtime">本次运行所在的运行环境，接管的建树会话成员改为绑定到它</param>
     /// <param name="config">配置根</param>
-    /// <param name="session">本次运行消费的建树会话</param>
-    public AutoComboRunTask(GameRuntime runtime, AllConfig config, ComboTreeSession session)
+    /// <param name="session">本次运行消费的建树会话；为 null 时在 RunAsync 启动时自动调用 <see cref="AutoComboBuildTask.EnsureComboSessionAsync"/></param>
+    public AutoComboRunTask(GameRuntime runtime, AllConfig config, ComboTreeSession? session = null)
     {
         _runtime = runtime;
         _config = config;
@@ -87,10 +87,10 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
     {
         _param = param;
         _drawingBoard = _runtime.MaskWindowDrawingBoard;
-        var session = _session;
+        var session = _session ?? await AutoComboBuildTask.EnsureComboSessionAsync(_runtime, _config, Logger, ct);
 
         // 标准消费者协议：FromAvatars 重新识别队伍并校验与建树队伍一致，接管建树会话的 Avatar 实例 → BeforeTask 写入本任务令牌
-        var combatScenes = CombatScenes.FromAvatars(_runtime, _config, _session.Avatars);
+        var combatScenes = CombatScenes.FromAvatars(_runtime, _config, session.Avatars);
         combatScenes.BeforeTask(ct);
 
         // 清黑板（复位上次运行的键值状态）→ 重新 Build 得到全新节点实例的行为树（节点内状态随实例自然复位）
@@ -130,8 +130,9 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
         var snapshot = new SnapshotVisitor();
         tree.AddVisitor(snapshot);
 
-        // 按宿主传入的持续索敌开关：与 Tick 循环并发运行
+        // 按宿主传入的持续索敌开关：与 Tick 循环并发运行，并透传任务追踪目标提示避免背对目标空转
         // 使用独立的 CancellationTokenSource，暂停/结束时先停索敌并等待其清理
+        AvatarRecognition.SetCurrentAutoFightParam(_param);
         using var targetingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Task? targetingTask = null;
         if (_param.EnableCombatTargeting)
@@ -140,7 +141,12 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
             {
                 try
                 {
-                    await AvatarRecognition.ContinuousTargetingLoopAsync(_runtime, targetingCts.Token, () => false);
+                    await AvatarRecognition.ContinuousTargetingLoopAsync(
+                        _runtime,
+                        targetingCts.Token,
+                        () => false,
+                        _param.TargetHintProvider,
+                        _param.StrictTargetHint);
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception e)

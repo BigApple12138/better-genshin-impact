@@ -86,9 +86,15 @@ public static class ResinPlanSchedule
         if (options.StygianEnabled && !burstFirst)
         {
             var item = new ResinPlanItem(ResinPlanStage.Stygian, "幽境危战", AutoStygianOnslaughtTask.TaskId, $"首领 {options.StygianBoss}");
-            // 明确不在爆发期时不再前往；没有识别到状态时仍由危战任务自行判断
-            items.Add(burst == StygianBurstState.Ended
-                ? item with { SkipCode = AutoStygianOnslaughtTask.EventEndedReason, SkipMessage = "当前不在紊乱爆发期，跳过幽境危战。" }
+            // 明确不在爆发期或活动列表中未找到危战时不再前往；未识别到活动列表时仍由危战任务自行判断
+            items.Add(burst is StygianBurstState.Ended or StygianBurstState.NotFound
+                ? item with
+                {
+                    SkipCode = AutoStygianOnslaughtTask.EventEndedReason,
+                    SkipMessage = burst == StygianBurstState.NotFound
+                        ? "活动列表中未找到幽境危战，跳过幽境危战。"
+                        : "当前不在紊乱爆发期，跳过幽境危战。"
+                }
                 : item);
         }
 

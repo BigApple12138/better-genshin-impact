@@ -50,6 +50,9 @@ public partial class AutoDomainTask
     private enum GuideNextAction { Continue, Stop, AdvancePlan }
     private GuideNextAction _guideNextAction;
     private string? _guideScannedDomain;
+    private string? _lastGuideDomainName;
+    /// <summary>本次培养计划实际执行过的最后一个秘境名；供体力计划在未配置备选秘境时继续消耗剩余树脂。</summary>
+    internal string? LastTrainingGuideDomainName => _lastGuideDomainName;
     private readonly List<(TrainingGuideEntry Entry, int Difficulty, string Key)> _guidePendingEntries = new();
     private readonly HashSet<string> _guideDomainsWithObservedDemand = new();
     private int _guideRounds;
@@ -80,6 +83,7 @@ public partial class AutoDomainTask
         _guideResinStatus = null;
         _guideDomainsWithObservedDemand.Clear();
         _guideDomainName = null;
+        _lastGuideDomainName = null;
         _guideActivePlan = null;
         _guideProcessedLevels.Clear();
         _guideProcessedDomains.Clear();
@@ -114,6 +118,7 @@ public partial class AutoDomainTask
                     return;
                 }
             }
+            _lastGuideDomainName = _guideDomainName;
             _guideNextAction = GuideNextAction.Continue;
             try { await DoDomain(); }
             catch (GuideDomainCompleteException)
@@ -334,10 +339,19 @@ public partial class AutoDomainTask
     private async Task RunGuideFallback()
     {
         var name = _taskParam.TrainingGuideFallbackDomainName;
+        var usingLastDomain = false;
         if (string.IsNullOrWhiteSpace(name))
         {
-            Logger.LogInformation("培养计划：没有更多目标，未配置备选秘境，结束");
-            return;
+            if (_taskParam.TrainingGuideContinueLastDomainWhenNoFallback && !string.IsNullOrWhiteSpace(_lastGuideDomainName))
+            {
+                name = _lastGuideDomainName;
+                usingLastDomain = true;
+            }
+            else
+            {
+                Logger.LogInformation("培养计划：没有更多目标，未配置备选秘境，结束");
+                return;
+            }
         }
         if (name == TrainingGuideOption || !MapLazyAssets.Get().DomainPositionMap.ContainsKey(name))
             throw new InvalidOperationException("培养计划备选秘境无效，必须选择手动秘境");
@@ -350,11 +364,18 @@ public partial class AutoDomainTask
         try
         {
             _taskParam.DomainName = name;
-            _taskParam.SundaySelectedValue = _taskParam.TrainingGuideFallbackSundaySelectedValue;
+            _taskParam.SundaySelectedValue = usingLastDomain ? string.Empty : _taskParam.TrainingGuideFallbackSundaySelectedValue;
             _taskParam.DomainRoundNum = Math.Max(0, originalRounds - _guideRounds);
             if (_taskParam.DomainRoundNum > 0)
             {
-                Logger.LogInformation("培养计划：切换备选秘境 {Domain}", name);
+                if (usingLastDomain)
+                {
+                    Logger.LogInformation("培养计划：目标已完成且未配置备选秘境，继续刷取 {Domain} 直至体力或轮次用完", name);
+                }
+                else
+                {
+                    Logger.LogInformation("培养计划：切换备选秘境 {Domain}", name);
+                }
                 await DoDomain();
             }
         }
