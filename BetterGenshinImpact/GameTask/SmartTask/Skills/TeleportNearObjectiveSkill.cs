@@ -191,7 +191,8 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                             {
                                 // 路径走完不代表贴近目标（社区路径终点可能偏/目标会移动）：复核追踪距离，
                                 // 仍远则不报成功，降级候选传送，避免"沿路走到错误地点"浪费几十秒
-                                var postTracker = new TrackerReader().Read(runtime.CaptureToRectArea());
+                                using var postRa = runtime.CaptureToRectArea();
+                                var postTracker = new TrackerReader().Read(postRa);
                                 var postDist = postTracker?.DistanceMeters;
                                 if (postDist == null || postDist <= 150)
                                 {

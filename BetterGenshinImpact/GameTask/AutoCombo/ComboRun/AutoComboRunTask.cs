@@ -130,7 +130,8 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
         var snapshot = new SnapshotVisitor();
         tree.AddVisitor(snapshot);
 
-        // 按宿主传入的持续索敌开关：与 Tick 循环并发运行，并透传任务追踪目标提示避免背对目标空转
+        // 按宿主传入的持续索敌开关：与 Tick 循环并发运行，同帧启用受控轻贴近（复用 SelectTargetBarIndex 目标，
+        // 无额外截屏、近身不后退），并透传任务追踪目标提示避免背对目标空转或原地空挥；
         // 使用独立的 CancellationTokenSource，暂停/结束时先停索敌并等待其清理
         AvatarRecognition.SetCurrentAutoFightParam(_param);
         using var targetingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -146,7 +147,8 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
                         targetingCts.Token,
                         () => false,
                         _param.TargetHintProvider,
-                        _param.StrictTargetHint);
+                        _param.StrictTargetHint,
+                        enableApproach: true);
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception e)
@@ -154,38 +156,6 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
                     Logger.LogError(e, "持续索敌循环异常");
                 }
             }, targetingCts.Token);
-        }
-
-        // 闭环贴近：与索敌并发，周期性复用经典自动战斗的 MoveForwardAsync 朝最近敌人前进。
-        // 贴近原本依附于 CheckFightFinish，秘境等外部控制结束的场景关闭了结束检测，连招树便只原地空挥傻站；
-        // 这里把贴近独立出来，只要开启持续索敌就生效，避免技能/普攻在远处落空
-        using var approachCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        Task? approachTask = null;
-        if (_param.EnableCombatTargeting)
-        {
-            approachTask = Task.Run(async () =>
-            {
-                try
-                {
-                    var bloodLower = new OpenCvSharp.Scalar(255, 90, 90);
-                    while (!approachCts.Token.IsCancellationRequested)
-                    {
-                        // 独占操作（换队/复活）期间暂停前进，避免与独占操作抢键
-                        if (!AvatarRecognition.IsSeekPaused)
-                        {
-                            MoveForwardTask.MoveForwardAsync(_runtime, bloodLower, bloodLower, Logger, approachCts.Token);
-                        }
-
-                        // 间隔略大于 MoveForwardAsync 内部 1s 按键时长，避免前进任务叠加
-                        await Task.Delay(1200, approachCts.Token);
-                    }
-                }
-                catch (OperationCanceledException) { }
-                catch (Exception e)
-                {
-                    Logger.LogError(e, "闭环贴近循环异常");
-                }
-            }, approachCts.Token);
         }
 
         // 全队战技 CD 遮罩显示：与 Tick 循环并发的后台展示循环，刷新间隔自定，与树 Tick 节奏解耦
@@ -251,14 +221,7 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
             ESkillClassifyViewModel.Instance.PropertyChanged -= OnESkillClassifyResultChanged;
             RemoveESkillClassifyDrawables();
 
-            // 暂停/结束时先停止贴近、索敌与 CD 遮罩循环并等待其完成清理，避免与后续收尾操作冲突
-            // 贴近先停：其内部前进按键可能残留，随后索敌循环收尾的 ReleaseAll 统一释放所有按键
-            if (approachTask != null)
-            {
-                await approachCts.CancelAsync();
-                try { await approachTask; } catch (OperationCanceledException) { }
-            }
-
+            // 暂停/结束时先停止索敌（含同帧轻贴近）与 CD 遮罩循环并等待其完成清理，避免与后续收尾操作冲突
             if (targetingTask != null)
             {
                 await targetingCts.CancelAsync();

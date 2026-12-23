@@ -6,6 +6,7 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
 using Microsoft.Extensions.Logging;
 
@@ -144,6 +145,31 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
         _logger?.LogInformation("智能委托：后台实时感知总线（眼睛）已启动（视觉 ~10Hz + 异步 OCR/地图定位 ~2.8Hz）");
     }
 
+    /// <summary>
+    /// 仅在截屏门锁内执行截图，取得独立 <see cref="ImageRegion"/> 后立即释放锁，
+    /// 让视觉快环与 OCR/小地图定位在锁外并行计算，避免慢 OCR 饿死 10Hz 安全门反射。
+    /// </summary>
+    /// <param name="runtime">游戏运行环境。</param>
+    /// <param name="waitTimeoutMs">等待截屏门锁的最长时间（毫秒）。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>成功截取时返回独立图像区域（调用方负责释放）；等待超时返回 null。</returns>
+    private async Task<ImageRegion?> TryCaptureAsync(GameRuntime runtime, int waitTimeoutMs, CancellationToken ct)
+    {
+        if (!await _captureGate.WaitAsync(waitTimeoutMs, ct).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        try
+        {
+            return runtime.CaptureToRectArea();
+        }
+        finally
+        {
+            _captureGate.Release();
+        }
+    }
+
     private async Task RunVisionLoopAsync(CancellationToken ct)
     {
         var runtime = _runtime!;
@@ -151,64 +177,57 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
         {
             try
             {
-                if (await _captureGate.WaitAsync(50, ct).ConfigureAwait(false))
+                using var ra = await TryCaptureAsync(runtime, 50, ct).ConfigureAwait(false);
+                if (ra != null)
                 {
-                    try
-                    {
-                        using var ra = runtime.CaptureToRectArea();
-                        var frameTime = DateTimeOffset.UtcNow; // 截屏时刻打时间戳，避免低估帧龄
-                        var uiState = GameObserver.DetectUiState(ra);
-                        var hasF = false;
-                        double? markerX = null;
-                        double? markerY = null;
-                        var motion = MotionStatus.Normal;
-                        var water = false;
-                        var voidAhead = false;
-                        var enemy = false;
-                        var width = ra.Width;
+                    var frameTime = DateTimeOffset.UtcNow; // 截屏时刻打时间戳，避免低估帧龄
+                    var uiState = GameObserver.DetectUiState(ra);
+                    var hasF = false;
+                    double? markerX = null;
+                    double? markerY = null;
+                    var motion = MotionStatus.Normal;
+                    var water = false;
+                    var voidAhead = false;
+                    var enemy = false;
+                    var width = ra.Width;
 
-                        if (uiState == SmartUiState.MainUi)
-                        {
-                            hasF = Bv.FindF(ra);
-                            var center = QuestMarkerDetector.FindPixelCenter(ra);
-                            markerX = center?.X;
-                            markerY = center?.Y;
-                            // 眼睛直接产出运动状态与前方水/悬崖，供手的安全门 10Hz 反射，避免手重复截屏
-                            motion = Bv.GetMotionStatus(ra);
-                            var (wRaw, vRaw) = Skills.LocomotionSafetyGate.ProbeForward(ra.SrcMat);
-                            _waterStreak = wRaw ? _waterStreak + 1 : 0;
-                            _voidStreak = vRaw ? _voidStreak + 1 : 0;
-                            water = _waterStreak >= 2;   // 连续 2 帧确认，抑制单帧误报
-                            voidAhead = _voidStreak >= 2;
-                            // 敌人血条低频（~3Hz）+尺寸过滤+连续确认，只读不污染传奇血条计数
-                            if (_visionTick % 3 == 0)
-                            {
-                                var bars = AutoFight.Model.AvatarRecognition.FindBloodBars(runtime, ra, updateLegendaryTracker: false);
-                                var raw = bars.Any(b => b.x > (int)(200 * runtime.SystemInfo.AssetScale)
-                                    && b.width >= 15 && b.width <= 250 && b.height >= 3 && b.height <= 40);
-                                _enemyStreak = raw ? _enemyStreak + 1 : 0;
-                            }
-                            enemy = _enemyStreak >= 2;
-                        }
-                        else
-                        {
-                            // 单帧 Unknown（特效遮派蒙）保留 streak，与 PublishVisionUpdate 保留前值语义一致；
-                            // 仅明确离开主界面才清零，避免恢复首帧把保留的危险覆盖为 false
-                            if (uiState != SmartUiState.Unknown)
-                            {
-                                _waterStreak = 0;
-                                _voidStreak = 0;
-                                _enemyStreak = 0;
-                            }
-                        }
-
-                        _visionTick++;
-                        PublishVisionUpdate(uiState, hasF, markerX, width, frameTime, motion, water, voidAhead, markerY, enemy);
-                    }
-                    finally
+                    if (uiState == SmartUiState.MainUi)
                     {
-                        _captureGate.Release();
+                        hasF = Bv.FindF(ra);
+                        var center = QuestMarkerDetector.FindPixelCenter(ra);
+                        markerX = center?.X;
+                        markerY = center?.Y;
+                        // 眼睛直接产出运动状态与前方水/悬崖，供手的安全门 10Hz 反射，避免手重复截屏
+                        motion = Bv.GetMotionStatus(ra);
+                        var (wRaw, vRaw) = Skills.LocomotionSafetyGate.ProbeForward(ra.SrcMat);
+                        _waterStreak = wRaw ? _waterStreak + 1 : 0;
+                        _voidStreak = vRaw ? _voidStreak + 1 : 0;
+                        water = _waterStreak >= 2;   // 连续 2 帧确认，抑制单帧误报
+                        voidAhead = _voidStreak >= 2;
+                        // 敌人血条低频（~3Hz）+尺寸过滤+连续确认，只读不污染传奇血条计数
+                        if (_visionTick % 3 == 0)
+                        {
+                            var bars = AutoFight.Model.AvatarRecognition.FindBloodBars(runtime, ra, updateLegendaryTracker: false);
+                            var raw = bars.Any(b => b.x > (int)(200 * runtime.SystemInfo.AssetScale)
+                                && b.width >= 15 && b.width <= 250 && b.height >= 3 && b.height <= 40);
+                            _enemyStreak = raw ? _enemyStreak + 1 : 0;
+                        }
+                        enemy = _enemyStreak >= 2;
                     }
+                    else
+                    {
+                        // 单帧 Unknown（特效遮派蒙）保留 streak，与 PublishVisionUpdate 保留前值语义一致；
+                        // 仅明确离开主界面才清零，避免恢复首帧把保留的危险覆盖为 false
+                        if (uiState != SmartUiState.Unknown)
+                        {
+                            _waterStreak = 0;
+                            _voidStreak = 0;
+                            _enemyStreak = 0;
+                        }
+                    }
+
+                    _visionTick++;
+                    PublishVisionUpdate(uiState, hasF, markerX, width, frameTime, motion, water, voidAhead, markerY, enemy);
                 }
 
                 await Task.Delay(VisionLoopIntervalMs, ct).ConfigureAwait(false);
@@ -245,27 +264,17 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                     continue;
                 }
 
-                if (await _captureGate.WaitAsync(120, ct).ConfigureAwait(false))
+                using var ra = await TryCaptureAsync(runtime, 120, ct).ConfigureAwait(false);
+                if (ra != null && Bv.IsInMainUi(ra))
                 {
-                    try
+                    var trackerObs = _tracker.Read(ra);
+                    var playerCoord = GameObserver.TryLocatePlayer(ra, config);
+                    if (playerCoord != null)
                     {
-                        using var ra = runtime.CaptureToRectArea();
-                        if (Bv.IsInMainUi(ra))
-                        {
-                            var trackerObs = _tracker.Read(ra);
-                            var playerCoord = GameObserver.TryLocatePlayer(ra, config);
-                            if (playerCoord != null)
-                            {
-                                _session.LastPlayerPosition = playerCoord;
-                            }
+                        _session.LastPlayerPosition = playerCoord;
+                    }
 
-                            PublishOcrUpdate(trackerObs, playerCoord, DateTimeOffset.UtcNow);
-                        }
-                    }
-                    finally
-                    {
-                        _captureGate.Release();
-                    }
+                    PublishOcrUpdate(trackerObs, playerCoord, DateTimeOffset.UtcNow);
                 }
 
                 await Task.Delay(OcrLoopIntervalMs, ct).ConfigureAwait(false);

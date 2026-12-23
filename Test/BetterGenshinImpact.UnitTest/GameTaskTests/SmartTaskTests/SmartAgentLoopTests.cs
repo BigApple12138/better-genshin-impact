@@ -742,4 +742,89 @@ public sealed class SmartAgentLoopTests
             "read_commissions"
         ], executed);
     }
+
+    [Fact]
+    public async Task RunAsync_NearDialogueBypassing_DelaysAutomaticVerificationUntilTwelveSteps()
+    {
+        // 近距（4m）对话意图绕障时（持续 press_key），满 6 步不应强行打开委托页打断绕行节奏；
+        // 直到满 12 步兜底或进入并结束 auto_dialogue 后才触发自动校验。
+        var readCount = 0;
+        var executed = new List<string>();
+        var logs = new List<SmartLogEntry>();
+        var decisions = new Queue<SmartDecision>(
+            Enumerable.Range(0, 12).Select(_ => MakeDecision("press_key", new JObject { ["key"] = "A", ["hold_ms"] = 600 })));
+        var loop = new SmartAgentLoop(new SmartAgentLimits(20, 20, 20, false), new FakeLogger());
+
+        var result = await loop.RunAsync(
+            _ => new GameObservation
+            {
+                UiState = SmartUiState.MainUi,
+                Commissions = readCount >= 2 ? MakeCommissions(4) : MakeCommissions(0),
+                Tracker = new TrackerObservation("与鲁道夫对话 4m", 4, 0.25, 0.45),
+                TaskIntent = CommissionIntent.Dialogue
+            },
+            _ => Task.FromResult<(SmartDecision?, string?)>((decisions.Dequeue(), "raw")),
+            (decision, ct) =>
+            {
+                executed.Add(decision.Tool);
+                if (decision.Tool == "read_commissions")
+                {
+                    readCount++;
+                }
+
+                return Task.FromResult(Ok());
+            },
+            logs.Add,
+            CancellationToken.None);
+
+        Assert.True(result.Success);
+        // 初始 1 次 read_commissions + 连续 12 次 press_key（第 6~11 步均豁免）+ 第 14 步兜底 [校验]
+        Assert.Equal(14, executed.Count);
+        Assert.Equal("read_commissions", executed[0]);
+        Assert.All(executed.Skip(1).Take(12), tool => Assert.Equal("press_key", tool));
+        Assert.Equal("read_commissions", executed[13]);
+        Assert.Contains("[校验]", logs[13].Decision);
+    }
+
+    [Fact]
+    public async Task RunAsync_NearDialogueBypassing_VerifiesImmediatelyAfterDialogueEnds()
+    {
+        // 近距对话绕行未满 12 步时，一旦 auto_dialogue 完成，仍应立刻触发自动校验更新进度
+        var readCount = 0;
+        var executed = new List<string>();
+        var logs = new List<SmartLogEntry>();
+        var decisions = new Queue<SmartDecision>(
+        [
+            MakeDecision("press_key", new JObject { ["key"] = "A", ["hold_ms"] = 600 }),
+            MakeDecision("press_key", new JObject { ["key"] = "W", ["hold_ms"] = 600 }),
+            MakeDecision("auto_dialogue", new JObject { ["seconds"] = 30 })
+        ]);
+        var loop = new SmartAgentLoop(DefaultLimits, new FakeLogger());
+
+        var result = await loop.RunAsync(
+            _ => new GameObservation
+            {
+                UiState = SmartUiState.MainUi,
+                Commissions = readCount >= 2 ? MakeCommissions(4) : MakeCommissions(0),
+                Tracker = new TrackerObservation("与鲁道夫对话 3m", 3, 0.45, 0.45),
+                TaskIntent = CommissionIntent.Dialogue
+            },
+            _ => Task.FromResult<(SmartDecision?, string?)>((decisions.Dequeue(), "raw")),
+            (decision, ct) =>
+            {
+                executed.Add(decision.Tool);
+                if (decision.Tool == "read_commissions")
+                {
+                    readCount++;
+                }
+
+                return Task.FromResult(Ok());
+            },
+            logs.Add,
+            CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal(["read_commissions", "press_key", "press_key", "auto_dialogue", "read_commissions"], executed);
+        Assert.Contains("[校验]", logs[4].Decision);
+    }
 }

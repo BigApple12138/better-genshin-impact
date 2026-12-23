@@ -1,5 +1,6 @@
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
+using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.Core.Recognition.OCR;
 using BetterGenshinImpact.Core.Recognition.OpenCv;
@@ -467,20 +468,78 @@ public static class AvatarRecognition
     }
 
     /// <summary>
-    /// 战斗中持续索敌循环：在战斗过程中持续尝试面朝敌人。
+    /// 判断是否应开始朝目标血条短脉冲前移贴近：仅针对已对准且处于远距的常规血条，
+    /// 排除顶部 Boss/传奇血条（高度不反映距离）与偏离中心过远的目标。
+    /// </summary>
+    /// <param name="barHeight">血条像素高度。</param>
+    /// <param name="assetScale">1080P 素材缩放比例。</param>
+    /// <param name="offsetX">血条中心相对预瞄点 X 的水平偏移（像素）。</param>
+    /// <param name="frameWidth">截图宽度（像素）。</param>
+    /// <param name="isLegendaryBar">是否为传奇/Boss 顶部血条。</param>
+    /// <returns>满足开始贴近条件时返回 true。</returns>
+    internal static bool ShouldApproachTargetBar(
+        int barHeight,
+        double assetScale,
+        double offsetX,
+        int frameWidth,
+        bool isLegendaryBar)
+    {
+        if (isLegendaryBar || assetScale <= 0 || frameWidth <= 0)
+        {
+            return false;
+        }
+
+        var normHeight = barHeight / assetScale;
+        return normHeight >= 2.0 && normHeight <= 6.5 && Math.Abs(offsetX) <= frameWidth * 0.18;
+    }
+
+    /// <summary>
+    /// 判断正在进行的贴近前移是否应立即松开前进键：带滞回区间避免边界抖动，近身时仅停止前进、绝不后退。
+    /// </summary>
+    /// <param name="barHeight">血条像素高度。</param>
+    /// <param name="assetScale">1080P 素材缩放比例。</param>
+    /// <param name="offsetX">血条中心相对预瞄点 X 的水平偏移（像素）。</param>
+    /// <param name="frameWidth">截图宽度（像素）。</param>
+    /// <param name="isLegendaryBar">是否为传奇/Boss 顶部血条。</param>
+    /// <returns>应停止贴近并松开前进键时返回 true。</returns>
+    internal static bool ShouldStopApproachForBar(
+        int barHeight,
+        double assetScale,
+        double offsetX,
+        int frameWidth,
+        bool isLegendaryBar)
+    {
+        if (isLegendaryBar || assetScale <= 0 || frameWidth <= 0)
+        {
+            return true;
+        }
+
+        var normHeight = barHeight / assetScale;
+        return normHeight > 7.5 || normHeight < 2.0 || Math.Abs(offsetX) > frameWidth * 0.28;
+    }
+
+    /// <summary>
+    /// 战斗中持续索敌循环：在战斗过程中持续尝试面朝敌人，可选同帧受控轻贴近。
     /// 受 EnableCombatTargeting 配置项控制总开关。
     /// 当 SkipSeek 为 true 时（如部分角色重击索敌期间）跳过本帧。
     /// </summary>
     /// <param name="runtime">截图与输入所用的运行环境</param>
     /// <param name="ct">取消令牌</param>
     /// <param name="isFightEnd">战斗是否已结束（外部标志，为 true 时退出循环）</param>
+    /// <param name="targetHintProvider">可选的任务目标提示归一化坐标供应器</param>
+    /// <param name="strictTargetHint">是否严格仅锁定提示点附近的血条</param>
+    /// <param name="enableApproach">是否同帧启用受控前移贴近（复用当前锁定目标，带脉冲上限与冷却，近身不后退）</param>
     public static async Task ContinuousTargetingLoopAsync(
         GameRuntime runtime,
         CancellationToken ct,
         Func<bool>? isFightEnd = null,
         Func<(double X, double Y)?>? targetHintProvider = null,
-        bool strictTargetHint = false)
+        bool strictTargetHint = false,
+        bool enableApproach = false)
     {
+        const double maxApproachHoldMs = 550;
+        const double approachCooldownMs = 700;
+
         var dpi = runtime.SystemInfo.DpiScale;
         // 资源缩放比例
         var assetScale = runtime.SystemInfo.AssetScale;
@@ -489,16 +548,33 @@ public static class AvatarRecognition
         var drawResults = visConfig.DrawRecognitionResults;
         var lockLostWaitTime = visConfig.LockLostWaitTime;
         DateTime? lastSeenTargetTime = null;  // 最后找到目标的时间（null = 从未找到）
+        var approachWDown = false;
+        DateTime? approachStartedUtc = null;
+        var lastApproachEndedUtc = DateTime.MinValue;
         // 取自截图区域，收尾清理时截图已释放，所以单独保存
         IMaskWindowDrawingBoard drawingBoard = NullMaskWindowDrawingBoard.Instance;
+
+        void ReleaseApproachKey()
+        {
+            if (!approachWDown)
+            {
+                return;
+            }
+
+            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+            approachWDown = false;
+            approachStartedUtc = null;
+            lastApproachEndedUtc = DateTime.UtcNow;
+        }
 
         try
         {
             while (!ct.IsCancellationRequested && !(isFightEnd?.Invoke() ?? false))
             {
-                // 快速路径：排他计数 > 0 时跳过本轮，避免不必要的截图开销
+                // 快速路径：排他计数 > 0 时先松开贴近前进键再跳过本轮，避免与独占操作抢键
                 if (Volatile.Read(ref _skipSeekCount) > 0)
                 {
+                    ReleaseApproachKey();
                     await Task.Delay(frameIntervalMs, ct);
                     continue;
                 }
@@ -509,9 +585,10 @@ public static class AvatarRecognition
                     int preAimX = (int)(capture.Width * 0.5);
                     int preAimY = (int)(capture.Height * (480.0 / 1080.0));
 
-                    // 不在主界面时跳过本轮（避免菜单/地图/对话等界面下误操作；秘境中左上角没有派蒙图标不算主界面）
+                    // 不在主界面时松开贴近前进键并跳过本轮（避免菜单/地图/对话等界面下误操作；秘境中左上角没有派蒙图标不算主界面）
                     if (!Bv.IsInMainUi(capture) && !Bv.IsInDomain(capture))
                     {
+                        ReleaseApproachKey();
                         await Task.Delay(frameIntervalMs, ct);
                         continue;
                     }
@@ -556,11 +633,53 @@ public static class AvatarRecognition
                         var nearest = valid[nearestIndex];
                         var offsetX = (nearest.x + nearest.width / 2) - preAimX;
                         var offsetY = (nearest.y + nearest.height / 2) - preAimY;
+                        var skipped = false;
                         lock (_seekLock)
                         {
-                            if (_skipSeekCount > 0) continue;
-                            InputHub.Foreground.Mouse.MoveMouseBy(
-                                (int)(offsetX * 0.35 * dpi), (int)(offsetY * 0.25 * dpi));
+                            if (_skipSeekCount > 0)
+                            {
+                                skipped = true;
+                            }
+                            else
+                            {
+                                InputHub.Foreground.Mouse.MoveMouseBy(
+                                    (int)(offsetX * 0.35 * dpi), (int)(offsetY * 0.25 * dpi));
+                            }
+                        }
+
+                        if (skipped)
+                        {
+                            ReleaseApproachKey();
+                            continue;
+                        }
+
+                        // 同帧受控轻贴近：复用 SelectTargetBarIndex 锁定的唯一目标，远距且已对准时短脉冲按 W，近身不后退
+                        if (enableApproach)
+                        {
+                            var isTargetLegendary = IsLegendaryBar(nearest.x, nearest.y, assetScale);
+                            var nowUtc = DateTime.UtcNow;
+                            if (approachWDown)
+                            {
+                                if ((nowUtc - approachStartedUtc!.Value).TotalMilliseconds >= maxApproachHoldMs
+                                    || ShouldStopApproachForBar(nearest.height, assetScale, offsetX, capture.Width, isTargetLegendary)
+                                    || Volatile.Read(ref _skipSeekCount) > 0)
+                                {
+                                    ReleaseApproachKey();
+                                }
+                            }
+                            else if ((nowUtc - lastApproachEndedUtc).TotalMilliseconds >= approachCooldownMs
+                                     && ShouldApproachTargetBar(nearest.height, assetScale, offsetX, capture.Width, isTargetLegendary))
+                            {
+                                lock (_seekLock)
+                                {
+                                    if (_skipSeekCount == 0)
+                                    {
+                                        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                                        approachWDown = true;
+                                        approachStartedUtc = nowUtc;
+                                    }
+                                }
+                            }
                         }
 
                         // 叠加层：最近血条绿色粗框，其余红色细框
@@ -579,6 +698,9 @@ public static class AvatarRecognition
                     }
                     else
                     {
+                        // 未锁定有效血条时立即松开贴近前进键，避免盲冲
+                        ReleaseApproachKey();
+
                         // 3. 伤害数字追踪：血条无效时尝试通过伤害数字/反应文字定位；
                         //    严格模式已有任务标记时直接朝标记转向，跳过昂贵的伤害数字 OCR 与无关怪物干扰
                         var damageResult = strictTargetHint && hintPx != null
@@ -651,9 +773,11 @@ public static class AvatarRecognition
         catch (OperationCanceledException) { }
         finally
         {
-            // 退出时释放所有按键、点按中键回正视角、清除叠加层
+            // 复位状态，按键统一由 ReleaseAll 释放，避免单独松键抛异常跳过视角复位与叠加层清理
             // 注意：清理阶段使用 CancellationToken.None，因为 ct 可能在到此之前已被取消，
             // 若使用已取消的 token 会导致 Task.Delay 抛出异常，跳过中键复位和叠加层清理。
+            approachWDown = false;
+            approachStartedUtc = null;
             InputHub.ReleaseAll();
             await Task.Delay(50, CancellationToken.None);
             InputHub.Foreground.Mouse.MiddleButtonClick();

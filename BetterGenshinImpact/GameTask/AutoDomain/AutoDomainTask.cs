@@ -1067,10 +1067,9 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         }), _ct);
     }
 
-    private Task StartFight(CombatScenes combatScenes, List<CombatCommand> combatCommands)
+    private async Task StartFight(CombatScenes combatScenes, List<CombatCommand> combatCommands)
     {
-        CancellationTokenSource cts = new();
-        _ct.Register(cts.Cancel);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
         combatScenes.BeforeTask(cts.Token);
         // 战斗操作
         var combatTask = new Task(() =>
@@ -1109,9 +1108,24 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         // 自动吃药
         // var autoEatRecoveryHpTask = AutoEatRecoveryHpTask(cts.Token);
         combatTask.Start();
-        domainEndTask.Start();
         // autoEatRecoveryHpTask.Start();
-        return Task.WhenAll(combatTask, domainEndTask);
+        try
+        {
+            await combatTask;
+        }
+        finally
+        {
+            // 先取消并等待结束检测真正退出，再离开 using var cts 释放资源
+            await cts.CancelAsync();
+            try
+            {
+                await domainEndTask;
+            }
+            catch (OperationCanceledException)
+            {
+                // 战斗结束后取消结束检测，属于正常收尾路径
+            }
+        }
     }
 
     /// <summary>
@@ -1120,8 +1134,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
     /// </summary>
     private async Task StartComboFight()
     {
-        CancellationTokenSource cts = new();
-        _ct.Register(cts.Cancel);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
 
         // 建树已在 WalkToPressF 前汇合完成，此处 await 已完成的任务同步返回结果
         var comboTreeSession = await _comboBuildTask!;
@@ -1162,8 +1175,23 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
             }
         }, cts.Token);
 
-        domainEndTask.Start();
-        await Task.WhenAll(combatTask, domainEndTask);
+        try
+        {
+            await combatTask;
+        }
+        finally
+        {
+            // 无论战斗正常结束、超时还是抛出 RetryException，都先取消并等待结束检测退出，避免 cts 提前释放
+            await cts.CancelAsync();
+            try
+            {
+                await domainEndTask;
+            }
+            catch (OperationCanceledException)
+            {
+                // 战斗结束后取消结束检测，属于正常收尾路径
+            }
+        }
     }
 
     /// <summary>
@@ -1172,8 +1200,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
     /// </summary>
     private async Task StartEntryFight()
     {
-        CancellationTokenSource cts = new();
-        _ct.Register(cts.Cancel);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
 
         var jsonParam = AutoFightParamFactory.Create(_taskParam.Combat, _allConfig.AutoFightConfig,
             CombatFinishMode.External, EntryFightTimeoutSeconds);
@@ -1209,8 +1236,23 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
             }
         }, cts.Token);
 
-        domainEndTask.Start();
-        await Task.WhenAll(combatTask, domainEndTask);
+        try
+        {
+            await combatTask;
+        }
+        finally
+        {
+            // 无论战斗正常结束、超时还是抛出 RetryException，都先取消并等待结束检测退出，避免 cts 提前释放
+            await cts.CancelAsync();
+            try
+            {
+                await domainEndTask;
+            }
+            catch (OperationCanceledException)
+            {
+                // 战斗结束后取消结束检测，属于正常收尾路径
+            }
+        }
     }
 
     private void EndFightWait()
@@ -1230,13 +1272,13 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
     }
 
     /// <summary>
-    /// 对局结束检测
+    /// 对局结束检测（使用 Task.Run 返回真实异步任务，避免 new Task(async () => ...) 沦为 async void）
     /// </summary>
     private Task DomainEndDetectionTask(CancellationTokenSource cts)
     {
-        return new Task(async () =>
+        return Task.Run(async () =>
         {
-            while (!_ct.IsCancellationRequested)
+            while (!cts.Token.IsCancellationRequested)
             {
                 try
                 {
@@ -1345,10 +1387,9 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
     /// <summary>
     /// 旋转视角后寻找石化古树
     /// </summary>
-    private Task FindPetrifiedTree()
+    private async Task FindPetrifiedTree()
     {
-        CancellationTokenSource treeCts = new();
-        _ct.Register(treeCts.Cancel);
+        using var treeCts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
         // 中键回正视角
         InputHub.Foreground.Mouse.MiddleButtonClick();
         _runtime.Sleep(900, _ct);
@@ -1359,7 +1400,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         // 锁定东方向视角线程
         var lockCameraToEastTask = LockCameraToEastTask(treeCts, moveAvatarTask);
         lockCameraToEastTask.Start();
-        return Task.WhenAll(moveAvatarTask, lockCameraToEastTask);
+        await Task.WhenAll(moveAvatarTask, lockCameraToEastTask);
     }
 
     private Task MoveAvatarHorizontallyTask(CancellationTokenSource treeCts)
@@ -1377,8 +1418,10 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
             var noDetectCount = 0;
             var prevKey = moveLeftKey;
             var backwardsAndForwardsCount = 0;
-            while (!_ct.IsCancellationRequested)
+            try
             {
+                while (!_ct.IsCancellationRequested)
+                {
                 using var capture = _runtime.CaptureToRectArea();
                 var treeRect = DetectTree(capture);
                 if (treeRect != default)
@@ -1520,9 +1563,14 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
                 }
 
                 _runtime.Sleep(60, _ct);
+                }
             }
-
-            _runtime.MaskWindowDrawingBoard.ClearAll();
+            finally
+            {
+                // 无论正常找到树还是中途异常退出，都通知 LockCameraToEastTask 停止并清理遮罩
+                treeCts.Cancel();
+                _runtime.MaskWindowDrawingBoard.ClearAll();
+            }
         });
     }
 
