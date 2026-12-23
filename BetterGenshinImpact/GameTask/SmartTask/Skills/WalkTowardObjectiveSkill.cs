@@ -289,25 +289,19 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             else if (wDown && wStallMs >= JumpUnstuckIntervalMs
                                      && wStallMs - lastUnstuckStallMs >= JumpUnstuckIntervalMs)
                             {
-                                // 距离长时间未缩短：交替跳跃与左右侧移绕障，避免被路上怪物或地形顶住后原地干跳
+                                // 距离长时间未缩短：停步并左右侧移绕障，避免按住 W+Space 沿山壁向上攀爬
                                 unstuckAttempts++;
                                 lastUnstuckStallMs = wStallMs;
-                                if (unstuckAttempts % 2 == 1)
+                                ReleaseMovementKeys(ref wDown, ref shiftDown);
+                                var strafeKey = unstuckAttempts % 2 == 1 ? User32.VK.VK_A : User32.VK.VK_D;
+                                InputHub.Foreground.Keyboard.KeyDown(strafeKey);
+                                try
                                 {
-                                    InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_SPACE);
+                                    await runtime.Delay(650, ct).ConfigureAwait(false);
                                 }
-                                else
+                                finally
                                 {
-                                    var strafeKey = (unstuckAttempts / 2) % 2 == 1 ? User32.VK.VK_D : User32.VK.VK_A;
-                                    InputHub.Foreground.Keyboard.KeyDown(strafeKey);
-                                    try
-                                    {
-                                        await runtime.Delay(650, ct).ConfigureAwait(false);
-                                    }
-                                    finally
-                                    {
-                                        InputHub.Foreground.Keyboard.KeyUp(strafeKey);
-                                    }
+                                    InputHub.Foreground.Keyboard.KeyUp(strafeKey);
                                 }
                             }
                         }

@@ -27,7 +27,7 @@ public static class SmartPrompt
         "- wait：参数 seconds（1~10，可选），等待并重新观察。\n" +
         "- return_main_ui：无参数，安全关闭大地图、弹窗、菜单并返回大世界主界面（对话界面不会按 ESC）。\n" +
         "- click_point：参数 x（必填 0~1000）、y（必填 0~1000）、double_click（可选布尔），直接点击截图中的按钮、传送点、弹窗或交互项（通用视觉操作兜底）。\n" +
-        "- press_key：参数 key（必填，白名单：Escape/F/Space/V/M/J/T/E/Q/W/A/S/D/Shift/Enter）、hold_ms（可选 0~2000，默认 0 点按），用于跳跃/侧移脱困、四叶印/特殊交互或关闭弹窗。";
+        "- press_key：参数 key（必填，白名单：Escape/F/Space/V/M/J/T/E/Q/W/A/S/D/Shift/Enter）、hold_ms（可选 0~2000，默认 0 点按），用于侧移脱困、四叶印/特殊交互或关闭弹窗；禁止用 Space 攀爬山壁或悬崖。";
 
     /// <summary>
     /// 固定系统提示词：限定助手角色、委托知识库先行、地图地形感知与战斗闭环策略、输出 JSON 格式与防注入规则。
@@ -38,7 +38,7 @@ public static class SmartPrompt
         "A. 先读【当前委托知识库】与 TaskIntent，明确这个委托到底要做什么、分几阶段、有没有特殊坑点（如拆哨塔必须贴脸、打气球必须追击、语言交流不能打怪、限时挑战严禁传送）。若未知委托且行为不明，可调用 fetch_quest_playbook 查询。\n" +
         "B. 地形与地图感知（严禁隔山/隔河盲目直线硬走）：\n" +
         "   - 远距离先调用 teleport_near_objective（它会自动识别目标真实坐标、优先跑现成路径脚本，并列出附近 5 个候选传送点）。\n" +
-        "   - 若 walk_toward_objective 返回 terrain_blocked（或小地图显示前方隔河/悬崖），严禁继续盲目直线 walk_toward_objective！优先根据截图小地图道路方向，调用 teleport_near_objective(candidate_index=下一个未失败的候选序号) 换同岸/高处传送点，或用 press_key 沿桥/大路绕行。\n" +
+        "   - 若 walk_toward_objective 返回 terrain_blocked（或小地图显示前方隔河/悬崖），严禁继续盲目直线 walk_toward_objective，也严禁按 Space 攀爬山壁/悬崖！必须根据截图小地图道路方向，调用 teleport_near_objective(candidate_index=下一个未失败的候选序号) 换同岸/高处传送点，或用 press_key 按住 A/D 沿桥/大路绕行。\n" +
         "C. 按类型执行：\n" +
         "   - 战斗/拆塔/护送类：接近目标（≤15m）或画面已见敌人/哨塔时再调用 auto_fight，严禁 25m 外原地空放技能或在怪堆里按 F 捡掉落物；auto_fight 返回 too_far 或 reposition_needed 时先靠近再打。\n" +
             "   - 进入委托区域圈后追踪栏不再显示距离、屏幕紫色标记也会消失（只剩小地图圆圈）：这是正常现象，walk_toward_objective 会返回 in_area，此时不要再找紫标或反复赶路，直接 auto_fight 圈内索敌。\n" +
