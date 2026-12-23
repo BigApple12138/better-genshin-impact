@@ -43,6 +43,26 @@ public sealed class LocomotionSafetyGateTests
         Assert.Equal(expectSprint ? LocomotionSafetyGate.Verdict.Sprint : LocomotionSafetyGate.Verdict.Walk, v);
     }
 
+    /// <summary>高处目标允许攀爬登顶；非高处误入攀爬才退出。</summary>
+    [Theory]
+    [InlineData(true, LocomotionSafetyGate.Verdict.Walk)]
+    [InlineData(false, LocomotionSafetyGate.Verdict.ExitClimb)]
+    public void Decide_Climb_HighPlaceAllowsClimb(bool highPlace, LocomotionSafetyGate.Verdict expected)
+    {
+        var v = LocomotionSafetyGate.Decide(true, MotionStatus.Climb, false, false, false, 20, highPlace, 0);
+        Assert.Equal(expected, v);
+    }
+
+    /// <summary>高处目标前方暗区视为要翻越的墙，不拦截；水面仍拦截。</summary>
+    [Fact]
+    public void Decide_HighPlace_VoidNotHazard_WaterStillHazard()
+    {
+        Assert.NotEqual(LocomotionSafetyGate.Verdict.StopReorient,
+            LocomotionSafetyGate.Decide(true, MotionStatus.Normal, false, true, false, 20, true, 0));
+        Assert.Equal(LocomotionSafetyGate.Verdict.StopReorient,
+            LocomotionSafetyGate.Decide(true, MotionStatus.Normal, true, false, false, 20, true, 0));
+    }
+
     /// <summary>攀爬优先退出。</summary>
     [Fact]
     public void Decide_Climb_Exits()

@@ -278,6 +278,13 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                 hazardCount: hazardReorientCount,
                                 currentlySprinting: shiftDown);
 
+                            // 高处目标攀爬登顶视为有效推进，重置停滞计时，避免爬墙时被误判 terrain_blocked
+                            if (gateMotion == MotionStatus.Climb && highPlace)
+                            {
+                                wStallMs = 0;
+                                lastUnstuckStallMs = 0;
+                            }
+
                             switch (verdict)
                             {
                                 case LocomotionSafetyGate.Verdict.Pause:

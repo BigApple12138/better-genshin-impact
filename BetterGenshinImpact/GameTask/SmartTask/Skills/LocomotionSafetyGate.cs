@@ -76,10 +76,12 @@ public static class LocomotionSafetyGate
 
         if (motion == MotionStatus.Climb)
         {
-            return Verdict.ExitClimb;
+            // 目标在"高处"（城墙/平台 NPC）时攀爬是登顶手段，允许继续爬；否则视为误入攀爬退出
+            return highPlace ? Verdict.Walk : Verdict.ExitClimb;
         }
 
-        if (waterAhead || voidAhead || stalled || hazardCount >= MaxHazardReorient)
+        // 高处目标前方的"深渊/暗区"多为要翻越的墙体，不视为危险；水面仍危险
+        if (waterAhead || (voidAhead && !highPlace) || stalled || hazardCount >= MaxHazardReorient)
         {
             return Verdict.StopReorient;
         }
