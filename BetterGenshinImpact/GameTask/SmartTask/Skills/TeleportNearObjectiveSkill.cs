@@ -369,7 +369,14 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
 
         if (requestedIndex >= 0 && requestedIndex < candidates.Count)
         {
-            return candidates[requestedIndex];
+            var requested = candidates[requestedIndex];
+            if (!requested.Failed)
+            {
+                return requested;
+            }
+
+            // 请求的候选已受阻：确定性回退到最近未受阻候选，避免重复传送到走不通的点
+            return candidates.FirstOrDefault(c => !c.Failed) ?? requested;
         }
 
         return candidates.FirstOrDefault(c => !c.Failed) ?? candidates[0];

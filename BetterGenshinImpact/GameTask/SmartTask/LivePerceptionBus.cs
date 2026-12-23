@@ -23,7 +23,11 @@ public sealed record LiveWorldState(
     MapCoordinate? PlayerPosition,
     DateTimeOffset VisionUpdatedUtc,
     DateTimeOffset OcrUpdatedUtc,
-    long FrameSequence)
+    long FrameSequence,
+    MotionStatus Motion = MotionStatus.Normal,
+    bool WaterAhead = false,
+    bool VoidAhead = false,
+    double? MarkerCenterY = null)
 {
     public static LiveWorldState Empty { get; } = new(
         SmartUiState.Unknown,
@@ -149,15 +153,24 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                         var uiState = GameObserver.DetectUiState(ra);
                         var hasF = false;
                         double? markerX = null;
+                        double? markerY = null;
+                        var motion = MotionStatus.Normal;
+                        var water = false;
+                        var voidAhead = false;
                         var width = ra.Width;
 
                         if (uiState == SmartUiState.MainUi)
                         {
                             hasF = Bv.FindF(ra);
-                            markerX = QuestMarkerDetector.FindPixelCenter(ra)?.X;
+                            var center = QuestMarkerDetector.FindPixelCenter(ra);
+                            markerX = center?.X;
+                            markerY = center?.Y;
+                            // 眼睛直接产出运动状态与前方水/悬崖，供手的安全门 10Hz 反射，避免手重复截屏
+                            motion = Bv.GetMotionStatus(ra);
+                            (water, voidAhead) = Skills.LocomotionSafetyGate.ProbeForward(ra.SrcMat);
                         }
 
-                        PublishVisionUpdate(uiState, hasF, markerX, width, DateTimeOffset.UtcNow);
+                        PublishVisionUpdate(uiState, hasF, markerX, width, DateTimeOffset.UtcNow, motion, water, voidAhead, markerY);
                     }
                     finally
                     {
@@ -249,7 +262,11 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
         bool interactionPromptVisible,
         double? markerCenterX,
         int frameWidth,
-        DateTimeOffset nowUtc)
+        DateTimeOffset nowUtc,
+        MotionStatus motion = MotionStatus.Normal,
+        bool waterAhead = false,
+        bool voidAhead = false,
+        double? markerCenterY = null)
     {
         lock (_mergeLock)
         {
@@ -278,6 +295,10 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                 UiState = uiState,
                 InteractionPromptVisible = isMainUi && interactionPromptVisible,
                 MarkerCenterX = isMainUi ? markerCenterX : null,
+                MarkerCenterY = isMainUi ? markerCenterY : null,
+                Motion = isMainUi ? motion : MotionStatus.Normal,
+                WaterAhead = isMainUi && waterAhead,
+                VoidAhead = isMainUi && voidAhead,
                 FrameWidth = frameWidth > 0 ? frameWidth : prev.FrameWidth,
                 Tracker = shouldClearOcr ? null : prev.Tracker,
                 OcrUpdatedUtc = shouldClearOcr ? DateTimeOffset.MinValue : prev.OcrUpdatedUtc,

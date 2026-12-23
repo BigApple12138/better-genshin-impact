@@ -400,6 +400,27 @@ public sealed class SmartSkillTests
         Assert.Equal(expected, WalkTowardObjectiveSkill.ShouldSprint(sprint, dist, text, hazard));
     }
 
+    [Fact]
+    public void SelectCandidateTeleport_RequestedFailed_FallsBackToNearestUnfailed()
+    {
+        var candidates = new List<TeleportCandidateSummary>
+        {
+            new(0, "a", "锚点A", "蒙德", 0, 0, 112, "东南 112", true),
+            new(1, "b", "锚点B", "蒙德", 0, 0, 205, "正东 205", false)
+        };
+
+        // 请求已受阻的 0 号 → 回退到未受阻的 1 号
+        var chosen = TeleportNearObjectiveSkill.SelectCandidateTeleport(candidates, 0);
+        Assert.NotNull(chosen);
+        Assert.Equal(1, chosen!.Index);
+
+        // 请求未受阻的 1 号 → 尊重请求
+        Assert.Equal(1, TeleportNearObjectiveSkill.SelectCandidateTeleport(candidates, 1)!.Index);
+
+        // 无请求 → 最近未受阻
+        Assert.Equal(1, TeleportNearObjectiveSkill.SelectCandidateTeleport(candidates, -1)!.Index);
+    }
+
     [Theory]
     [InlineData("摧毁史莱姆气球 0/1", true)]
     [InlineData("危险运输现象", true)]

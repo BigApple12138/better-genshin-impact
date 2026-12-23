@@ -217,17 +217,40 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         return new SmartToolResult(true, "arrived", "行走过程中已进入对话界面，停止前进");
                     }
 
-                    // 2.12 移动安全门（移植 Freefall 安全门+离线快决策）：每个感知 tick 用最新画面裁决，
-                    //      眼睛看到的水/悬崖/攀爬/滑翔立刻作用于手，避免开环冲刺摔死/淹死
-                    if (elapsedMs >= nextMotionCheckMs)
+                    // 2.12 移动安全门（移植 Freefall 安全门+离线快决策）：优先读眼睛总线 10Hz 快照做反射，
+                    //      总线不新鲜时才低频截屏兜底，避免重复截屏；眼睛看到的水/悬崖/攀爬/滑翔立刻作用于手
+                    if (hasFreshLiveVision || elapsedMs >= nextMotionCheckMs)
                     {
-                        nextMotionCheckMs = elapsedMs + MotionCheckIntervalMs;
-                        using var motionCapture = ra == null ? runtime.CaptureToRectArea() : null;
-                        var motionRa = ra ?? motionCapture;
-                        if (motionRa != null)
+                        MotionStatus gateMotion;
+                        bool gateWater, gateVoid;
+                        if (hasFreshLiveVision)
                         {
-                            var motion = Bv.GetMotionStatus(motionRa);
-                            var (waterAhead, voidAhead) = LocomotionSafetyGate.ProbeForward(motionRa.SrcMat);
+                            gateMotion = live!.Motion;
+                            gateWater = live.WaterAhead;
+                            gateVoid = live.VoidAhead;
+                        }
+                        else
+                        {
+                            nextMotionCheckMs = elapsedMs + MotionCheckIntervalMs;
+                            using var motionCapture = ra == null ? runtime.CaptureToRectArea() : null;
+                            var motionRa = ra ?? motionCapture;
+                            if (motionRa == null)
+                            {
+                                gateMotion = MotionStatus.Normal;
+                                gateWater = false;
+                                gateVoid = false;
+                            }
+                            else
+                            {
+                                gateMotion = Bv.GetMotionStatus(motionRa);
+                                (gateWater, gateVoid) = LocomotionSafetyGate.ProbeForward(motionRa.SrcMat);
+                            }
+                        }
+
+                        {
+                            var motion = gateMotion;
+                            var waterAhead = gateWater;
+                            var voidAhead = gateVoid;
                             var highPlace = latestTracker?.Text?.Contains("高处", StringComparison.Ordinal) == true;
                             var verdict = LocomotionSafetyGate.Decide(
                                 inFocus: true,

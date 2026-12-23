@@ -9,6 +9,7 @@ using BetterGenshinImpact.GameTask.AutoCombo;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
+using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.SmartTask;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
 using BetterGenshinImpact.Service;
@@ -533,7 +534,7 @@ public sealed class SmartAgentPlatformTests
     }
 
     [Fact]
-    public void MapBearingAndCandidateTeleportSelection_SkipsFailedWaypointAndHonorsExplicitIndex()
+    public void MapBearingAndCandidateTeleportSelection_SkipsFailedWaypointAndFallsBackOnFailedExplicit()
     {
         // 原神坐标系：+Y 向北，+X 向西
         Assert.StartsWith("正北", GameObserver.FormatBearing(0, 0, 0, 100));
@@ -552,8 +553,9 @@ public sealed class SmartAgentPlatformTests
         Assert.NotNull(autoPick);
         Assert.Equal("tp_same_bank", autoPick!.Id);
 
+        // 显式请求已受阻候选时确定性回退到未受阻候选，避免重复传送走不通的点
         var explicitPick = TeleportNearObjectiveSkill.SelectCandidateTeleport(summaries, 0);
-        Assert.Equal("tp_river_wrong_bank", explicitPick!.Id);
+        Assert.Equal("tp_same_bank", explicitPick!.Id);
 
         // 地形受阻时自动标记当前传送点并推荐下一个未失败候选点
         var session = new SmartSkillSession { LastTeleportId = "tp_same_bank" };
@@ -594,6 +596,29 @@ public sealed class SmartAgentPlatformTests
         Assert.False(SmartAutoFightSkill.ShouldRepositionAfterSlice(true, false, false, 5.0, 10.0));
         // 分片超时且进度停滞且目标在 18m 外 -> 应触发自动跟进
         Assert.True(SmartAutoFightSkill.ShouldRepositionAfterSlice(true, true, true, 18.0, 14.0));
+    }
+
+    [Fact]
+    public void LivePerceptionBus_PublishesMotionAndHazardForReflexGate()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var bus = new LivePerceptionBus(new SmartSkillSession());
+
+        // 眼睛直接产出运动状态/水/悬崖/标记Y，供手 10Hz 反射
+        bus.PublishVisionUpdate(SmartUiState.MainUi, false, 960, 1920, now,
+            MotionStatus.Fly, true, false, 300);
+        var snap = bus.Latest;
+        Assert.Equal(MotionStatus.Fly, snap.Motion);
+        Assert.True(snap.WaterAhead);
+        Assert.False(snap.VoidAhead);
+        Assert.Equal(300, snap.MarkerCenterY);
+
+        // 离开主界面清空危险/运动，避免过时反射
+        bus.PublishVisionUpdate(SmartUiState.Talk, false, null, 1920, now, MotionStatus.Fly, true, true, 300);
+        Assert.Equal(MotionStatus.Normal, bus.Latest.Motion);
+        Assert.False(bus.Latest.WaterAhead);
+        Assert.False(bus.Latest.VoidAhead);
+        Assert.Null(bus.Latest.MarkerCenterY);
     }
 
     [Fact]
