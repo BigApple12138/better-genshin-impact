@@ -8,6 +8,7 @@ using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.I18n;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
 using Microsoft.Extensions.Logging;
@@ -88,6 +89,11 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     /// 连续误入攀爬并脱困的最大次数，超过则判定地形不可直走并返回 terrain_blocked。
     /// </summary>
     private const int MaxClimbEscapeAttempts = 3;
+
+    /// <summary>
+    /// 单次行走累计攀爬时长上限（毫秒），超过判定高墙不可爬，避免爬-坠无限循环。
+    /// </summary>
+    private const double MaxClimbMs = 20000;
 
     /// <summary>
     /// 小地图实时提瓦特坐标采样间隔（毫秒）。
@@ -190,6 +196,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             var gateAllowSprint = false;
             var fbWaterStreak = 0;
             var fbVoidStreak = 0;
+            var climbMs = 0d;
             // 战斗内短贴近受阻不应拉黑传送点（围栏小障碍），由调用方传 mark_teleport_blocked=false
             var markTeleportOnBlocked = SmartArgumentReader.Bool(args, "mark_teleport_blocked", true);
             string BlockedHint() => markTeleportOnBlocked
@@ -219,6 +226,10 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                     var elapsedMs = stopwatch.Elapsed.TotalMilliseconds;
                     var needFallbackOcrFrame = !hasFreshLiveOcr && (elapsedMs >= nextDistanceCheckMs || elapsedMs >= nextPositionCheckMs);
                     using var ra = (!hasFreshLiveVision || needFallbackOcrFrame) ? runtime.CaptureToRectArea() : null;
+                    // 当前运动态/高处判定：供丢标豁免、转向钳制、enemy_visible 暂缓共用
+                    var climbingNow = (hasFreshLiveVision ? live!.Motion
+                        : (ra != null ? Bv.GetMotionStatus(ra) : MotionStatus.Normal)) == MotionStatus.Climb;
+                    var highPlaceNow = IsHighPlace(latestTracker?.Text, config.OtherConfig.GameCultureInfoName);
                     if (ra != null && Bv.IsInTalkUi(ra))
                     {
                         return new SmartToolResult(true, "arrived", "行走过程中已进入对话界面，停止前进");
@@ -265,7 +276,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             var motion = gateMotion;
                             var waterAhead = gateWater;
                             var voidAhead = gateVoid;
-                            var highPlace = latestTracker?.Text?.Contains("高处", StringComparison.Ordinal) == true;
+                            var highPlace = IsHighPlace(latestTracker?.Text, config.OtherConfig.GameCultureInfoName);
                             var verdict = LocomotionSafetyGate.Decide(
                                 inFocus: true,
                                 motion: motion,
@@ -278,11 +289,19 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                 hazardCount: hazardReorientCount,
                                 currentlySprinting: shiftDown);
 
-                            // 高处目标攀爬登顶视为有效推进，重置停滞计时，避免爬墙时被误判 terrain_blocked
+                            // 高处目标攀爬登顶视为有效推进，重置停滞计时，避免爬墙时被误判 terrain_blocked；
+                            // 但累计攀爬时长超限（不可爬高墙反复爬-坠）则判定地形不可直走，避免无限循环烧预算
                             if (gateMotion == MotionStatus.Climb && highPlace)
                             {
                                 wStallMs = 0;
                                 lastUnstuckStallMs = 0;
+                                climbMs += MotionCheckIntervalMs;
+                                if (climbMs > MaxClimbMs)
+                                {
+                                    var climbHint = BlockedHint();
+                                    return new SmartToolResult(false, "terrain_blocked",
+                                        $"累计攀爬超过 {MaxClimbMs / 1000}s 仍未登顶，前方高墙不可爬，停止硬爬。{climbHint}");
+                                }
                             }
 
                             switch (verdict)
@@ -453,7 +472,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             {
                                 unstuckAttempts++;
                                 lastUnstuckStallMs = wStallMs;
-                                var isHighPlace = latestTracker?.Text?.Contains("高处", StringComparison.Ordinal) == true;
+                                var isHighPlace = highPlaceNow;
                                 if (isHighPlace)
                                 {
                                     // 高处目标的栏杆/矮墙：跳跃+保持前进翻越/攀爬登顶，而非侧移绕开
@@ -496,7 +515,8 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                     }
 
                     // 2.4 战斗意图下眼睛看到敌人血条且已接近：提前交回大脑切自动战斗，闭合"眼→脑"事件
-                    if (hasFreshLiveVision && live!.EnemyVisible
+                    // 攀爬中暂缓：角色挂墙无法战斗，先登顶
+                    if (hasFreshLiveVision && live!.EnemyVisible && !climbingNow
                         && CommissionIntentClassifier.Classify(latestTracker?.Text) == CommissionIntent.Combat
                         && (lastDistance == null || lastDistance <= 22))
                     {
@@ -509,6 +529,19 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
 
                     if (centerX == null)
                     {
+                        // 贴墙攀爬时紫标常超出屏幕上缘：保持 W 续爬，豁免丢标计数/扫视，避免打断登顶
+                        if (climbingNow && highPlaceNow)
+                        {
+                            if (!wDown)
+                            {
+                                InputHub.Foreground.Keyboard.KeyDown(User32.VK.VK_W);
+                                wDown = true;
+                            }
+                            lostCount = 0;
+                            markerLostMs = 0;
+                            await runtime.Delay(LoopDelayMs, ct).ConfigureAwait(false);
+                            continue;
+                        }
                         // 追踪栏无距离 + 紫标消失 = 已进入委托区域圈内（连续 3 次确认，避免 OCR 偶发漏读距离）
                         // 此前读到过远距离（> InAreaMaxLastDistanceMeters）时，“无距离”更可能是 OCR 漏读，不判定为圈内
                         if (IsInsideObjectiveArea(latestTracker)
@@ -563,6 +596,15 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         inAreaLostCount = 0;
                         // 按标记与画面中心的水平偏差调整视角，趋于对齐时按住 W（与可选 Shift 冲刺）前进
                         var (moveX, aligned) = ComputeSteering(centerX.Value, frameWidth);
+                        // 攀爬中镜头横移会沿墙横爬出墙缘：钳制转向幅度；偏差过大先松 W 站定对齐
+                        if (climbingNow)
+                        {
+                            moveX = Math.Clamp(moveX, -MinMoveStep, MinMoveStep);
+                            if (Math.Abs(centerX.Value - frameWidth / 2.0) > frameWidth * 0.25)
+                            {
+                                ReleaseMovementKeys(ref wDown, ref shiftDown);
+                            }
+                        }
                         if (moveX != 0)
                         {
                             InputHub.Foreground.Mouse.MoveMouseBy(moveX, 0);
@@ -656,6 +698,20 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
         }
 
         return lastDistanceMeters is > 35;
+    }
+
+    /// <summary>
+    /// 判断追踪文本是否含"高处"垂直提示（多语言，走 GameTextService），用于允许攀爬登顶。
+    /// </summary>
+    internal static bool IsHighPlace(string? trackerText, string gameCultureInfoName)
+    {
+        if (string.IsNullOrEmpty(trackerText))
+        {
+            return false;
+        }
+
+        var label = GameTextService.Instance.Get(GameTextKeys.SmartTask.HighPlace, gameCultureInfoName);
+        return !string.IsNullOrEmpty(label) && trackerText.Contains(label, StringComparison.Ordinal);
     }
 
     /// <summary>

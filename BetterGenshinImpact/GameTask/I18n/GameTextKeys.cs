@@ -28,6 +28,12 @@ public static class GameTextKeys
         public const string Cancel = "Common.Cancel";
     }
 
+    public static class SmartTask
+    {
+        /// <summary>追踪栏"高处"垂直提示（用于允许攀爬登顶）</summary>
+        public const string HighPlace = "SmartTask.HighPlace";
+    }
+
     public static class Resin
     {
         /// <summary>原粹树脂</summary>

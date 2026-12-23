@@ -53,12 +53,17 @@ public sealed class LocomotionSafetyGateTests
         Assert.Equal(expected, v);
     }
 
-    /// <summary>高处目标前方暗区视为要翻越的墙，不拦截；水面仍拦截。</summary>
+    /// <summary>高处仅攀爬阶段豁免暗区（要翻的墙）；登顶后(Normal)恢复拦截防坠崖；水面仍拦截。</summary>
     [Fact]
-    public void Decide_HighPlace_VoidNotHazard_WaterStillHazard()
+    public void Decide_HighPlace_VoidExemptOnlyWhileClimbing()
     {
+        // 攀爬中+高处+暗区 → 不拦截（继续爬墙）
         Assert.NotEqual(LocomotionSafetyGate.Verdict.StopReorient,
+            LocomotionSafetyGate.Decide(true, MotionStatus.Climb, false, true, false, 20, true, 0));
+        // 登顶后(Normal)+高处+暗区 → 拦截（防跑过平台对侧坠崖）
+        Assert.Equal(LocomotionSafetyGate.Verdict.StopReorient,
             LocomotionSafetyGate.Decide(true, MotionStatus.Normal, false, true, false, 20, true, 0));
+        // 水面仍拦截（非攀爬态）
         Assert.Equal(LocomotionSafetyGate.Verdict.StopReorient,
             LocomotionSafetyGate.Decide(true, MotionStatus.Normal, true, false, false, 20, true, 0));
     }

@@ -80,8 +80,9 @@ public static class LocomotionSafetyGate
             return highPlace ? Verdict.Walk : Verdict.ExitClimb;
         }
 
-        // 高处目标前方的"深渊/暗区"多为要翻越的墙体，不视为危险；水面仍危险
-        if (waterAhead || (voidAhead && !highPlace) || stalled || hazardCount >= MaxHazardReorient)
+        // 高处目标仅在攀爬阶段豁免"深渊/暗区"（那是要翻越的墙）；登顶后（Normal）恢复拦截，避免跑过平台对侧坠崖
+        var voidHazard = voidAhead && !(highPlace && motion == MotionStatus.Climb);
+        if (waterAhead || voidHazard || stalled || hazardCount >= MaxHazardReorient)
         {
             return Verdict.StopReorient;
         }
