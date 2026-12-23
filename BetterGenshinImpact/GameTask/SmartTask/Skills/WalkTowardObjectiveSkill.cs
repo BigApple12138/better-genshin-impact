@@ -451,19 +451,28 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             else if (wDown && wStallMs >= JumpUnstuckIntervalMs
                                      && wStallMs - lastUnstuckStallMs >= JumpUnstuckIntervalMs)
                             {
-                                // 距离长时间未缩短：停步并左右侧移绕障，避免按住 W+Space 沿山壁向上攀爬
                                 unstuckAttempts++;
                                 lastUnstuckStallMs = wStallMs;
-                                ReleaseMovementKeys(ref wDown, ref shiftDown);
-                                var strafeKey = unstuckAttempts % 2 == 1 ? User32.VK.VK_A : User32.VK.VK_D;
-                                InputHub.Foreground.Keyboard.KeyDown(strafeKey);
-                                try
+                                var isHighPlace = latestTracker?.Text?.Contains("高处", StringComparison.Ordinal) == true;
+                                if (isHighPlace)
                                 {
-                                    await runtime.Delay(650, ct).ConfigureAwait(false);
+                                    // 高处目标的栏杆/矮墙：跳跃+保持前进翻越/攀爬登顶，而非侧移绕开
+                                    InputHub.Foreground.SimulateAction(GIActions.Jump);
                                 }
-                                finally
+                                else
                                 {
-                                    InputHub.Foreground.Keyboard.KeyUp(strafeKey);
+                                    // 距离长时间未缩短：停步并左右侧移绕障，避免按住 W+Space 沿山壁向上攀爬
+                                    ReleaseMovementKeys(ref wDown, ref shiftDown);
+                                    var strafeKey = unstuckAttempts % 2 == 1 ? User32.VK.VK_A : User32.VK.VK_D;
+                                    InputHub.Foreground.Keyboard.KeyDown(strafeKey);
+                                    try
+                                    {
+                                        await runtime.Delay(650, ct).ConfigureAwait(false);
+                                    }
+                                    finally
+                                    {
+                                        InputHub.Foreground.Keyboard.KeyUp(strafeKey);
+                                    }
                                 }
                             }
                         }
