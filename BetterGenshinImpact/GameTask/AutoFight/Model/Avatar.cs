@@ -187,9 +187,9 @@ public class Avatar
     {
         if (Bv.IsInRevivePrompt(region))
         {
-            // 先给原地复活（自动吃药/奶妈/复苏道具）一个窗口，避免一死亡就退出秘境浪费时间；
-            // 仅当原地无法复活时才前往七天神像
-            Logger.LogInformation("检测到复苏界面，先尝试原地复活，避免直接退出");
+            // 先尝试原地复苏（主动点击复苏按钮，消耗复苏道具/食物），避免一死亡就退出秘境浪费时间；
+            // 仅当原地无法复苏时才前往七天神像
+            Logger.LogInformation("检测到复苏界面，先尝试原地复苏，避免直接退出");
             for (var i = 0; i < 6; i++)
             {
                 runtime.Sleep(500, ct);
@@ -199,6 +199,9 @@ public class Avatar
                     Logger.LogInformation("原地复活成功，继续战斗");
                     return;
                 }
+
+                // 主动点击复苏按钮而非被动等待：带奶/复苏道具的队伍可原地站起来继续打，按钮不存在时安全空操作
+                Bv.ClickIfInReviveModal(recheck);
             }
 
             Logger.LogWarning("原地复活失败，前往七天神像复活");

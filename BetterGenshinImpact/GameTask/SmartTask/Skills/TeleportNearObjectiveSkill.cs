@@ -189,13 +189,24 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                             var pathResult = await pathExecutor.Pathing(matchedPath).ConfigureAwait(false);
                             if (pathResult.IsSuccess)
                             {
-                                teleported = true;
-                                return new SmartToolResult(true, "ok",
-                                    $"已命中本地委托路径「{matchedPath.Info?.Name ?? matchedPath.FileName}」并沿路抵达目标点 ({objPos.X:0.#}, {objPos.Y:0.#})");
-                            }
+                                // 路径走完不代表贴近目标（社区路径终点可能偏/目标会移动）：复核追踪距离，
+                                // 仍远则不报成功，降级候选传送，避免"沿路走到错误地点"浪费几十秒
+                                var postTracker = new TrackerReader().Read(runtime.CaptureToRectArea());
+                                var postDist = postTracker?.DistanceMeters;
+                                if (postDist == null || postDist <= 150)
+                                {
+                                    teleported = true;
+                                    return new SmartToolResult(true, "ok",
+                                        $"已命中本地委托路径「{matchedPath.Info?.Name ?? matchedPath.FileName}」并沿路抵达目标点 ({objPos.X:0.#}, {objPos.Y:0.#})");
+                                }
 
-                            TaskControl.Logger.LogWarning("智能委托：委托路径脚本「{Name}」未完全走完，降级为候选传送点精准传送",
-                                matchedPath.Info?.Name ?? matchedPath.FileName);
+                                TaskControl.Logger.LogWarning("智能委托：路径走完但距目标仍 {Dist:0.#}m，降级候选传送", postDist);
+                            }
+                            else
+                            {
+                                TaskControl.Logger.LogWarning("智能委托：委托路径脚本「{Name}」未完全走完，降级为候选传送点精准传送",
+                                    matchedPath.Info?.Name ?? matchedPath.FileName);
+                            }
                         }
                         catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
                         {

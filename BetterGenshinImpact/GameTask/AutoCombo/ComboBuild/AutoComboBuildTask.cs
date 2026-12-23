@@ -153,6 +153,13 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
     public static async Task<ComboTreeSession> BuildOrLoadComboAsync(
         Avatar[] avatars, AllConfig config, ILogger logger, CancellationToken ct)
     {
+        // 同队内存会话优先：已建过树时直接复用，省去磁盘读取与重放开销
+        var existing = AutoComboRuntime.Session;
+        if (existing != null && existing.Avatars.Select(a => a.Name).SequenceEqual(avatars.Select(a => a.Name), StringComparer.Ordinal))
+        {
+            return existing;
+        }
+
         var cached = await AutoComboCacheStore.TryLoadAsync(avatars, logger, ct).ConfigureAwait(false);
         if (cached != null)
         {

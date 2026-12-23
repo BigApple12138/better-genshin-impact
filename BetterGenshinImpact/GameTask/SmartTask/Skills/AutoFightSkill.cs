@@ -245,7 +245,8 @@ public sealed class AutoFightSkill : ISmartSkill
                 }
 
                 // 3.1 复核追踪器：若仍显示战斗/拆塔目标且距离较远，自动跟进贴近下一波/下一座哨塔/远处弓箭手
-                var afterSliceTracker = ReadTrackerSafe(runtime, tracker, session);
+                // 分片刚结束，强制重截一帧读追踪器，避免沿用开战前的陈旧 OCR 误判
+                var afterSliceTracker = ReadTrackerSafe(runtime, tracker, session, forceFresh: true);
                 // 单次截图/OCR 失败也会返回 null：确认重读一次，避免把"读失败"误判成"目标消失=战斗成功"
                 if (afterSliceTracker == null
                     && beforeSliceTracker != null
@@ -253,7 +254,7 @@ public sealed class AutoFightSkill : ISmartSkill
                     && CommissionIntentClassifier.Classify(beforeSliceTracker.Text) == CommissionIntent.Combat)
                 {
                     await Task.Delay(400, ct).ConfigureAwait(false);
-                    afterSliceTracker = ReadTrackerSafe(runtime, tracker, session);
+                    afterSliceTracker = ReadTrackerSafe(runtime, tracker, session, forceFresh: true);
                 }
                 var afterProgress = TrackerReader.ParseProgress(afterSliceTracker?.Text);
                 if (afterProgress is { } completedProgress && completedProgress.Current >= completedProgress.Total)
@@ -646,11 +647,12 @@ public sealed class AutoFightSkill : ISmartSkill
         return false;
     }
 
-    private static TrackerObservation? ReadTrackerSafe(GameRuntime runtime, TrackerReader tracker, SmartSkillSession? session = null)
+    private static TrackerObservation? ReadTrackerSafe(GameRuntime runtime, TrackerReader tracker, SmartSkillSession? session = null, bool forceFresh = false)
     {
         try
         {
-            var live = session?.PerceptionBus?.Latest;
+            // forceFresh：分片刚结束时总线上一次 OCR 可能仍是开战前的旧值（≤2.5s），必须重新截图读追踪器，避免用陈旧目标误判成功/贴近
+            var live = forceFresh ? null : session?.PerceptionBus?.Latest;
             if (live != null
                 && live.UiState == SmartUiState.MainUi
                 && live.IsOcrFresh(TimeSpan.FromMilliseconds(2500))

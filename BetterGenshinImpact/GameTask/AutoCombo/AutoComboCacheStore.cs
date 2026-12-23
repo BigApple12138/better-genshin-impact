@@ -205,6 +205,14 @@ public static class AutoComboCacheStore
             var mainRoot = builder.Build();
             var mainAscii = Display.AsciiTree(mainRoot);
 
+            // 重放保真校验：工具被改名/删除时 ReplayCallsAsync 会静默跳过对应调用，Build 仍能成功但树已残缺。
+            // 与落盘时的 ASCII 比对，不一致说明缓存与当前工具集不兼容，返回 null 触发 LLM 重建，绝不静默用残树
+            if (!string.IsNullOrWhiteSpace(doc.MainTreeAscii) && !AsciiEquivalent(mainAscii, doc.MainTreeAscii))
+            {
+                logger?.LogWarning("自动连招：本地缓存重放结果与落盘行为树不一致（工具集可能已变更），将重新建树：{Path}", filePath);
+                return null;
+            }
+
             // 重放兜底树；失败或为空时降级为队伍首角色普攻叶子
             AutoComboBuildFallbackBuilder fallbackBuilder;
             var fallbackAscii = string.Empty;
@@ -275,6 +283,20 @@ public static class AutoComboCacheStore
                     .Attack("降级普攻", avatars[0].Name)
                 .End()
             .End();
+    }
+
+    /// <summary>
+    /// 比较两棵行为树 ASCII 是否等价：逐行去除首尾空白并忽略空行后按序比对，
+    /// 容忍缩进/换行差异，但结构或节点名变化（如工具改名导致重放残缺）会判为不等价
+    /// </summary>
+    private static bool AsciiEquivalent(string a, string b)
+    {
+        static IEnumerable<string> Lines(string s) =>
+            s.Replace("\r\n", "\n").Split('\n')
+                .Select(line => line.Trim())
+                .Where(line => line.Length > 0);
+
+        return Lines(a).SequenceEqual(Lines(b), StringComparer.Ordinal);
     }
 
     private static async Task ReplayCallsAsync(

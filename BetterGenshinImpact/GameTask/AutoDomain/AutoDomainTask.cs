@@ -1130,6 +1130,8 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         var comboTask = new AutoComboRunTask(_runtime, _allConfig, comboTreeSession);
         var comboParam = AutoFightParamFactory.Create(_taskParam.Combat, _allConfig.AutoFightConfig,
             CombatFinishMode.External, EntryFightTimeoutSeconds);
+        // LLM 连招树自身不瞄准也不贴近，必须开启持续索敌（含闭环贴近），否则只朝随机方向原地空挥
+        comboParam.EnableCombatTargeting = true;
 
         var domainEndTask = DomainEndDetectionTask(cts);
 
@@ -1234,21 +1236,35 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
     {
         return new Task(async () =>
         {
-            try
+            while (!_ct.IsCancellationRequested)
             {
-                while (!_ct.IsCancellationRequested)
+                try
                 {
                     if (IsDomainEnd())
                     {
                         await cts.CancelAsync();
                         break;
                     }
+                }
+                catch (OperationCanceledException)
+                {
+                    // 取消是正常结束路径，直接退出检测
+                    break;
+                }
+                catch (Exception e)
+                {
+                    // 单帧截图/OCR/资产识别偶发失败不应终止整个结束检测，否则战斗只能拖到超时才结束；记录后继续下一轮
+                    Logger.LogDebug(e, "秘境结束检测单轮异常，继续重试");
+                }
 
+                try
+                {
                     await _runtime.Delay(1000, cts.Token);
                 }
-            }
-            catch
-            {
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
             }
         }, cts.Token);
     }

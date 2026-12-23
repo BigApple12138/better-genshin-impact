@@ -197,6 +197,9 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             var fbWaterStreak = 0;
             var fbVoidStreak = 0;
             var climbMs = 0d;
+            var lastGateMs = 0d;
+            // F 交互限速：贴近后每帧都按 F 会反复开关对话/交互，限制最小间隔避免抖动
+            var lastFPressMs = -1000d;
             // 战斗内短贴近受阻不应拉黑传送点（围栏小障碍），由调用方传 mark_teleport_blocked=false
             var markTeleportOnBlocked = SmartArgumentReader.Bool(args, "mark_teleport_blocked", true);
             string BlockedHint() => markTeleportOnBlocked
@@ -239,6 +242,8 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                     //      总线不新鲜时才低频截屏兜底，避免重复截屏；眼睛看到的水/悬崖/攀爬/滑翔立刻作用于手
                     if (hasFreshLiveVision || elapsedMs >= nextMotionCheckMs)
                     {
+                        var gateDelta = elapsedMs - lastGateMs;
+                        lastGateMs = elapsedMs;
                         MotionStatus gateMotion;
                         bool gateWater, gateVoid;
                         if (hasFreshLiveVision)
@@ -296,7 +301,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             {
                                 wStallMs = 0;
                                 lastUnstuckStallMs = 0;
-                                climbMs += MotionCheckIntervalMs;
+                                climbMs += gateDelta; // 按真实间隔累计，避免总线新鲜时高频tick虚增3倍
                                 if (climbMs > MaxClimbMs)
                                 {
                                     var climbHint = BlockedHint();
@@ -622,10 +627,11 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             }
 
                             // 对话/交互意图贴近(≤4m)且面向标记后主动按 F 触发对话，不依赖 F 提示检测，
-                            // 避免"到了却永远不出 F 提示"绕椅空转熔断
-                            if (stopOnF && lastDistance is <= 4)
+                            // 避免"到了却永远不出 F 提示"绕椅空转熔断；限速≥500ms 防止反复开关对话
+                            if (stopOnF && lastDistance is <= 4 && elapsedMs - lastFPressMs >= 500)
                             {
                                 InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_F);
+                                lastFPressMs = elapsedMs;
                             }
 
                             // 冲刺单点裁决：以安全门（含滞回）为准，避免与 ShouldSprint 重复裁决抖动
