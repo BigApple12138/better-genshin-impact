@@ -80,6 +80,16 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     private const double TerrainBlockedThresholdMs = 5500;
 
     /// <summary>
+    /// 行走中检测误入攀爬/滑翔状态的采样间隔（毫秒）。
+    /// </summary>
+    private const double MotionCheckIntervalMs = 400;
+
+    /// <summary>
+    /// 连续误入攀爬并脱困的最大次数，超过则判定地形不可直走并返回 terrain_blocked。
+    /// </summary>
+    private const int MaxClimbEscapeAttempts = 3;
+
+    /// <summary>
     /// 小地图实时提瓦特坐标采样间隔（毫秒）。
     /// </summary>
     private const double PositionCheckIntervalMs = 1000;
@@ -174,6 +184,8 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             var nextPositionCheckMs = 0d;
             TrackerObservation? latestTracker = null;
             var inAreaLostCount = 0;
+            var nextMotionCheckMs = 0d;
+            var climbEscapeAttempts = 0;
 
             try
             {
@@ -201,6 +213,54 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                     if (ra != null && Bv.IsInTalkUi(ra))
                     {
                         return new SmartToolResult(true, "arrived", "行走过程中已进入对话界面，停止前进");
+                    }
+
+                    // 2.12 误入攀爬/滑翔检测：行走不应爬山或滑翔，发现立即退出并改向，避免沿山壁直爬
+                    if (elapsedMs >= nextMotionCheckMs)
+                    {
+                        nextMotionCheckMs = elapsedMs + MotionCheckIntervalMs;
+                        using var motionCapture = ra == null ? runtime.CaptureToRectArea() : null;
+                        var motionRa = ra ?? motionCapture;
+                        if (motionRa != null)
+                        {
+                            var motion = Bv.GetMotionStatus(motionRa);
+                            if (motion == MotionStatus.Climb)
+                            {
+                                climbEscapeAttempts++;
+                                ReleaseMovementKeys(ref wDown, ref shiftDown);
+                                InputHub.Foreground.SimulateAction(GIActions.Drop);
+                                await runtime.Delay(120, ct).ConfigureAwait(false);
+                                InputHub.Foreground.Keyboard.KeyDown(User32.VK.VK_S);
+                                try
+                                {
+                                    await runtime.Delay(500, ct).ConfigureAwait(false);
+                                }
+                                finally
+                                {
+                                    InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_S);
+                                }
+
+                                var turn = climbEscapeAttempts % 2 == 1 ? -350 : 350;
+                                InputHub.Foreground.Mouse.MoveMouseBy((int)(turn * runtime.SystemInfo.DpiScale), 0);
+                                TaskControl.Logger.LogInformation("智能委托：行走误入攀爬，已退出并改向（第 {Count} 次）", climbEscapeAttempts);
+                                if (climbEscapeAttempts >= MaxClimbEscapeAttempts)
+                                {
+                                    var climbHint = MarkCurrentTeleportBlockedAndBuildHint(session, initialDistance, lastDistance);
+                                    return new SmartToolResult(false, "terrain_blocked",
+                                        $"多次误入攀爬，前方山壁/障碍不可直走，停止直线硬冲。{climbHint}");
+                                }
+
+                                continue;
+                            }
+
+                            if (motion == MotionStatus.Fly)
+                            {
+                                ReleaseMovementKeys(ref wDown, ref shiftDown);
+                                InputHub.Foreground.SimulateAction(GIActions.Drop);
+                                await runtime.Delay(150, ct).ConfigureAwait(false);
+                                continue;
+                            }
+                        }
                     }
 
                     var deltaMs = Math.Max(0d, elapsedMs - lastLoopMs);
