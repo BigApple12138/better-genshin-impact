@@ -551,6 +551,20 @@ public sealed class SmartAgentPlatformTests
     }
 
     [Fact]
+    public void CommissionPathMatcher_PicksClosestEndpoint_NotStaleNpcPath()
+    {
+        // 鲁道夫(-685,2355)与玛乔丽(-905,2247)相距~244；目标为玛乔丽时必须选玛乔丽路径，而非容差内的鲁道夫路径
+        var candidates = new List<CommissionPathMatcher.PathCandidate>
+        {
+            new("蒙德城__去往蒙德大教堂.json", "惊喜大礼-蒙德城-1", "Teyvat", -685.1, 2355.0),
+            new("蒙德城__惊喜大礼-1.json", "惊喜大礼-蒙德城-1", "Teyvat", -905.5, 2247.5)
+        };
+        var hit = CommissionPathMatcher.MatchBestCandidate(candidates, "惊喜大礼", -905.5, 2247.5, "Teyvat");
+        Assert.NotNull(hit);
+        Assert.Equal("蒙德城__惊喜大礼-1.json", hit!.FilePath);
+    }
+
+    [Fact]
     public void CommissionPathMatcher_TitleMatch_RelaxedTo250_CoordinateOnlyStill35()
     {
         var candidates = new List<CommissionPathMatcher.PathCandidate>
