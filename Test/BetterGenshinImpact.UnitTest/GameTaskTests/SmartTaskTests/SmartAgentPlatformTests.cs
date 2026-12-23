@@ -551,6 +551,56 @@ public sealed class SmartAgentPlatformTests
     }
 
     [Fact]
+    public void FindMatchingTask_LoadsRealCommunityFiles_IncludingBom_AndSkipsCorrupt()
+    {
+        var cfgProp = typeof(BetterGenshinImpact.Service.ConfigService).GetProperty("Config", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!;
+        var prevCfg = cfgProp.GetValue(null);
+        if (prevCfg is null) cfgProp.SetValue(null, new BetterGenshinImpact.Core.Config.AllConfig());
+        var dir = Path.Combine(Path.GetTempPath(), "bgi-path-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            const string body = """
+            {"info":{"name":"惊喜大礼-蒙德城-1","type":"collect","map_name":"Teyvat","bgi_version":"0.45.0"},
+             "positions":[{"id":1,"x":-685.1,"y":2355.0,"type":"teleport","move_mode":"walk"},
+                          {"id":2,"x":-686.0,"y":2354.0,"type":"target","move_mode":"walk"}]}
+            """;
+            // 带 BOM 副本（社区真实文件常见）与正常副本，均应被加载
+            File.WriteAllText(Path.Combine(dir, "bom.json"), body, new System.Text.UTF8Encoding(true));
+            File.WriteAllText(Path.Combine(dir, "normal.json"), body, new System.Text.UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(dir, "corrupt.json"), "{ not json");
+
+            var hit = CommissionPathMatcher.FindMatchingTask("惊喜大礼", new OpenCvSharp.Point2f(-686f, 2354f), "Teyvat", new[] { dir });
+            Assert.NotNull(hit);
+            Assert.True(hit!.Positions.Count > 0);
+        }
+        finally { Directory.Delete(dir, true); cfgProp.SetValue(null, prevCfg); }
+    }
+
+    [Fact]
+    public void FindMatchingTask_MarjorieObjective_PicksMarjorieFile_NotCathedral()
+    {
+        var cfgProp = typeof(BetterGenshinImpact.Service.ConfigService).GetProperty("Config", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!;
+        var prevCfg = cfgProp.GetValue(null);
+        if (prevCfg is null) cfgProp.SetValue(null, new BetterGenshinImpact.Core.Config.AllConfig());
+        var dir = Path.Combine(Path.GetTempPath(), "bgi-path-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string MakePath(string name, double x, double y) =>
+                $$"""{"info":{"name":"{{name}}","map_name":"Teyvat"},"positions":[{"x":{{x}},"y":{{y}},"type":"target"}]}""";
+            File.WriteAllText(Path.Combine(dir, "cathedral.json"), MakePath("惊喜大礼-蒙德城-1", -685.1, 2355.0));
+            File.WriteAllText(Path.Combine(dir, "marjorie.json"), MakePath("惊喜大礼-蒙德城-2", -905.5, 2247.5));
+
+            // 目标玛乔丽带少量偏差，必须选玛乔丽文件而非容差内的教堂文件
+            var hit = CommissionPathMatcher.FindMatchingTask("惊喜大礼", new OpenCvSharp.Point2f(-903f, 2245f), "Teyvat", new[] { dir });
+            Assert.NotNull(hit);
+            Assert.Equal("marjorie.json", hit!.FileName);
+        }
+        finally { Directory.Delete(dir, true); cfgProp.SetValue(null, prevCfg); }
+    }
+
+    [Fact]
     public void CommissionPathMatcher_PicksClosestEndpoint_NotStaleNpcPath()
     {
         // 鲁道夫(-685,2355)与玛乔丽(-905,2247)相距~244；目标为玛乔丽时必须选玛乔丽路径，而非容差内的鲁道夫路径

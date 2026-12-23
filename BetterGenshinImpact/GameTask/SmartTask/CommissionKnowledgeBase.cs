@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
 using Microsoft.Extensions.Logging;
@@ -310,8 +311,9 @@ public sealed class CommissionKnowledgeBase
                 var json = File.ReadAllText(_storePath, Encoding.UTF8);
                 return JsonConvert.DeserializeObject<List<CommissionKnowledgeEntry>>(json) ?? [];
             }
-            catch
+            catch (Exception e)
             {
+                TaskControl.Logger.LogWarning(e, "本地委托知识库读取失败（返回空表）：{Path}", _storePath);
                 return [];
             }
         }
@@ -332,6 +334,21 @@ public sealed class CommissionKnowledgeBase
             }
 
             var list = LoadLocalEntries();
+            // 文件存在却读出空表=损坏/被占用：先备份旧文件再写，避免单条新条目静默覆盖整个缓存池
+            if (File.Exists(_storePath) && list.Count == 0)
+            {
+                var backup = _storePath + ".corrupt-" + DateTime.Now.ToString("yyyyMMddHHmmss");
+                try
+                {
+                    File.Copy(_storePath, backup, overwrite: true);
+                    TaskControl.Logger.LogWarning("本地委托知识库疑似损坏，已备份到 {Backup} 后重建", backup);
+                }
+                catch (Exception e)
+                {
+                    TaskControl.Logger.LogWarning(e, "本地委托知识库备份失败");
+                }
+            }
+
             var normTitle = NormalizeKey(entry.Title);
             list.RemoveAll(e => NormalizeKey(e.Title) == normTitle);
             list.Add(entry);

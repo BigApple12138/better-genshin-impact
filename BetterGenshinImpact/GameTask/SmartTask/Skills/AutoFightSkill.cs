@@ -246,6 +246,15 @@ public sealed class AutoFightSkill : ISmartSkill
 
                 // 3.1 复核追踪器：若仍显示战斗/拆塔目标且距离较远，自动跟进贴近下一波/下一座哨塔/远处弓箭手
                 var afterSliceTracker = ReadTrackerSafe(runtime, tracker, session);
+                // 单次截图/OCR 失败也会返回 null：确认重读一次，避免把"读失败"误判成"目标消失=战斗成功"
+                if (afterSliceTracker == null
+                    && beforeSliceTracker != null
+                    && !TrackerReader.IsChallengeActive(beforeSliceTracker.Text)
+                    && CommissionIntentClassifier.Classify(beforeSliceTracker.Text) == CommissionIntent.Combat)
+                {
+                    await Task.Delay(400, ct).ConfigureAwait(false);
+                    afterSliceTracker = ReadTrackerSafe(runtime, tracker, session);
+                }
                 var afterProgress = TrackerReader.ParseProgress(afterSliceTracker?.Text);
                 if (afterProgress is { } completedProgress && completedProgress.Current >= completedProgress.Total)
                 {

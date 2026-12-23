@@ -4,7 +4,9 @@ using System.IO;
 using System.Linq;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
+using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
+using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 
 namespace BetterGenshinImpact.GameTask.SmartTask;
@@ -57,6 +59,7 @@ public static class CommissionPathMatcher
     {
         var roots = customSearchRoots ?? DefaultSearchRoots;
         var candidates = new List<PathCandidate>();
+        var loadFailures = 0;
 
         foreach (var root in roots)
         {
@@ -65,13 +68,15 @@ public static class CommissionPathMatcher
                 continue;
             }
 
-            IEnumerable<string> files;
+            List<string> files;
             try
             {
-                files = Directory.EnumerateFiles(root, "*.json", SearchOption.AllDirectories);
+                // 立即物化，避免惰性迭代在 try 外抛拒绝访问炸穿整个匹配
+                files = Directory.EnumerateFiles(root, "*.json", SearchOption.AllDirectories).ToList();
             }
-            catch
+            catch (Exception e)
             {
+                TaskControl.Logger.LogWarning(e, "委托路径扫描目录失败：{Root}", root);
                 continue;
             }
 
@@ -98,11 +103,19 @@ public static class CommissionPathMatcher
 
                     candidates.Add(new PathCandidate(file, displayName, taskMap, targetWp.X, targetWp.Y));
                 }
-                catch
+                catch (Exception e)
                 {
-                    // 忽略损坏或不兼容的非路径 JSON 文件
+                    // 损坏/不兼容文件跳过但必须留痕，避免静默丢数据不可审计
+                    loadFailures++;
+                    TaskControl.Logger.LogDebug(e, "委托路径文件加载失败（跳过）：{File}", file);
                 }
             }
+        }
+
+        if (loadFailures > 0)
+        {
+            TaskControl.Logger.LogWarning("委托路径匹配：{Count} 个文件加载失败被跳过（成功 {Ok}），请检查数据完整性",
+                loadFailures, candidates.Count);
         }
 
         var best = MatchBestCandidate(candidates, commissionTitle, objectivePosition.X, objectivePosition.Y, mapName);
@@ -115,8 +128,9 @@ public static class CommissionPathMatcher
         {
             return PathingTask.BuildFromFilePath(best.FilePath);
         }
-        catch
+        catch (Exception e)
         {
+            TaskControl.Logger.LogWarning(e, "委托路径命中后二次加载失败，降级传送：{File}", best.FilePath);
             return null;
         }
     }

@@ -72,7 +72,7 @@ public sealed class LocomotionSafetyGateTests
     [Fact]
     public void Decide_NearTarget_SuppressesFalseHazard()
     {
-        Assert.NotEqual(LocomotionSafetyGate.Verdict.StopReorient,
+        Assert.Equal(LocomotionSafetyGate.Verdict.Walk,
             LocomotionSafetyGate.Decide(true, MotionStatus.Normal, false, true, true, 2, false, 0, false, true));
         // 远目标仍拦截
         Assert.Equal(LocomotionSafetyGate.Verdict.StopReorient,
@@ -120,18 +120,32 @@ public sealed class LocomotionSafetyGateTests
         Assert.False(LocomotionSafetyGate.IsVoidColor(new Vec3b(60, 120, 180)));
     }
 
-    /// <summary>底部中央条带探测：合成水面帧应报水，合成暗帧应报深渊。</summary>
+    /// <summary>左右底部条带探测（避开中央角色）：侧条带着水才报水；仅中央着色不报。</summary>
     [Fact]
-    public void ProbeForward_DetectsWaterAndVoidStrips()
+    public void ProbeForward_SamplesSideStrips_NotCenterCharacter()
     {
-        using var water = new Mat(720, 1280, MatType.CV_8UC3, new Scalar(180, 120, 60));
-        var (w, v) = LocomotionSafetyGate.ProbeForward(water);
-        Assert.True(w);
-        Assert.False(v);
+        int h = 720, w = 1280;
+        int y0 = (int)(h * 0.86), y1 = (int)(h * 0.98);
+        var left = new Rect((int)(w * 0.08), y0, (int)(w * 0.22), y1 - y0);
+        var right = new Rect((int)(w * 0.70), y0, (int)(w * 0.22), y1 - y0);
+        var center = new Rect((int)(w * 0.30), y0, (int)(w * 0.40), y1 - y0);
 
-        using var dark = new Mat(720, 1280, MatType.CV_8UC3, new Scalar(20, 20, 20));
-        var (w2, v2) = LocomotionSafetyGate.ProbeForward(dark);
-        Assert.False(w2);
-        Assert.True(v2);
+        // 侧条带着水 → 报水
+        using var sideWater = new Mat(h, w, MatType.CV_8UC3, new Scalar(20, 20, 20));
+        new Mat(sideWater, left).SetTo(new Scalar(180, 120, 60));
+        new Mat(sideWater, right).SetTo(new Scalar(180, 120, 60));
+        var (sw, _) = LocomotionSafetyGate.ProbeForward(sideWater);
+        Assert.True(sw);
+
+        // 仅中央（角色）着水、两侧暗 → 不报水（避免角色衣装误报）
+        using var centerWater = new Mat(h, w, MatType.CV_8UC3, new Scalar(20, 20, 20));
+        new Mat(centerWater, center).SetTo(new Scalar(180, 120, 60));
+        var (cw, _) = LocomotionSafetyGate.ProbeForward(centerWater);
+        Assert.False(cw);
+
+        // 全暗 → 报深渊
+        using var dark = new Mat(h, w, MatType.CV_8UC3, new Scalar(20, 20, 20));
+        var (_, dv) = LocomotionSafetyGate.ProbeForward(dark);
+        Assert.True(dv);
     }
 }
