@@ -389,6 +389,22 @@ public sealed class AutoFightSkill : ISmartSkill
                         $"原地战斗未推进且目标仍在 {stuckDist:0.#}m 外（{afterSliceTracker.Text}），请先靠近或调整位置再开战");
                 }
 
+                var beforeWasIncompleteCombat = beforeSliceTracker != null
+                                                && beforeIncomplete
+                                                && CommissionIntentClassifier.Classify(beforeSliceTracker.Text) == CommissionIntent.Combat;
+                if (sliceTimedOut
+                    && beforeWasIncompleteCombat
+                    && afterSliceTracker != null
+                    && !stillCombatTarget
+                    && !noProgressThisSlice)
+                {
+                    TaskControl.Logger.LogInformation(
+                        "智能委托：战斗分片超时但追踪已切换（{Before} → {After}），判定战斗部分完成，提示校验进度",
+                        beforeSliceTracker!.Text, afterSliceTracker.Text);
+                    return new SmartToolResult(true, "progressed",
+                        $"战斗分片超时，但追踪已从「{beforeSliceTracker.Text}」切换到「{afterSliceTracker.Text}」——委托可能已完成并自动切换追踪，请 read_commissions 校验进度后继续");
+                }
+
                 return new SmartToolResult(false, "timeout", $"自动战斗超过 {totalSeconds} 秒，已超时结束");
             }
         }

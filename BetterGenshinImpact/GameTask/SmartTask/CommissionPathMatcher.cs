@@ -46,7 +46,8 @@ public static class CommissionPathMatcher
         string Name,
         string MapName,
         double TargetX,
-        double TargetY);
+        double TargetY,
+        bool HasTeleportStart = false);
 
     /// <summary>
     /// 在默认目录中查找最匹配当前委托名与目标坐标的 <see cref="PathingTask"/>。
@@ -101,7 +102,13 @@ public static class CommissionPathMatcher
                         ? task.Info.Name
                         : Path.GetFileNameWithoutExtension(file);
 
-                    candidates.Add(new PathCandidate(file, displayName, taskMap, targetWp.X, targetWp.Y));
+                    candidates.Add(new PathCandidate(
+                        file,
+                        displayName,
+                        taskMap,
+                        targetWp.X,
+                        targetWp.Y,
+                        HasTeleportStart: string.Equals(task.Positions[0].Type, "teleport", StringComparison.OrdinalIgnoreCase)));
                 }
                 catch (Exception e)
                 {
@@ -136,7 +143,7 @@ public static class CommissionPathMatcher
     }
 
     /// <summary>
-    /// 纯函数匹配最佳路径候选：同地图前提下，优先标题命中且终点距离 ≤ 90，其次纯坐标终点距离 ≤ 35。
+    /// 纯函数匹配最佳路径候选：同地图前提下，优先标题命中且终点距离 ≤ 250，其次纯坐标终点距离 ≤ 35。
     /// </summary>
     public static PathCandidate? MatchBestCandidate(
         IReadOnlyList<PathCandidate> candidates,
@@ -151,10 +158,14 @@ public static class CommissionPathMatcher
         }
 
         var normTitle = Normalize(commissionTitle);
-        PathCandidate? bestTitleMatch = null;
-        var bestTitleDist = double.MaxValue;
-        PathCandidate? bestCoordMatch = null;
-        var bestCoordDist = double.MaxValue;
+        PathCandidate? bestTitleTp = null;
+        var bestTitleTpDist = double.MaxValue;
+        PathCandidate? bestTitleAny = null;
+        var bestTitleAnyDist = double.MaxValue;
+        PathCandidate? bestCoordTp = null;
+        var bestCoordTpDist = double.MaxValue;
+        PathCandidate? bestCoordAny = null;
+        var bestCoordAnyDist = double.MaxValue;
 
         foreach (var c in candidates)
         {
@@ -171,19 +182,41 @@ public static class CommissionPathMatcher
                                    || normTitle.Contains(normName, StringComparison.Ordinal)
                                    || normFile.Contains(normTitle, StringComparison.Ordinal));
 
-            if (titleMatched && dist <= MaxDistanceWhenTitleMatched && dist < bestTitleDist)
+            if (titleMatched && dist <= MaxDistanceWhenTitleMatched)
             {
-                bestTitleDist = dist;
-                bestTitleMatch = c;
+                if (c.HasTeleportStart)
+                {
+                    if (dist < bestTitleTpDist)
+                    {
+                        bestTitleTpDist = dist;
+                        bestTitleTp = c;
+                    }
+                }
+                else if (dist < bestTitleAnyDist)
+                {
+                    bestTitleAnyDist = dist;
+                    bestTitleAny = c;
+                }
             }
-            else if (dist <= MaxDistanceByCoordinateOnly && dist < bestCoordDist)
+            else if (dist <= MaxDistanceByCoordinateOnly)
             {
-                bestCoordDist = dist;
-                bestCoordMatch = c;
+                if (c.HasTeleportStart)
+                {
+                    if (dist < bestCoordTpDist)
+                    {
+                        bestCoordTpDist = dist;
+                        bestCoordTp = c;
+                    }
+                }
+                else if (dist < bestCoordAnyDist)
+                {
+                    bestCoordAnyDist = dist;
+                    bestCoordAny = c;
+                }
             }
         }
 
-        return bestTitleMatch ?? bestCoordMatch;
+        return bestTitleTp ?? bestTitleAny ?? bestCoordTp ?? bestCoordAny;
     }
 
     private static string Normalize(string? text)

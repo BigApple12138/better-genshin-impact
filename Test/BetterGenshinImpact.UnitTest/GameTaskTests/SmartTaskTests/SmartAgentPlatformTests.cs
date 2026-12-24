@@ -534,6 +534,33 @@ public sealed class SmartAgentPlatformTests
     }
 
     [Fact]
+    public void CommissionPathMatcher_PrefersCompleteRouteWithTeleportStart_OverCloserContinuationSegment()
+    {
+        var candidates = new[]
+        {
+            new CommissionPathMatcher.PathCandidate("餐品订单-6.json", "餐品订单-6", "Teyvat", -838.5, 1825.3, HasTeleportStart: false),
+            new CommissionPathMatcher.PathCandidate("餐品订单-5.json", "餐品订单-5", "Teyvat", -840.0, 1825.5, HasTeleportStart: true)
+        };
+
+        var hit = CommissionPathMatcher.MatchBestCandidate(candidates, "餐品订单", -838.2, 1824.9, "Teyvat");
+        Assert.NotNull(hit);
+        Assert.Equal("餐品订单-5.json", hit!.FilePath);
+    }
+
+    [Fact]
+    public void CommissionPathMatcher_FallsBackToContinuationSegment_WhenNoTeleportStartCandidate()
+    {
+        var candidates = new[]
+        {
+            new CommissionPathMatcher.PathCandidate("餐品订单-6.json", "餐品订单-6", "Teyvat", -838.5, 1825.3, HasTeleportStart: false)
+        };
+
+        var hit = CommissionPathMatcher.MatchBestCandidate(candidates, "餐品订单", -838.2, 1824.9, "Teyvat");
+        Assert.NotNull(hit);
+        Assert.Equal("餐品订单-6.json", hit!.FilePath);
+    }
+
+    [Fact]
     public void KnowledgeAlias_RudolfObjective_ResolvesToCommissionAndCityPath()
     {
         // 目标文本"与鲁道夫对话"经知识库别名解析为委托"惊喜大礼"
