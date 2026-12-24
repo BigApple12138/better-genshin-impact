@@ -177,7 +177,8 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                     var matchedPath = CommissionPathMatcher.FindMatchingTask(
                         pathTitle,
                         objPos,
-                        nameof(MapTypes.Teyvat));
+                        nameof(MapTypes.Teyvat),
+                        excludeFilePaths: session.FailedPathFiles);
                     if (matchedPath != null)
                     {
                         TaskControl.Logger.LogInformation("智能委托：命中本地委托路径脚本「{Name}」，改由原生 PathExecutor 沿路前往",
@@ -191,8 +192,14 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                             {
                                 // 路径走完不代表贴近目标（社区路径终点可能偏/目标会移动）：复核追踪距离，
                                 // 仍远则不报成功，降级候选传送，避免"沿路走到错误地点"浪费几十秒
-                                using var postRa = runtime.CaptureToRectArea();
-                                var postTracker = new TrackerReader().Read(postRa);
+                                await runtime.Delay(400, ct).ConfigureAwait(false);
+                                var postTracker = ReadPostPathTracker(runtime);
+                                if (postTracker == null)
+                                {
+                                    await runtime.Delay(400, ct).ConfigureAwait(false);
+                                    postTracker = ReadPostPathTracker(runtime);
+                                }
+
                                 var postDist = postTracker?.DistanceMeters;
                                 if (postDist == null || postDist <= 150)
                                 {
@@ -201,10 +208,12 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                                         $"已命中本地委托路径「{matchedPath.Info?.Name ?? matchedPath.FileName}」并沿路抵达目标点 ({objPos.X:0.#}, {objPos.Y:0.#})");
                                 }
 
+                                session.FailedPathFiles.Add(matchedPath.FileName);
                                 TaskControl.Logger.LogWarning("智能委托：路径走完但距目标仍 {Dist:0.#}m，降级候选传送", postDist);
                             }
                             else
                             {
+                                session.FailedPathFiles.Add(matchedPath.FileName);
                                 TaskControl.Logger.LogWarning("智能委托：委托路径脚本「{Name}」未完全走完，降级为候选传送点精准传送",
                                     matchedPath.Info?.Name ?? matchedPath.FileName);
                             }
@@ -212,6 +221,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                         catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
                         {
                             // 路径执行异常不中断任务，降级为候选传送点精准传送
+                            session.FailedPathFiles.Add(matchedPath.FileName);
                             TaskControl.Logger.LogWarning(e, "智能委托：委托路径脚本执行异常，降级为候选传送点精准传送");
                         }
                     }
@@ -429,6 +439,20 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         }
 
         return candidates.FirstOrDefault(c => !c.Failed) ?? candidates[0];
+    }
+
+    private static TrackerObservation? ReadPostPathTracker(GameRuntime runtime)
+    {
+        try
+        {
+            using var ra = runtime.CaptureToRectArea();
+            return new TrackerReader().Read(ra);
+        }
+        catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+        {
+            TaskControl.Logger.LogDebug(e, "智能委托：路径结束后读取追踪器失败");
+            return null;
+        }
     }
 
     private static async Task TryConfirmTeleportPanelAsync(GameRuntime runtime, CancellationToken ct)

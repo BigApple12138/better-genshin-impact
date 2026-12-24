@@ -499,6 +499,7 @@ public class CombatScenes : IDisposable
                 return combatScenes;
             }
 
+            combatScenes.Dispose();
             if (attempt < maxRetries)
             {
                 Thread.Sleep(retryDelayMs);

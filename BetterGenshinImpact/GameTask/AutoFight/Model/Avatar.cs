@@ -467,6 +467,7 @@ public class Avatar
         var direction = UnstuckDirections[UnstuckRandom.Next(4)];
         Logger.LogWarning("切换角色卡住，执行脱困（方向：{Dir}）", direction);
 
+        using var exclusive = AvatarRecognition.BeginExclusiveOperation();
         InputHub.Foreground.SimulateAction(GIActions.Jump);
         _runtime.Sleep(200, ct);
         InputHub.Foreground.SimulateAction(direction, KeyType.KeyDown);

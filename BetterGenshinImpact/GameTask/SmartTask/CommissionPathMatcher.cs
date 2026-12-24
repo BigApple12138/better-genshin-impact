@@ -56,7 +56,8 @@ public static class CommissionPathMatcher
         string? commissionTitle,
         Point2f objectivePosition,
         string mapName = nameof(MapTypes.Teyvat),
-        IEnumerable<string>? customSearchRoots = null)
+        IEnumerable<string>? customSearchRoots = null,
+        ISet<string>? excludeFilePaths = null)
     {
         var roots = customSearchRoots ?? DefaultSearchRoots;
         var candidates = new List<PathCandidate>();
@@ -83,6 +84,11 @@ public static class CommissionPathMatcher
 
             foreach (var file in files)
             {
+                if (excludeFilePaths != null && excludeFilePaths.Contains(file))
+                {
+                    continue;
+                }
+
                 try
                 {
                     var task = PathingTask.BuildFromFilePath(file);

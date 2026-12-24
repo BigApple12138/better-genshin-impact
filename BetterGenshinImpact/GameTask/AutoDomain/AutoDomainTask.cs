@@ -1420,7 +1420,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
             var backwardsAndForwardsCount = 0;
             try
             {
-                while (!_ct.IsCancellationRequested)
+                while (!_ct.IsCancellationRequested && !treeCts.IsCancellationRequested)
                 {
                 using var capture = _runtime.CaptureToRectArea();
                 var treeRect = DetectTree(capture);
@@ -1567,6 +1567,16 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
             }
             finally
             {
+                if (leftKeyDown)
+                {
+                    InputHub.Foreground.Keyboard.KeyUp(moveLeftKey);
+                }
+
+                if (rightKeyDown)
+                {
+                    InputHub.Foreground.Keyboard.KeyUp(moveRightKey);
+                }
+
                 // 无论正常找到树还是中途异常退出，都通知 LockCameraToEastTask 停止并清理遮罩
                 treeCts.Cancel();
                 _runtime.MaskWindowDrawingBoard.ClearAll();
@@ -1601,6 +1611,8 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         {
             var continuousCount = 0; // 连续东方向次数
             var started = false;
+            try
+            {
             while (!cts.Token.IsCancellationRequested)
             {
                 using var captureRegion = _runtime.CaptureToRectArea();
@@ -1649,6 +1661,19 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
                 }
 
                 _runtime.Sleep(100, _ct);
+            }
+            }
+            catch (Exception e)
+            {
+                Logger.LogDebug(e, "锁定东方向视角异常");
+                cts.Cancel();
+            }
+            finally
+            {
+                if (moveAvatarTask.Status == TaskStatus.Created)
+                {
+                    moveAvatarTask.Start();
+                }
             }
 
             Logger.LogInformation("锁定东方向视角线程结束");

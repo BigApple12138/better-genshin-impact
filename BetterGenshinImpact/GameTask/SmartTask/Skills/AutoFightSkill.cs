@@ -392,11 +392,18 @@ public sealed class AutoFightSkill : ISmartSkill
                 var beforeWasIncompleteCombat = beforeSliceTracker != null
                                                 && beforeIncomplete
                                                 && CommissionIntentClassifier.Classify(beforeSliceTracker.Text) == CommissionIntent.Combat;
+                var afterIntent = afterSliceTracker == null
+                    ? CommissionIntent.Unknown
+                    : CommissionIntentClassifier.Classify(afterSliceTracker.Text);
+                var afterProgressIncomplete = TrackerReader.ParseProgress(afterSliceTracker?.Text) is { } afterProg
+                                              && afterProg.Current < afterProg.Total;
                 if (sliceTimedOut
                     && beforeWasIncompleteCombat
                     && afterSliceTracker != null
                     && !stillCombatTarget
-                    && !noProgressThisSlice)
+                    && !noProgressThisSlice
+                    && afterIntent is not CommissionIntent.Unknown and not CommissionIntent.Combat
+                    && !afterProgressIncomplete)
                 {
                     TaskControl.Logger.LogInformation(
                         "智能委托：战斗分片超时但追踪已切换（{Before} → {After}），判定战斗部分完成，提示校验进度",

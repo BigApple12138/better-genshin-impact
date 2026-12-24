@@ -67,6 +67,8 @@ public sealed class SmartSkillSession
     /// </summary>
     public HashSet<string> FailedTeleportIds { get; } = new(System.StringComparer.Ordinal);
 
+    public HashSet<string> FailedPathFiles { get; } = new(System.StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     /// 最近一次成功传送的传送点 ID。
     /// </summary>
@@ -85,6 +87,7 @@ public sealed class SmartSkillSession
         ObjectiveWorldPosition = null;
         CandidateTeleports.Clear();
         FailedTeleportIds.Clear();
+        FailedPathFiles.Clear();
         LastTeleportId = null;
     }
 }

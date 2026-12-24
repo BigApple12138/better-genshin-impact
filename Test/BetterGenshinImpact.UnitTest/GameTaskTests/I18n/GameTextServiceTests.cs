@@ -25,6 +25,7 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.I18n
                 "SereniteaPot.TubbyTitle",
                 "SereniteaPot.Trust",
                 "SereniteaPot.RealmDepot",
+                "SmartTask.HighPlace",
             ],
             ["en"] =
             [
@@ -37,6 +38,7 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.I18n
                 "SereniteaPot.TubbyTitle",
                 "SereniteaPot.Trust",
                 "SereniteaPot.RealmDepot",
+                "SmartTask.HighPlace",
             ],
             ["fr"] =
             [
@@ -49,6 +51,7 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.I18n
                 "SereniteaPot.TubbyTitle",
                 "SereniteaPot.Trust",
                 "SereniteaPot.RealmDepot",
+                "SmartTask.HighPlace",
             ],
         };
 

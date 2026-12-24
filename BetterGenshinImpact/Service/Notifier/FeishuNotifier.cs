@@ -191,6 +191,7 @@ public class FeishuNotifier : INotifier, IDisposable
     {
         return result switch
         {
+            NotificationEventResult.Success => ("green", "完成"),
             NotificationEventResult.Fail => ("red", "失败"),
             NotificationEventResult.PartialSuccess => ("orange", "部分成功"),
             _ => ("green", "正常")

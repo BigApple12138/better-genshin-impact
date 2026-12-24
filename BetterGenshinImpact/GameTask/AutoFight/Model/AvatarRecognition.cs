@@ -111,11 +111,6 @@ public static class AvatarRecognition
     }
 
     /// <summary>
-    /// 是否有独占视角操作（换队/复活等）正在进行：闭环贴近循环据此暂停前进，避免与独占操作抢键
-    /// </summary>
-    public static bool IsSeekPaused => Volatile.Read(ref _skipSeekCount) > 0;
-
-    /// <summary>
     /// 配置根。静态工具类没有创建方可以传配置，暂时读配置根（见 task-context-removal.md 第 5 节）
     /// </summary>
     private static AllConfig Config => ConfigService.Config!;

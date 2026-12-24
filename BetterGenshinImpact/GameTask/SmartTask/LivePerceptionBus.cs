@@ -265,6 +265,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                 }
 
                 using var ra = await TryCaptureAsync(runtime, 120, ct).ConfigureAwait(false);
+                var frameTime = DateTimeOffset.UtcNow;
                 if (ra != null && Bv.IsInMainUi(ra))
                 {
                     var trackerObs = _tracker.Read(ra);
@@ -274,7 +275,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                         _session.LastPlayerPosition = playerCoord;
                     }
 
-                    PublishOcrUpdate(trackerObs, playerCoord, DateTimeOffset.UtcNow);
+                    PublishOcrUpdate(trackerObs, playerCoord, frameTime);
                 }
 
                 await Task.Delay(OcrLoopIntervalMs, ct).ConfigureAwait(false);

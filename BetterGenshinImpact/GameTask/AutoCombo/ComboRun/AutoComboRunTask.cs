@@ -235,6 +235,7 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
             SkillCdTrigger.Resume();
 
             combatScenes.AfterTask();
+            combatScenes.Dispose();
 
             Logger.LogInformation("{Name}任务暂停，可再次点击继续", TaskName);
         }

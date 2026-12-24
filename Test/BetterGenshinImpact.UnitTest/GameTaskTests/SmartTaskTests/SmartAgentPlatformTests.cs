@@ -561,6 +561,41 @@ public sealed class SmartAgentPlatformTests
     }
 
     [Fact]
+    public void FindMatchingTask_SkipsExcludedFailedPathFiles()
+    {
+        var cfgProp = typeof(BetterGenshinImpact.Service.ConfigService).GetProperty("Config", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!;
+        var prevCfg = cfgProp.GetValue(null);
+        if (prevCfg is null) cfgProp.SetValue(null, new BetterGenshinImpact.Core.Config.AllConfig());
+        var dir = Path.Combine(Path.GetTempPath(), "AgentGI_PathExclude_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            const string bad = """
+            {"info":{"name":"餐品订单-6","type":"collect","map_name":"Teyvat","bgi_version":"0.45.0"},
+             "positions":[{"id":1,"x":-838.5,"y":1825.3,"type":"target","move_mode":"walk"}]}
+            """;
+            const string good = """
+            {"info":{"name":"餐品订单-5","type":"collect","map_name":"Teyvat","bgi_version":"0.45.0"},
+             "positions":[{"id":1,"x":-912.7,"y":1795.1,"type":"teleport","move_mode":"walk"},
+                          {"id":2,"x":-840.0,"y":1825.5,"type":"path","move_mode":"dash"}]}
+            """;
+            var badPath = Path.Combine(dir, "bad.json");
+            File.WriteAllText(badPath, bad);
+            File.WriteAllText(Path.Combine(dir, "good.json"), good);
+
+            var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { badPath };
+            var hit = CommissionPathMatcher.FindMatchingTask("餐品订单", new OpenCvSharp.Point2f(-838.2f, 1824.9f), "Teyvat", new[] { dir }, exclude);
+            Assert.NotNull(hit);
+            Assert.Equal("餐品订单-5", hit!.Info?.Name);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+            cfgProp.SetValue(null, prevCfg);
+        }
+    }
+
+    [Fact]
     public void KnowledgeAlias_RudolfObjective_ResolvesToCommissionAndCityPath()
     {
         // 目标文本"与鲁道夫对话"经知识库别名解析为委托"惊喜大礼"
