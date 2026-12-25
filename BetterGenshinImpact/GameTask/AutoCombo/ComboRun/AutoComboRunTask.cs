@@ -179,6 +179,7 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
         // E 技能识别结果显示：订阅 VM 通知，运行期间 Avatar 分类结果自动渲染到遮罩
         ESkillClassifyViewModel.Instance.PropertyChanged += OnESkillClassifyResultChanged;
 
+        SoloTaskAbortException? fightFinishedAbort = null;
         try
         {
             // 接管 CD 遮罩显示：挂起 SkillCd 触发器，避免两套 CD 显示叠加
@@ -212,36 +213,85 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
             // 按任务合同把取消向上抛出，不吞掉
             ct.ThrowIfCancellationRequested();
         }
+        catch (SoloTaskAbortException abortEx) when (!ct.IsCancellationRequested && abortEx.Result.Kind == SoloTaskResultKind.Succeeded)
+        {
+            // 战斗结束检测确认清场：暂存结束结果，待停止并发索敌/遮罩后复用同一 combatScenes 执行战后拾取
+            fightFinishedAbort = abortEx;
+        }
         finally
         {
-            // 暂停/结束时隐藏浮窗，下次启动由 RunAsync 重新显示
-            AutoComboTreeWindowService.Instance.Hide();
+            // 分层异常隔离清理：确保任一 UI/绘制清理抛异常时，SkillCdTrigger.Resume 与 combatScenes.Dispose 依然必然执行
+            try { AutoComboTreeWindowService.Instance.Hide(); } catch (Exception ex) { Logger.LogDebug(ex, "隐藏连招树浮窗异常"); }
+            try { ESkillClassifyViewModel.Instance.PropertyChanged -= OnESkillClassifyResultChanged; } catch { }
+            try { RemoveESkillClassifyDrawables(); } catch (Exception ex) { Logger.LogDebug(ex, "清理 E 技能识别绘制异常"); }
 
-            // 停止 E 技能识别结果显示并清除残留绘制内容
-            ESkillClassifyViewModel.Instance.PropertyChanged -= OnESkillClassifyResultChanged;
-            RemoveESkillClassifyDrawables();
-
-            // 暂停/结束时先停止索敌（含同帧轻贴近）与 CD 遮罩循环并等待其完成清理，避免与后续收尾操作冲突
+            // 先停止并发索敌（含同帧轻贴近）与 CD 遮罩循环并等待其退出，避免与后续拾取/收尾操作冲突
             if (targetingTask != null)
             {
-                await targetingCts.CancelAsync();
+                try { await targetingCts.CancelAsync(); } catch { }
                 try { await targetingTask; } catch (OperationCanceledException) { }
             }
 
-            await overlayCts.CancelAsync();
+            try { await overlayCts.CancelAsync(); } catch { }
             try { await overlayTask; } catch (OperationCanceledException) { }
-            // 清除全队 CD 遮罩文字，避免任务暂停/结束后残留，并恢复 SkillCd 触发器
-            TeamSkillCdOverlay.Clear(_drawingBoard);
+
+            try { TeamSkillCdOverlay.Clear(_drawingBoard); } catch (Exception ex) { Logger.LogDebug(ex, "清理 CD 遮罩异常"); }
             SkillCdTrigger.Resume();
 
-            combatScenes.AfterTask();
-            combatScenes.Dispose();
+            try
+            {
+                if (ShouldRunPostFightPickup(fightFinishedAbort != null, ct.IsCancellationRequested, _param))
+                {
+                    Logger.LogInformation("自动连招：战斗结束，开始执行战后拾取（万叶/琴聚怪与掉落物光柱扫描）");
+                    try
+                    {
+                        await new FightPickupHelper(_runtime, _config, _param)
+                            .RunAsync(combatScenes, timeOutFlag: false, lastFightName: string.Empty, ct);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        Logger.LogWarning(ex, "自动连招：战后拾取执行异常，已忽略并保持战斗成功结果");
+                    }
+                }
+            }
+            finally
+            {
+                AvatarRecognition.ClearCurrentAutoFightParam();
+                combatScenes.AfterTask();
+                combatScenes.Dispose();
+                Logger.LogInformation("{Name}任务暂停，可再次点击继续", TaskName);
+            }
+        }
 
-            Logger.LogInformation("{Name}任务暂停，可再次点击继续", TaskName);
+        if (fightFinishedAbort != null)
+        {
+            var message = string.IsNullOrWhiteSpace(fightFinishedAbort.Result.Message)
+                ? "战斗结束"
+                : fightFinishedAbort.Result.Message;
+            return SoloTaskResult.Success(message);
         }
 
         // 正常情况下不会到达：循环结束时取消已在上方抛出
         return SoloTaskResult.Unverified("连招行为树运行结束");
+    }
+
+    /// <summary>
+    /// 判断自动连招战斗结束后是否应执行战后拾取（与文本/JSON/键鼠战斗共享 <see cref="FightPickupHelper"/> 开关口径）。
+    /// </summary>
+    /// <param name="fightFinishedNormally">是否由战斗结束检测正常确认清场。</param>
+    /// <param name="isCancelled">外部取消令牌是否已取消。</param>
+    /// <param name="param">本次自动战斗参数。</param>
+    /// <returns>需要执行战后拾取返回 true。</returns>
+    internal static bool ShouldRunPostFightPickup(
+        bool fightFinishedNormally,
+        bool isCancelled,
+        AutoFightParam param)
+    {
+        return fightFinishedNormally
+               && !isCancelled
+               && param != null
+               && param.FightFinishDetectEnabled
+               && (param.PickDropsAfterFightEnabled || param.KazuhaPickupEnabled);
     }
 
     /// <summary>
