@@ -25,6 +25,7 @@ public sealed class SmartSkillTests
         "auto_dialogue",
         "auto_fight",
         "attack",
+        "switch_party",
         "wait",
         "return_main_ui",
         "click_point",

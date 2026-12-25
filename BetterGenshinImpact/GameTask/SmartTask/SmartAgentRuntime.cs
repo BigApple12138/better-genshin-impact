@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -24,7 +25,9 @@ public sealed record SmartAgentProfile(
     int MaxConsecutiveFailures = 5,
     int MaxStepsWithoutProgress = 20,
     bool EnableDualModelRouting = false,
-    bool EnableHumanTakeover = true);
+    bool EnableHumanTakeover = true,
+    int HumanTakeoverTimeoutMinutes = 0,
+    SmartTakeoverResolution HumanTakeoverTimeoutAction = SmartTakeoverResolution.SkipStep);
 
 /// <summary>
 /// 通用 Agent 运行时单轮路由决策上下文，用于决定本次请求走强规划模型还是快视觉执行模型。
@@ -298,7 +301,11 @@ public sealed class SmartAgentRuntime
                             $"连续 {stepsWithoutProgress} 步未取得明显进展（最近动作：{decision.Tool}），请手动脱困后点击“继续”。",
                             steps,
                             currentPlan ?? _profile.Goal,
-                            ct).ConfigureAwait(false);
+                            ct,
+                            timeout: _profile.HumanTakeoverTimeoutMinutes > 0
+                                ? TimeSpan.FromMinutes(_profile.HumanTakeoverTimeoutMinutes)
+                                : null,
+                            timeoutResolution: _profile.HumanTakeoverTimeoutAction).ConfigureAwait(false);
 
                         if (resolution == SmartTakeoverResolution.Abort)
                         {
@@ -328,6 +335,11 @@ public sealed class SmartAgentRuntime
         catch (OperationCanceledException)
         {
             _hub.EndRun("任务已取消。");
+            throw;
+        }
+        catch (NormalEndException)
+        {
+            _hub.EndRun("运行环境已停止。");
             throw;
         }
         catch (Exception ex)

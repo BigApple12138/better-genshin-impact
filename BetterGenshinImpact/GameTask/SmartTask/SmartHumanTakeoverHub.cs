@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterGenshinImpact.Service.Notification;
+using BetterGenshinImpact.Service.Notification.Model.Enum;
 
 namespace BetterGenshinImpact.GameTask.SmartTask;
 
@@ -241,13 +243,23 @@ public sealed class SmartHumanTakeoverHub
 
     /// <summary>
     /// 挂起当前 Agent 线程并等待用户在控制台点击“继续 / 跳过 / 终止”。
+    /// 触发时同步推送多渠道通知（若已开启截图则自动附带游戏截图），支持可选超时以防全托管挂机无限等待。
     /// </summary>
+    /// <param name="reason">触发接管的原因分类。</param>
+    /// <param name="message">面向用户的中文说明。</param>
+    /// <param name="step">暂停时已执行步数。</param>
+    /// <param name="subgoal">暂停前的当前子目标或任务名。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <param name="timeout">可选等待超时时长；为空或非正数表示一直等待。</param>
+    /// <param name="timeoutResolution">超时后自动执行的恢复决策。</param>
     public async Task<SmartTakeoverResolution> RequestTakeoverAsync(
         SmartTakeoverReason reason,
         string message,
         int step,
         string subgoal,
-        CancellationToken ct)
+        CancellationToken ct,
+        TimeSpan? timeout = null,
+        SmartTakeoverResolution timeoutResolution = SmartTakeoverResolution.SkipStep)
     {
         var checkpoint = new SmartTakeoverCheckpoint(
             reason,
@@ -267,20 +279,48 @@ public sealed class SmartHumanTakeoverHub
 
         PublishTrace(step, "HITL", $"等待人工接管（{reason}）：{checkpoint.Message}");
         CheckpointChanged?.Invoke(this, checkpoint);
+        TrySendTakeoverNotification(fail: true, $"[{reason}] {checkpoint.Message}");
 
-        using var reg = ct.Register(() =>
+        using var timeoutCts = timeout is { } limit && limit > TimeSpan.Zero
+            ? CancellationTokenSource.CreateLinkedTokenSource(ct)
+            : null;
+        if (timeoutCts != null)
         {
+            timeoutCts.CancelAfter(timeout!.Value);
+        }
+
+        var waitToken = timeoutCts?.Token ?? ct;
+        using var reg = waitToken.Register(() =>
+        {
+            var isExternalCancel = ct.IsCancellationRequested;
+            bool handled;
             lock (_sync)
             {
-                if (ReferenceEquals(_pendingTakeover, tcs))
+                if (!ReferenceEquals(_pendingTakeover, tcs))
                 {
-                    _pendingTakeover = null;
-                    _currentCheckpoint = null;
+                    return;
                 }
+
+                _pendingTakeover = null;
+                _currentCheckpoint = null;
+                handled = isExternalCancel
+                    ? tcs.TrySetCanceled(ct)
+                    : tcs.TrySetResult(timeoutResolution);
             }
 
-            tcs.TrySetCanceled(ct);
-            CheckpointChanged?.Invoke(this, null);
+            if (handled)
+            {
+                if (!isExternalCancel)
+                {
+                    var minutesText = $"{timeout!.Value.TotalMinutes:0.#}";
+                    var timeoutMsg = $"人工接管等待已超过 {minutesText} 分钟，自动执行：{timeoutResolution}";
+                    PublishTrace(step, "HITL", timeoutMsg);
+                    // 异步发送多渠道通知，避免阻塞 CancelAfter 的取消回调线程
+                    _ = Task.Run(() => TrySendTakeoverNotification(fail: false, timeoutMsg));
+                }
+
+                CheckpointChanged?.Invoke(this, null);
+            }
         });
 
         try
@@ -289,16 +329,48 @@ public sealed class SmartHumanTakeoverHub
         }
         finally
         {
+            bool cleared;
             lock (_sync)
             {
                 if (ReferenceEquals(_pendingTakeover, tcs))
                 {
                     _pendingTakeover = null;
                     _currentCheckpoint = null;
+                    cleared = true;
+                }
+                else
+                {
+                    cleared = false;
                 }
             }
 
-            CheckpointChanged?.Invoke(this, null);
+            if (cleared)
+            {
+                CheckpointChanged?.Invoke(this, null);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 安全发送人工接管多渠道通知（单元测试或未初始化宿主环境下吞掉异常，不影响接管状态机）。
+    /// </summary>
+    private static void TrySendTakeoverNotification(bool fail, string message)
+    {
+        try
+        {
+            var data = Notify.Event(NotificationEvent.SmartTaskTakeover);
+            if (fail)
+            {
+                data.Fail(message);
+            }
+            else
+            {
+                data.Send(message);
+            }
+        }
+        catch (Exception)
+        {
+            // 无通知宿主或未配置推送通道时静默忽略
         }
     }
 

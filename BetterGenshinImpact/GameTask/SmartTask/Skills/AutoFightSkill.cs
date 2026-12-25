@@ -14,6 +14,8 @@ using BetterGenshinImpact.GameTask.AutoFight.Strategy;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Common.Exceptions;
+using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SoloTask;
 using Microsoft.Extensions.Logging;
@@ -142,6 +144,39 @@ public sealed class AutoFightSkill : ISmartSkill
                     $"靠近后距目标仍有 {distAfter:0.#}m（阈值 {approachThreshold:0.#}m），暂不原地交技能，请先继续移动或贴近目标");
             }
 
+            // 1.5 配队敏感委托（狂风之核/高台哨塔/气球/元素法师等）战前自动选队一次，失败仅记日志不阻塞战斗
+            if (ShouldAutoSelectPartyForFight(
+                    config.SmartTaskConfig.EnableAutoPartySwitch,
+                    config.LlmPartySelectConfig.Enabled,
+                    session.ActiveCommissionTitle,
+                    preTracker?.Text,
+                    session.PartySwitchedForCommissionKey,
+                    out var partyCommissionKey,
+                    out var partyTaskHint))
+            {
+                session.PartySwitchedForCommissionKey = partyCommissionKey;
+                try
+                {
+                    var selectedParty = await LlmPartySelector.ChooseAsync(
+                        config, partyTaskHint, string.Empty, TaskControl.Logger, ct).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(selectedParty)
+                        && !string.Equals(session.ActivePartyName, selectedParty, StringComparison.Ordinal))
+                    {
+                        var switched = await new SwitchPartyTask(runtime).Start(selectedParty, ct).ConfigureAwait(false);
+                        if (switched)
+                        {
+                            session.ActivePartyName = selectedParty;
+                            AutoComboRuntime.Session = null;
+                            TaskControl.Logger.LogInformation("智能委托：战前已按目标自动切换至队伍「{Party}」", selectedParty);
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is not NormalEndException and not OperationCanceledException)
+                {
+                    TaskControl.Logger.LogWarning(ex, "智能委托：战前自动选队失败，继续使用当前队伍开战");
+                }
+            }
+
             // 2. 自动连招会话准备（复用内存 / 加载 User\AutoComboCache / 自动建树，失败降级自动选择）
             var useStrategyName = config.AutoFightConfig.StrategyName;
             var strategyRef = CombatStrategyResolver.Parse(useStrategyName);
@@ -211,13 +246,23 @@ public sealed class AutoFightSkill : ISmartSkill
                 {
                     result = await new AutoFightEntryTask(runtime, config).RunAsync(param, sliceCts.Token).ConfigureAwait(false);
                 }
-                catch (SoloTaskAbortException e) when (!ct.IsCancellationRequested)
+                catch (SoloTaskAbortException e)
                 {
+                    ct.ThrowIfCancellationRequested();
                     if (e.Result.Kind == SoloTaskResultKind.Failed)
                     {
                         return new SmartToolResult(false, "failed", e.Result.Message);
                     }
                     lastMessage = string.IsNullOrWhiteSpace(e.Result.Message) ? "自动战斗结束" : e.Result.Message;
+                }
+                catch (RetryException e)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    // 战斗引擎检测到阵亡/复苏弹窗并抛出 RetryException 时，由统一生存助手异步神像恢复并交回状态机重新接近
+                    TaskControl.Logger.LogWarning("智能委托：战斗中断触发恢复重试（{Reason}）", e.Message);
+                    var recoverResult = await SmartSurvivalHelper.TryRecoverIfDefeatedAsync(
+                        runtime, config, session, ct, forceRecover: true).ConfigureAwait(false);
+                    return recoverResult ?? new SmartToolResult(false, "retry_needed", e.Message);
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested && sliceCts.IsCancellationRequested)
                 {
@@ -226,6 +271,14 @@ public sealed class AutoFightSkill : ISmartSkill
                 catch (NormalEndException) when (!ct.IsCancellationRequested && sliceCts.IsCancellationRequested)
                 {
                     sliceTimedOut = true;
+                }
+
+                // 每片战斗结束后主动检查是否出现复苏弹窗，避免阵亡状态继续开下一片空转
+                var postSliceRecover = await SmartSurvivalHelper.TryRecoverIfDefeatedAsync(runtime, config, session, ct)
+                    .ConfigureAwait(false);
+                if (postSliceRecover != null)
+                {
+                    return postSliceRecover;
                 }
 
                 if (!sliceTimedOut && result != null)
@@ -420,6 +473,58 @@ public sealed class AutoFightSkill : ISmartSkill
             TaskControl.Logger.LogWarning(e, "智能委托：auto_fight 执行失败");
             return new SmartToolResult(false, "exception", $"自动战斗异常：{e.Message}");
         }
+    }
+
+    /// <summary>
+    /// 对配队敏感的高风险战斗/机关目标关键词（同一委托仅自动选队一次，避免常规小怪反复开关编队界面）。
+    /// </summary>
+    private static readonly string[] PartySensitiveKeywords =
+    [
+        "狂风之核", "哨塔", "气球", "深渊法师", "遗迹守卫", "遗迹猎者", "无相", "骗骗花", "丘丘王"
+    ];
+
+    /// <summary>
+    /// 判断战前是否应触发一次 LLM 自动选队与切队。
+    /// </summary>
+    /// <param name="enableAutoPartySwitch">全局智能任务自动切队开关。</param>
+    /// <param name="llmPartySelectEnabled">LLM 选队功能开关。</param>
+    /// <param name="commissionTitle">当前委托标题。</param>
+    /// <param name="trackerText">当前左侧追踪文本。</param>
+    /// <param name="alreadySwitchedKey">本条委托已执行过选队的去重键。</param>
+    /// <param name="commissionKey">输出本条委托去重键。</param>
+    /// <param name="taskHint">输出交给 LLM 选队的任务特征描述。</param>
+    internal static bool ShouldAutoSelectPartyForFight(
+        bool enableAutoPartySwitch,
+        bool llmPartySelectEnabled,
+        string? commissionTitle,
+        string? trackerText,
+        string? alreadySwitchedKey,
+        out string commissionKey,
+        out string taskHint)
+    {
+        commissionKey = SmartSkillSession.NormalizeCommissionName(
+            !string.IsNullOrWhiteSpace(commissionTitle) ? commissionTitle : trackerText);
+        taskHint = string.Empty;
+
+        if (!enableAutoPartySwitch || !llmPartySelectEnabled || string.IsNullOrEmpty(commissionKey))
+        {
+            return false;
+        }
+
+        if (string.Equals(commissionKey, alreadySwitchedKey, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var combined = $"{commissionTitle} {trackerText}";
+        var hit = PartySensitiveKeywords.FirstOrDefault(k => combined.Contains(k, StringComparison.Ordinal));
+        if (hit == null)
+        {
+            return false;
+        }
+
+        taskHint = $"每日委托战斗：{commissionTitle?.Trim()}（追踪：{trackerText?.Trim()}；涉及「{hit}」，请优先选择擅长应对该目标的队伍）";
+        return true;
     }
 
     /// <summary>
@@ -692,7 +797,7 @@ public sealed class AutoFightSkill : ISmartSkill
 
             return tracker.Read(ra);
         }
-        catch
+        catch (Exception e) when (e is not OperationCanceledException and not NormalEndException)
         {
             return null;
         }

@@ -23,6 +23,7 @@ public static class SmartPrompt
         "- interact：参数 target_name（可选但建议填写当前委托目标 NPC/机关名，校验 F 提示文字匹配，避免误按到路边薄荷、晶蝶、羽毛、怪物掉落物或旁边无关 NPC）。\n" +
         "- auto_dialogue：参数 seconds（1~60，可选），自动推进当前对话/选项直到结束。\n" +
         "- auto_fight：参数 seconds（10~120，可选），自动开启索敌与战前贴近门控，并在战中无进度时自动跟进残余目标；仅在接近目标（≤22m）或画面已见敌人/哨塔时调用。\n" +
+        "- switch_party：参数 party_name（可选，队伍名/正则）、task_hint（可选，任务说明，未传 party_name 时交由 LLM 选队挑选），仅在狂风之核、高台哨塔、元素免疫怪等当前队难以处理时按需切换，常规战斗勿频繁切队。\n" +
         "- attack：参数 seconds（1~5，可选），普攻若干秒（拆塔/破机关）。\n" +
         "- wait：参数 seconds（1~10，可选），等待并重新观察。\n" +
         "- return_main_ui：无参数，安全关闭大地图、弹窗、菜单并返回大世界主界面（对话界面不会按 ESC）。\n" +
@@ -40,7 +41,7 @@ public static class SmartPrompt
         "   - 远距离先调用 teleport_near_objective（它会自动识别目标真实坐标、优先跑现成路径脚本，并列出附近 5 个候选传送点）。\n" +
         "   - 若 walk_toward_objective 返回 terrain_blocked（或小地图显示前方隔河/悬崖），严禁继续盲目直线 walk_toward_objective，也严禁按 Space 攀爬山壁/悬崖！必须根据截图小地图道路方向，调用 teleport_near_objective(candidate_index=下一个未失败的候选序号) 换同岸/高处传送点，或用 press_key 按住 A/D 沿桥/大路绕行。\n" +
         "C. 按类型执行：\n" +
-        "   - 战斗/拆塔/护送类：接近目标（≤15m）或画面已见敌人/哨塔时再调用 auto_fight，严禁 25m 外原地空放技能或在怪堆里按 F 捡掉落物；auto_fight 返回 too_far 或 reposition_needed 时先靠近再打。\n" +
+        "   - 战斗/拆塔/护送类：接近目标（≤15m）或画面已见敌人/哨塔时再调用 auto_fight，严禁 25m 外原地空放技能或在怪堆里按 F 捡掉落物；auto_fight 返回 too_far 或 reposition_needed 时先靠近再打；遇到狂风之核等对空或元素免疫怪时可按需调用 switch_party 切换对应队伍。\n" +
             "   - 进入委托区域圈后追踪栏不再显示距离、屏幕紫色标记也会消失（只剩小地图圆圈）：这是正常现象，walk_toward_objective 会返回 in_area，此时不要再找紫标或反复赶路，直接 auto_fight 圈内索敌。\n" +
             "   - 战斗类目标必须以左侧追踪栏进度为准：追踪显示 x/y 且 x<y 时任务未完成，auto_fight 返回 incomplete 要继续 auto_fight 清剿残敌，禁止当成完成去读委托页或开始下一个委托。\n" +
         "   - 限时挑战类：若属于限时跑酷/竞速类（如「极速前进」、TaskIntent=TimedChallenge）且未命中本地预录路径脚本，不要在原地反复转圈硬耗，有其他未完成委托时优先 track_commission 切换；若已在起点旁且是地面圆纹压力石盘（无 F 提示），必须用 walk_toward_objective(exact_reach=true) 短脉冲走到 0m 站稳触发，严禁用 500ms+ press_key 反复跨过石盘；若已在倒计时中，全程用 walk_toward_objective(sprint=true, stop_on_f=false) 疾跑，严禁传送。\n" +

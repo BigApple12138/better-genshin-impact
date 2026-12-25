@@ -13,9 +13,11 @@ using BetterGenshinImpact.GameTask.AutoDomain;
 using BetterGenshinImpact.GameTask.AutoBoss;
 using BetterGenshinImpact.GameTask.AutoLeyLineOutcrop;
 using BetterGenshinImpact.GameTask.AutoStygianOnslaught;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.GameTask.SmartTask;
 using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.ViewModel.Pages;
 using Microsoft.Extensions.Logging;
@@ -30,6 +32,7 @@ public partial class OneDragonTaskItem : ObservableObject
     public static readonly IReadOnlyList<string> BuiltInTaskNames =
     [
         "领取邮件",
+        "智能每日委托",
         "合成树脂",
         "自动秘境",
         "自动首领讨伐",
@@ -146,6 +149,7 @@ public partial class OneDragonTaskItem : ObservableObject
         }
         else
         {
+            config.TaskDefinitions ??= new Dictionary<string, string>();
             config.TaskEnabledList.Add(Id, IsEnabled);
             config.TaskDefinitions[Id] = Name;
         }
@@ -162,6 +166,19 @@ public partial class OneDragonTaskItem : ObservableObject
                     catch (Exception e) when (!ct.IsCancellationRequested)
                     {
                         TaskControl.Logger.LogError("领取邮件执行异常：" + e.Message);
+                    }
+                };
+                break;
+            case "智能每日委托":
+                Action = async (runtime, ct) =>
+                {
+                    try
+                    {
+                        LogIfFailed(Name, await new SmartDailyCommissionTask(runtime, allConfig).RunAsync(NoParam.Instance, ct));
+                    }
+                    catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+                    {
+                        TaskControl.Logger.LogError("智能每日委托执行异常：" + e.Message);
                     }
                 };
                 break;

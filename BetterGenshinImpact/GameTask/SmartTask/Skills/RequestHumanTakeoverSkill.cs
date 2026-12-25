@@ -49,12 +49,16 @@ public sealed class RequestHumanTakeoverSkill : ISmartSkill
                 "当前配置未启用人工接管（EnableHumanTakeover=false），请尝试自行切换策略或调用 finish_task 结束。");
         }
 
+        var timeoutMinutes = config.SmartTaskConfig.HumanTakeoverTimeoutMinutes;
+        var timeoutAction = SmartTaskConfig.ResolveTakeoverTimeoutAction(config.SmartTaskConfig.HumanTakeoverTimeoutAction);
         var resolution = await _hub.RequestTakeoverAsync(
             SmartTakeoverReason.AgentRequested,
             reasonText,
             step: session.CurrentStep,
             subgoal: _hub.ActiveGoal,
-            ct).ConfigureAwait(false);
+            ct,
+            timeout: timeoutMinutes > 0 ? TimeSpan.FromMinutes(timeoutMinutes) : null,
+            timeoutResolution: timeoutAction).ConfigureAwait(false);
 
         return resolution switch
         {

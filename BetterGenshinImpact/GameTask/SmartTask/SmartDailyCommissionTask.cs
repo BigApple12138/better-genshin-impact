@@ -9,6 +9,8 @@ using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
 using BetterGenshinImpact.GameTask.SoloTask;
+using BetterGenshinImpact.Service.Notification;
+using BetterGenshinImpact.Service.Notification.Model.Enum;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 
@@ -18,7 +20,7 @@ namespace BetterGenshinImpact.GameTask.SmartTask;
 /// 智能每日委托：读取冒险之证委托页进度，由状态机以技能级工具 + 稀疏 LLM 决策自动完成今日 4 条每日委托，
 /// 完成后提示运行「领取每日奖励」领奖。服务商、地址与密钥复用“自动连招”的 LLM 配置。
 /// </summary>
-[SoloTaskInfo(TaskId, "智能每日委托", Description = "自动读取冒险之证委托页，由 LLM 稀疏决策与确定性技能工具完成今日 4 条每日委托（需在自动连招卡片配置 LLM）", Group = "日常奖励", Order = 101)]
+[SoloTaskInfo(TaskId, "智能每日委托", Description = "自动读取冒险之证委托页，由 LLM 稀疏决策与确定性技能工具完成今日 4 条每日委托（需在自动连招卡片配置 LLM）", Group = "日常奖励", Order = 101, OneDragonOrder = 1)]
 public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
 {
     /// <summary>
@@ -103,7 +105,12 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
         var smartConfig = _config.SmartTaskConfig;
 
         // 运行开始即固化智能委托配置快照，避免运行期间界面修改配置导致前后行为不一致
-        var modelName = smartConfig.ModelName;
+        var modelName = SmartLlmClient.ResolveModelName(_config, SmartModelTier.Planner);
+        var enableDualModel = smartConfig.EnableDualModelRouting && !string.IsNullOrWhiteSpace(smartConfig.FastVisionModelName);
+        var fastModelName = enableDualModel
+            ? SmartLlmClient.ResolveModelName(_config, SmartModelTier.FastExecutor)
+            : modelName;
+        var enableAutoEat = smartConfig.EnableAutoEatInSmartTask;
         var sendScreenshots = smartConfig.SendScreenshots;
         var planOnly = smartConfig.PlanOnly;
         var (maxMinutes, maxLlmCalls) = ResolveBudget(smartConfig);
@@ -130,48 +137,70 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
             TaskControl.Logger.LogWarning("智能每日委托：等待主界面超时，按当前界面继续尝试");
         }
 
-        // 2. 构建会话状态、后台实时感知总线（眼睛）、实时自动拾取租约、观察器、技能注册表、状态机与运行日志器
+        // 2. 在 try/finally 内创建并启动会话状态、后台实时感知总线、触发器租约、控制台状态与日志器，
+        //    防止初始化阶段任意异常造成后台任务泄漏、租约未释放或控制台永久显示“运行中”
         var session = new SmartSkillSession();
         LivePerceptionBus? perceptionBus = null;
         IDisposable? autoPickLease = null;
-        if (!planOnly)
-        {
-            perceptionBus = new LivePerceptionBus(_runtime, _config, session, TaskControl.Logger);
-            session.PerceptionBus = perceptionBus;
-            perceptionBus.Start(ct);
+        IDisposable? autoEatLease = null;
+        SmartHumanTakeoverHub? takeoverHub = null;
+        SmartRunLogger? runLogger = null;
+        var finalSummary = "智能每日委托已结束。";
+        var stepsSinceLastPlanner = 0;
+        var lastObservedDoneCount = 0;
+        var lastDecisionTier = SmartModelTier.Planner;
+        var lastStepFailed = false;
 
+        try
+        {
+            if (!planOnly)
+            {
+                perceptionBus = new LivePerceptionBus(_runtime, _config, session, TaskControl.Logger);
+                session.PerceptionBus = perceptionBus;
+                perceptionBus.Start(ct);
+
+                try
+                {
+                    autoPickLease = TaskTriggerDispatcher.Instance().AddTrigger("AutoPick");
+                }
+                catch (Exception e)
+                {
+                    TaskControl.Logger.LogDebug(e, "智能每日委托：启用实时自动拾取触发器失败，继续执行");
+                }
+
+                if (enableAutoEat)
+                {
+                    try
+                    {
+                        autoEatLease = TaskTriggerDispatcher.Instance().AddTrigger("AutoEat");
+                    }
+                    catch (Exception e)
+                    {
+                        TaskControl.Logger.LogDebug(e, "智能每日委托：启用实时自动吃药触发器失败，继续执行");
+                    }
+                }
+            }
+
+            var observer = new GameObserver(_runtime, _config, new TrackerReader());
+            var registry = new SmartSkillRegistry();
+            var allowedTools = registry.Names.ToHashSet(StringComparer.Ordinal);
+            var limits = new SmartAgentLimits(maxLlmCalls, maxMinutes, llmTimeoutSeconds, planOnly);
+            var loop = new SmartAgentLoop(limits, TaskControl.Logger);
+            takeoverHub = App.GetService<SmartHumanTakeoverHub>() ?? SmartHumanTakeoverHub.Shared;
+            takeoverHub.BeginRun(planOnly ? "智能每日委托（试运行 PlanOnly）" : "智能每日委托");
+            Notify.Event(NotificationEvent.SmartTaskStart).Success(planOnly ? "智能每日委托启动（试运行）" : "智能每日委托启动");
+
+            // 日志属于诊断信息：创建失败时降级为不记录，不中断任务
             try
             {
-                autoPickLease = TaskTriggerDispatcher.Instance().AddTrigger("AutoPick");
+                runLogger = new SmartRunLogger();
             }
             catch (Exception e)
             {
-                TaskControl.Logger.LogDebug(e, "智能每日委托：启用实时自动拾取触发器失败，继续执行");
+                TaskControl.Logger.LogWarning(e, "智能每日委托：创建运行日志目录失败，本次运行不记录决策日志与截图");
             }
-        }
-        var observer = new GameObserver(_runtime, _config, new TrackerReader());
-        var registry = new SmartSkillRegistry();
-        var allowedTools = registry.Names.ToHashSet(StringComparer.Ordinal);
-        var limits = new SmartAgentLimits(maxLlmCalls, maxMinutes, llmTimeoutSeconds, planOnly);
-        var loop = new SmartAgentLoop(limits, TaskControl.Logger);
-        var takeoverHub = App.GetService<SmartHumanTakeoverHub>() ?? SmartHumanTakeoverHub.Shared;
-        takeoverHub.BeginRun(planOnly ? "智能每日委托（试运行 PlanOnly）" : "智能每日委托");
-        var finalSummary = "智能每日委托已结束。";
 
-        // 日志属于诊断信息：创建失败时降级为不记录，不中断任务
-        SmartRunLogger? runLogger = null;
-        try
-        {
-            runLogger = new SmartRunLogger();
-        }
-        catch (Exception e)
-        {
-            TaskControl.Logger.LogWarning(e, "智能每日委托：创建运行日志目录失败，本次运行不记录决策日志与截图");
-        }
-
-        try
-        {
-            // 在 try 内创建多轮长会话，确保异常时 runLogger 必然释放并映射为失败结果
+            // 创建多轮长会话
             SmartLlmSession llmSession;
             try
             {
@@ -179,13 +208,16 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
             }
             catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
             {
+                finalSummary = $"LLM 配置不可用：{e.Message}";
                 TaskControl.Logger.LogWarning(e, "智能每日委托：初始化 LLM 长会话失败");
-                return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, $"LLM 配置不可用：{e.Message}");
+                return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, finalSummary);
             }
             using var sessionScope = llmSession;
             // 观察回调：按请求中的已运行时间反推开始时刻，供 GameObserver 换算耗时；再用请求耗时覆盖保证与循环一致
             GameObservation Observe(SmartObservationRequest request)
             {
+                session.CurrentStep = request.Steps;
+                lastStepFailed = request.LastToolResult is { Success: false };
                 var startedAt = DateTime.Now - request.Elapsed;
                 var observation = observer.Observe(session, request.LastToolResult, request.Steps, request.LlmCalls,
                     startedAt, ct);
@@ -217,11 +249,47 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
                     runLogger.SaveScreenshot(observation.StepsUsed + 1, jpeg);
                 }
 
-                // c. 通过多轮长会话发起多模态决策请求；超时与请求异常由会话回滚并转换为错误说明，用户取消向上抛出
+                // c. 按双模型路由策略选择本轮模型（常规主界面步骤走快视觉模型，规划/卡滞/非主界面/完成切新委托走强模型）
+                var tier = SelectCommissionModelTier(enableDualModel, planOnly, observation, stepsSinceLastPlanner, lastObservedDoneCount, lastStepFailed);
+                if (observation.Commissions is { } progress && progress.DoneCount > lastObservedDoneCount)
+                {
+                    lastObservedDoneCount = progress.DoneCount;
+                }
+
                 var userPrompt = SmartPrompt.BuildUserPrompt(observation, registry.Names,
                     sendScreenshots && jpeg != null);
                 var timeout = TimeSpan.FromSeconds(Math.Max(0, llmTimeoutSeconds));
-                var llmResult = await llmSession.AskAsync(userPrompt, jpeg, timeout, ct).ConfigureAwait(false);
+                SmartLlmResult llmResult;
+                SmartDecision? decision = null;
+
+                if (tier == SmartModelTier.FastExecutor)
+                {
+                    // 快模型为无状态单轮请求，附加最近 4 条轨迹帮助衔接上下文
+                    var fastPrompt = AppendRecentActionsForFastModel(userPrompt, session.RecentActions);
+                    llmResult = await SmartLlmClient.AskAsync(
+                        _config, fastModelName, SmartPrompt.SystemPrompt, fastPrompt, jpeg, timeout, TaskControl.Logger, ct)
+                        .ConfigureAwait(false);
+                    if (llmResult.Error == null)
+                    {
+                        decision = SmartDecisionParser.Parse(llmResult.Reply, allowedTools);
+                    }
+
+                    if (decision != null)
+                    {
+                        stepsSinceLastPlanner++;
+                        lastDecisionTier = SmartModelTier.FastExecutor;
+                        llmSession.RecordSystemEvent($"第 {observation.StepsUsed + 1} 步（快模型）{decision.Tool}({decision.Args})");
+                        return (decision, Truncate(llmResult.Reply, MaxLoggedReplyLength));
+                    }
+
+                    // 快模型失败或输出非法 JSON 时，立刻升级强规划模型兜底，不直接浪费机会
+                    TaskControl.Logger.LogInformation("智能每日委托：快模型本轮未产出有效决策（{Error}），升级强模型兜底",
+                        llmResult.Error ?? "parse_failed");
+                }
+
+                lastDecisionTier = SmartModelTier.Planner;
+                stepsSinceLastPlanner = 0;
+                llmResult = await llmSession.AskAsync(userPrompt, jpeg, timeout, ct).ConfigureAwait(false);
                 if (llmResult.Error != null)
                 {
                     TaskControl.Logger.LogWarning("智能每日委托：LLM 请求失败（{Error}），转用确定性回退", llmResult.Error);
@@ -229,7 +297,7 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
                 }
 
                 // d. 解析模型回复为白名单内的单个工具决策；无法解析时记录纠偏提示并走回退
-                var decision = SmartDecisionParser.Parse(llmResult.Reply, allowedTools);
+                decision = SmartDecisionParser.Parse(llmResult.Reply, allowedTools);
                 if (decision == null)
                 {
                     TaskControl.Logger.LogWarning("智能每日委托：LLM 回复不是有效的工具决策，转用确定性回退");
@@ -254,23 +322,45 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
 
                 // 除纯等待与联网攻略外，其余技能都会向游戏发送输入；先确认游戏窗口在前台，避免失焦时把按键/点击发到其他程序
                 var requiresGameInput = decision.Tool is not ("wait" or "fetch_quest_playbook");
-                if (requiresGameInput && _runtime.Window.RequiresForeground && !_runtime.IsOperable())
+                if (requiresGameInput)
                 {
-                    TaskControl.Logger.LogWarning("智能每日委托：游戏窗口不在前台，尝试恢复焦点后再执行 {Tool}", decision.Tool);
-                    try
+                    if (_runtime.Window.RequiresForeground && !_runtime.IsOperable())
                     {
-                        _runtime.Window.Activate();
-                    }
-                    catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
-                    {
-                        TaskControl.Logger.LogDebug(e, "智能每日委托：激活游戏窗口失败");
+                        TaskControl.Logger.LogWarning("智能每日委托：游戏窗口不在前台，尝试恢复焦点后再执行 {Tool}", decision.Tool);
+                        try
+                        {
+                            _runtime.Window.Activate();
+                        }
+                        catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+                        {
+                            TaskControl.Logger.LogDebug(e, "智能每日委托：激活游戏窗口失败");
+                        }
+
+                        await Task.Delay(200, token).ConfigureAwait(false);
+                        if (!_runtime.IsOperable())
+                        {
+                            return new SmartToolResult(false, "not_foreground",
+                                "当前游戏窗口不在前台，已暂缓本次输入操作；请保持原神窗口可交互。");
+                        }
                     }
 
-                    await Task.Delay(200, token).ConfigureAwait(false);
-                    if (!_runtime.IsOperable())
+                    // 无论窗口原本是否失焦，执行游戏输入前均检测角色是否处于复苏/阵亡界面，命中时自动前往七天神像复活恢复
+                    var reviveResult = await SmartSurvivalHelper.TryRecoverIfDefeatedAsync(_runtime, _config, session, token)
+                        .ConfigureAwait(false);
+                    if (reviveResult != null)
                     {
-                        return new SmartToolResult(false, "not_foreground",
-                            "当前游戏窗口不在前台，已暂缓本次输入操作；请保持原神窗口可交互。");
+                        session.RecentActions.Add($"revive_recover -> {reviveResult.Code}: {Truncate(reviveResult.Message, 80)}");
+                        if (session.RecentActions.Count > MaxRecentActions)
+                        {
+                            session.RecentActions.RemoveRange(0, session.RecentActions.Count - MaxRecentActions);
+                        }
+
+                        if (lastDecisionTier == SmartModelTier.FastExecutor)
+                        {
+                            llmSession.RecordSystemEvent($"工具结果：revive_recover => {reviveResult.Code} {Truncate(reviveResult.Message, 120)}");
+                        }
+
+                        return reviveResult;
                     }
                 }
 
@@ -297,6 +387,11 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
                 if (session.RecentActions.Count > MaxRecentActions)
                 {
                     session.RecentActions.RemoveRange(0, session.RecentActions.Count - MaxRecentActions);
+                }
+
+                if (lastDecisionTier == SmartModelTier.FastExecutor)
+                {
+                    llmSession.RecordSystemEvent($"工具结果：{decision.Tool} => {(result.Success ? "OK" : "FAIL")}:{result.Code} {Truncate(result.Message, 120)}");
                 }
 
                 return result;
@@ -326,20 +421,94 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
             finalSummary = result.Message;
             TaskControl.Logger.LogInformation("智能每日委托结束：{Message}", result.Message);
 
-            // 4. 映射循环结果：消息已包含完成数、步数、LLM 次数与日志目录
-            return MapLoopResult(result, planOnly);
+            // 4. 映射循环结果并推送多渠道结束通知：消息已包含完成数、步数、LLM 次数与日志目录
+            var mapped = MapLoopResult(result, planOnly);
+            if (mapped.Kind == SoloTaskResultKind.Failed)
+            {
+                Notify.Event(NotificationEvent.SmartTaskEnd).Fail($"智能每日委托失败：{mapped.Message}");
+            }
+            else
+            {
+                Notify.Event(NotificationEvent.SmartTaskEnd).Success($"智能每日委托结束：{mapped.Message}");
+            }
+
+            return mapped;
+        }
+        catch (OperationCanceledException)
+        {
+            finalSummary = "智能每日委托已取消。";
+            throw;
+        }
+        catch (NormalEndException)
+        {
+            finalSummary = "运行环境已停止。";
+            throw;
         }
         finally
         {
+            autoEatLease?.Dispose();
             autoPickLease?.Dispose();
             session.PerceptionBus = null;
             if (perceptionBus != null)
             {
                 await perceptionBus.DisposeAsync().ConfigureAwait(false);
             }
-            takeoverHub.EndRun(finalSummary);
+            takeoverHub?.EndRun(finalSummary);
             runLogger?.Dispose();
         }
+    }
+
+    /// <summary>
+    /// 决定每日委托本轮应调用的模型层级：未开启双模型/试运行、刚完成新委托、处于非主界面或命中失败/卡滞/定期校准时走强模型。
+    /// </summary>
+    /// <param name="dualModelEnabled">是否启用双模型路由且已配置快视觉模型。</param>
+    /// <param name="planOnly">是否为试运行模式。</param>
+    /// <param name="observation">当前观察快照。</param>
+    /// <param name="stepsSinceLastPlanner">距上次强模型规划已连续执行的快模型步数。</param>
+    /// <param name="lastObservedDoneCount">此前已观察到的已完成委托数。</param>
+    /// <param name="lastToolFailed">上一步工具是否执行失败。</param>
+    /// <returns>本轮应调用的模型层级。</returns>
+    internal static SmartModelTier SelectCommissionModelTier(
+        bool dualModelEnabled,
+        bool planOnly,
+        GameObservation observation,
+        int stepsSinceLastPlanner,
+        int lastObservedDoneCount,
+        bool lastToolFailed = false)
+    {
+        if (!dualModelEnabled || planOnly || observation == null)
+        {
+            return SmartModelTier.Planner;
+        }
+
+        if ((observation.Commissions?.DoneCount ?? 0) > lastObservedDoneCount
+            || observation.UiState != SmartUiState.MainUi)
+        {
+            return SmartModelTier.Planner;
+        }
+
+        var ctx = new SmartModelRoutingContext(
+            observation.StepsUsed,
+            lastToolFailed,
+            !string.IsNullOrEmpty(observation.StuckWarning),
+            JustResumedFromHuman: false,
+            stepsSinceLastPlanner);
+        return SmartModelRoutingPolicy.SelectTier(true, ctx);
+    }
+
+    /// <summary>
+    /// 为无状态的快视觉模型单轮请求追加最近若干条动作摘要，避免丢失跨步上下文。
+    /// </summary>
+    private static string AppendRecentActionsForFastModel(string userPrompt, System.Collections.Generic.IReadOnlyList<string> recentActions)
+    {
+        if (recentActions == null || recentActions.Count == 0)
+        {
+            return userPrompt;
+        }
+
+        var start = Math.Max(0, recentActions.Count - 4);
+        var tail = string.Join("\n", System.Linq.Enumerable.Skip(recentActions, start).Select(a => $"- {a}"));
+        return $"{userPrompt}\n\n【最近执行轨迹】\n{tail}";
     }
 
     /// <summary>

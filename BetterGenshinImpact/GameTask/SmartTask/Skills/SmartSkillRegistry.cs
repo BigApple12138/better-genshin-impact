@@ -5,7 +5,7 @@ using System.Linq;
 namespace BetterGenshinImpact.GameTask.SmartTask.Skills;
 
 /// <summary>
-/// 智能每日委托的内置技能注册表：按设计文档白名单注册 9 个技能，供决策解析与状态机按名称查找执行。
+/// 智能每日委托的内置技能注册表：按白名单顺序注册高层确定性技能、按需切队技能与通用逃生舱工具，供决策解析与状态机按名称查找执行。
 /// </summary>
 public sealed class SmartSkillRegistry
 {
@@ -24,7 +24,7 @@ public sealed class SmartSkillRegistry
     /// </summary>
     public SmartSkillRegistry()
     {
-        // 技能均为无状态对象，可安全跨多次执行复用；前 9 项为高层确定性技能，后 3 项为通用逃生舱工具
+        // 技能均为无状态对象，可安全跨多次执行复用；含高层确定性技能、按需切队与通用逃生舱工具
         _all = new ISmartSkill[]
         {
             new ReadCommissionsSkill(),
@@ -36,6 +36,7 @@ public sealed class SmartSkillRegistry
             new AutoDialogueSkill(),
             new AutoFightSkill(),
             new AttackSkill(),
+            new SwitchPartySkill(),
             new WaitSkill(),
             new ReturnMainUiSkill(),
             new ClickPointSkill(),

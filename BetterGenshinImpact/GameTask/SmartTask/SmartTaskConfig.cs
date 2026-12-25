@@ -79,4 +79,40 @@ public partial class SmartTaskConfig : ObservableObject
     /// </summary>
     [ObservableProperty]
     private int _llmTimeoutSeconds = 20;
+
+    /// <summary>
+    /// 全托管人工接管等待超时分钟数：大于 0 时到期自动执行 <see cref="HumanTakeoverTimeoutAction"/>；0 表示一直等待。
+    /// </summary>
+    [ObservableProperty]
+    private int _humanTakeoverTimeoutMinutes = 5;
+
+    /// <summary>
+    /// 人工接管等待超时后的默认动作（"skip" 跳过当前卡住子步骤继续，"abort" 终止本次任务）。
+    /// </summary>
+    [ObservableProperty]
+    private string _humanTakeoverTimeoutAction = "skip";
+
+    /// <summary>
+    /// 智能任务运行期间是否启用红血/复活自动吃药触发器（需装备便携营养袋）。
+    /// </summary>
+    [ObservableProperty]
+    private bool _enableAutoEatInSmartTask = true;
+
+    /// <summary>
+    /// 智能战斗前与按需技能是否允许自动切换队伍。
+    /// </summary>
+    [ObservableProperty]
+    private bool _enableAutoPartySwitch = true;
+
+    /// <summary>
+    /// 将配置的接管超时动作文本解析为枚举值；"abort" 返回 <see cref="SmartTakeoverResolution.Abort"/>，其余默认跳过。
+    /// </summary>
+    /// <param name="action">配置字符串。</param>
+    /// <returns>超时后自动执行的接管决策。</returns>
+    public static SmartTakeoverResolution ResolveTakeoverTimeoutAction(string? action)
+    {
+        return string.Equals(action?.Trim(), "abort", System.StringComparison.OrdinalIgnoreCase)
+            ? SmartTakeoverResolution.Abort
+            : SmartTakeoverResolution.SkipStep;
+    }
 }

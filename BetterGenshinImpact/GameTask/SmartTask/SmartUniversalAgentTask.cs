@@ -9,6 +9,8 @@ using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
 using BetterGenshinImpact.GameTask.SoloTask;
+using BetterGenshinImpact.Service.Notification;
+using BetterGenshinImpact.Service.Notification.Model.Enum;
 using Microsoft.Extensions.Logging;
 
 namespace BetterGenshinImpact.GameTask.SmartTask;
@@ -85,6 +87,7 @@ public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam
             new WalkToTrackedNpcSkill(),
             new AutoFightSkill(),
             new AttackSkill(),
+            new SwitchPartySkill(),
             new PlayTcgDuelSkill(),
             new SetGameTimeSkill(),
             new RunSoloTaskSkill(registry),
@@ -110,8 +113,22 @@ public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam
             TaskControl.Logger.LogWarning(ex, "AgentGI：创建决策日志目录失败，本次不保存日志与截图");
         }
 
+        IDisposable? autoEatLease = null;
+        if (smartConfig.EnableAutoEatInSmartTask)
+        {
+            try
+            {
+                autoEatLease = TaskTriggerDispatcher.Instance().AddTrigger("AutoEat");
+            }
+            catch (Exception ex)
+            {
+                TaskControl.Logger.LogDebug(ex, "AgentGI：启用自动吃药触发器失败，继续执行");
+            }
+        }
+
         try
         {
+            Notify.Event(NotificationEvent.SmartTaskStart).Success($"AgentGI 启动：{goal}");
             var profile = new SmartAgentProfile(
                 ProfileId: TaskId,
                 Goal: goal,
@@ -122,7 +139,9 @@ public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam
                 MaxConsecutiveFailures: 5,
                 MaxStepsWithoutProgress: 20,
                 EnableDualModelRouting: smartConfig.EnableDualModelRouting && !string.IsNullOrWhiteSpace(smartConfig.FastVisionModelName),
-                EnableHumanTakeover: smartConfig.EnableHumanTakeover);
+                EnableHumanTakeover: smartConfig.EnableHumanTakeover,
+                HumanTakeoverTimeoutMinutes: smartConfig.HumanTakeoverTimeoutMinutes,
+                HumanTakeoverTimeoutAction: SmartTaskConfig.ResolveTakeoverTimeoutAction(smartConfig.HumanTakeoverTimeoutAction));
 
             var skillSession = new SmartSkillSession();
             var recentActions = new System.Collections.Generic.List<string>();
@@ -224,20 +243,24 @@ public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam
 
             if (result.Success)
             {
+                Notify.Event(NotificationEvent.SmartTaskEnd).Success($"AgentGI 完成：{result.Message}");
                 return SoloTaskResult.Success(result.Message);
             }
 
             if (result.Partial)
             {
+                Notify.Event(NotificationEvent.SmartTaskEnd).Success($"AgentGI 部分完成：{result.Message}");
                 return SoloTaskResult.Partial("agent_partial", $"[部分完成] {result.Message}");
             }
 
+            Notify.Event(NotificationEvent.SmartTaskEnd).Fail($"AgentGI 失败：{result.Message}");
             return SoloTaskResult.Failed(
                 result.TimedOut ? SoloTaskReasons.LimitReached : "agent_execution_failed",
                 result.Message);
         }
         finally
         {
+            autoEatLease?.Dispose();
             runLogger?.Dispose();
         }
     }

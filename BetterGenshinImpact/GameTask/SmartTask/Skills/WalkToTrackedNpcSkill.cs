@@ -106,6 +106,7 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
         var nextStallCheckMs = (double)StallCheckIntervalMs;
         var nextInteractOcrMs = 0d;
         Mat? prevThumb = null;
+        using var miniMapMotion = new MiniMapMotionDetector();
 
         try
         {
@@ -145,46 +146,55 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
                     }
                 }
 
-                // 3. 室内卡桌椅检测：仅在按住 W 前进时按 600ms 周期比较画面中央帧差
+                // 3. 室内卡桌椅检测：仅在按住 W 前进时按 600ms 周期检测停滞；
+                //    优先使用上游 MiniMapPairMatcher 的小地图 SIFT 位移（抗 NPC 走动与光影闪烁），无足够纹理时无损回退中央帧差
                 var elapsedMs = sw.Elapsed.TotalMilliseconds;
                 if (wDown && elapsedMs >= nextStallCheckMs)
                 {
                     nextStallCheckMs = elapsedMs + StallCheckIntervalMs;
                     var currThumb = ExtractMotionThumbnail(ra.SrcMat);
-                    if (prevThumb != null && currThumb != null)
+                    var mmSample = miniMapMotion.Update(ra);
+                    bool? isStalled = null;
+                    if (mmSample.Matched)
                     {
-                        var motion = ComputeFrameMotionScore(prevThumb, currThumb);
-                        if (motion < StallMotionThreshold)
-                        {
-                            stallTicks++;
-                            if (stallTicks >= StallTicksBeforeUnstuck)
-                            {
-                                stallTicks = 0;
-                                unstuckAttempts++;
-                                ReleaseW(ref wDown);
-                                prevThumb.Dispose();
-                                prevThumb = null;
+                        isStalled = mmSample.DisplacementPixels < MiniMapMotionDetector.StallDisplacementPixels;
+                    }
+                    else if (prevThumb != null && currThumb != null)
+                    {
+                        isStalled = ComputeFrameMotionScore(prevThumb, currThumb) < StallMotionThreshold;
+                    }
 
-                                if (unstuckAttempts > MaxUnstuckAttempts)
-                                {
-                                    currThumb.Dispose();
-                                    return new SmartToolResult(
-                                        false,
-                                        "stuck_obstacle",
-                                        $"多次绕障后画面仍停滞，可能被室内桌椅或吧台挡住。请查看最新截图，先用 move_character(direction=\"left\"或\"right\"/\"backward\", duration_ms=900) 绕开障碍再继续追踪。");
-                                }
-
-                                // 交替向左/右侧移并轻跳绕开桌椅或吧台拐角
-                                var sidestepKey = unstuckAttempts % 2 == 1 ? User32.VK.VK_A : User32.VK.VK_D;
-                                await PerformSidestepAsync(runtime, sidestepKey, ct).ConfigureAwait(false);
-                                currThumb.Dispose();
-                                continue;
-                            }
-                        }
-                        else
+                    if (isStalled == true)
+                    {
+                        stallTicks++;
+                        if (stallTicks >= StallTicksBeforeUnstuck)
                         {
                             stallTicks = 0;
+                            unstuckAttempts++;
+                            ReleaseW(ref wDown);
+                            prevThumb?.Dispose();
+                            prevThumb = null;
+                            miniMapMotion.Reset();
+
+                            if (unstuckAttempts > MaxUnstuckAttempts)
+                            {
+                                currThumb?.Dispose();
+                                return new SmartToolResult(
+                                    false,
+                                    "stuck_obstacle",
+                                    $"多次绕障后画面仍停滞，可能被室内桌椅或吧台挡住。请查看最新截图，先用 move_character(direction=\"left\"或\"right\"/\"backward\", duration_ms=900) 绕开障碍再继续追踪。");
+                            }
+
+                            // 交替向左/右侧移并轻跳绕开桌椅或吧台拐角
+                            var sidestepKey = unstuckAttempts % 2 == 1 ? User32.VK.VK_A : User32.VK.VK_D;
+                            await PerformSidestepAsync(runtime, sidestepKey, ct).ConfigureAwait(false);
+                            currThumb?.Dispose();
+                            continue;
                         }
+                    }
+                    else if (isStalled == false)
+                    {
+                        stallTicks = 0;
                     }
 
                     prevThumb?.Dispose();

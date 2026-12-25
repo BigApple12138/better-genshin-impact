@@ -233,6 +233,11 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             var dryFrames = 0;
             var compassBlindMs = 0d;
             const double maxCompassBlindMs = 3000d;
+            // 无大地图坐标时（室内/地下/未加载底图）复用上游 MiniMapPairMatcher 监测小地图 SIFT 位移防卡死
+            using var miniMapMotion = new MiniMapMotionDetector();
+            var miniMapStallAnchor = false;
+            var nextMiniMapMotionCheckMs = 0d;
+            const double miniMapMotionCheckIntervalMs = 600d;
             // F 交互限速：贴近后每帧都按 F 会反复开关对话/交互，限制最小间隔避免抖动
             var lastFPressMs = -1000d;
             // 战斗内短贴近受阻不应拉黑传送点（围栏小障碍），由调用方传 mark_teleport_blocked=false
@@ -376,6 +381,8 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             {
                                 case LocomotionSafetyGate.Verdict.Pause:
                                     ReleaseMovementKeys(ref wDown, ref shiftDown);
+                                    nextMotionCheckMs = elapsedMs + MotionCheckIntervalMs;
+                                    await runtime.Delay(LoopDelayMs, ct).ConfigureAwait(false);
                                     continue;
 
                                 case LocomotionSafetyGate.Verdict.Plunge:
@@ -430,6 +437,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                     finally
                                     {
                                         InputHub.Foreground.Keyboard.KeyUp(sideKey);
+                                        miniMapMotion.Reset();
                                     }
                                     TaskControl.Logger.LogInformation(
                                         "智能委托：安全门拦截（水={Water} 深渊={Void}），停步侧移改向（第 {Count} 次）",
@@ -473,6 +481,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
 
                     if (worldPos != null)
                     {
+                        miniMapStallAnchor = false;
                         lastWorldPos = worldPos;
                         session.LastPlayerPosition = worldPos;
                         if (anchorWorldPos == null)
@@ -485,6 +494,28 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             wStallMs = 0d;
                             lastUnstuckStallMs = 0d;
                             unstuckAttempts = 0;
+                        }
+                    }
+                    else if (wDown && elapsedMs >= nextMiniMapMotionCheckMs)
+                    {
+                        // 大地图定位失败时（如地下洞穴/室内/加载滞后）用相邻两帧小地图 SIFT 位移判断是否真实推进；
+                        // LivePerceptionBus 视觉与 OCR 均新鲜时 ra 为 null，此处按 600ms 间隔懒截一帧
+                        nextMiniMapMotionCheckMs = elapsedMs + miniMapMotionCheckIntervalMs;
+                        using var ownMmRa = ra == null ? runtime.CaptureToRectArea() : null;
+                        var mmSample = miniMapMotion.Update(ra ?? ownMmRa!);
+                        if (mmSample.Matched)
+                        {
+                            if (mmSample.DisplacementPixels >= MiniMapMotionDetector.ProgressDisplacementPixels)
+                            {
+                                miniMapStallAnchor = false;
+                                wStallMs = 0d;
+                                lastUnstuckStallMs = 0d;
+                                unstuckAttempts = 0;
+                            }
+                            else if (mmSample.DisplacementPixels < MiniMapMotionDetector.StallDisplacementPixels)
+                            {
+                                miniMapStallAnchor = true;
+                            }
                         }
                     }
 
@@ -593,17 +624,18 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                     finally
                                     {
                                         InputHub.Foreground.Keyboard.KeyUp(strafeKey);
+                                        miniMapMotion.Reset();
                                     }
                                 }
                             }
                         }
-                        else if (wDown && anchorWorldPos != null && wStallMs >= TerrainBlockedThresholdMs)
+                        else if (wDown && (anchorWorldPos != null || miniMapStallAnchor) && wStallMs >= TerrainBlockedThresholdMs)
                         {
-                            // 即使 OCR 未读到距离，只要持续按住 W 且小地图真实坐标连续 5.5 秒无有效位移，同样触发地形阻挡早停
+                            // 即使 OCR 未读到距离，只要持续按住 W 且小地图真实坐标或帧间 SIFT 位移连续 5.5 秒无有效推进，同样触发地形阻挡早停
                             var nextHint = BlockedHint();
                             var posNote = lastWorldPos != null
                                 ? $"当前坐标 ({lastWorldPos.X:0.#},{lastWorldPos.Y:0.#})"
-                                : "地图坐标停滞";
+                                : (miniMapStallAnchor ? "小地图画面位移停滞" : "地图坐标停滞");
                             return new SmartToolResult(false, "terrain_blocked",
                                 $"连续前进超过 5.5 秒地图坐标无有效移动（{posNote}），疑似被山崖、河流或障碍物阻挡，停止直线硬冲。{nextHint}");
                         }

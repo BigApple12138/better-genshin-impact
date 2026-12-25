@@ -81,6 +81,21 @@ public sealed class SmartSkillSession
     public string? LastTeleportId { get; set; }
 
     /// <summary>
+    /// 本次运行中最近一次成功切换的队伍名（不随切换委托清空，避免重复开关队伍界面）。
+    /// </summary>
+    public string? ActivePartyName { get; set; }
+
+    /// <summary>
+    /// 当前委托已做过自动选队的委托键，避免同一委托每片战斗都重复切队。
+    /// </summary>
+    public string? PartySwitchedForCommissionKey { get; set; }
+
+    /// <summary>
+    /// 当前委托自动传送七天神像复苏恢复的累计次数（防止无限送死循环）。
+    /// </summary>
+    public int StatueRecoverCount { get; set; }
+
+    /// <summary>
     /// 后台常驻实时感知总线（“眼睛”）；运行时由 <c>SmartDailyCommissionTask</c> 启动并注入，供技能零阻塞读取。
     /// </summary>
     public LivePerceptionBus? PerceptionBus { get; set; }
@@ -121,6 +136,8 @@ public sealed class SmartSkillSession
         ActiveCommissionTitle = string.Empty;
         ActiveCommissionKnowledge = null;
         ActivePlaybookSummary = string.Empty;
+        PartySwitchedForCommissionKey = null;
+        StatueRecoverCount = 0;
         ResetNavigationStateForNewCommission();
     }
 }
