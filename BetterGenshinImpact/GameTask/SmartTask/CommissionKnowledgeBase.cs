@@ -571,7 +571,8 @@ public sealed class CommissionKnowledgeBase
             CommissionCategory.Dialogue,
             "与提米对话、喂鸭子并回报",
             ["传送到蒙德城门桥头找提米对话", "前往桥下指定位置洒小麦喂鸭子", "返回与提米对话"],
-            "不要打死桥头鸽子或水里鸭子，以免触发额外分支。"),
+            "不要打死桥头鸽子或水里鸭子，以免触发额外分支。",
+            Aliases: ["与提米对话", "喂鸭子"]),
         new(
             "吞金和蓄财",
             CommissionCategory.Dialogue,

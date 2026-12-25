@@ -606,10 +606,11 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                 unstuckAttempts++;
                                 lastUnstuckStallMs = wStallMs;
                                 var isHighPlace = highPlaceNow;
-                                if (isHighPlace)
+                                if (isHighPlace && unstuckAttempts <= 1)
                                 {
-                                    // 高处目标的栏杆/矮墙：跳跃+保持前进翻越/攀爬登顶，而非侧移绕开
+                                    // 高处目标第 1 次停滞(2.2s)跳跃翻越栏杆/台阶；第 2 次(4.4s)仍卡住（如卡矮石）在 5.5s 早停前转侧移绕障
                                     InputHub.Foreground.SimulateAction(GIActions.Jump);
+                                    miniMapMotion.Reset();
                                 }
                                 else
                                 {

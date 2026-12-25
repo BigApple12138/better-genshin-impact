@@ -72,7 +72,7 @@ public sealed class AutoFightSkill : ISmartSkill
 
     /// <inheritdoc />
     public string Description =>
-        "大世界感知闭环自动战斗：自动开启持续索敌与旋转找怪，过远时先贴近目标，战中无进度或残余远处目标时自动跟进；参数 seconds 为总超时秒数（10~120，默认 50）。结果码：ok / too_far / reposition_needed / strategy_missing / timeout / failed。";
+        "大世界感知闭环自动战斗：自动开启持续索敌与旋转找怪，过远时先贴近目标（眼前已有近身敌人血条时自动豁免距离门控立刻清怪），战中无进度时自动跟进；参数 seconds 为总超时秒数（10~120，默认 50）、ignore_distance_gate（可选布尔，默认 false）。结果码：ok / progressed / too_far / reposition_needed / strategy_missing / timeout / failed。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
@@ -87,6 +87,7 @@ public sealed class AutoFightSkill : ISmartSkill
         ArgumentNullException.ThrowIfNull(session);
 
         var totalSeconds = SmartArgumentReader.Int(args, "seconds", MinSeconds, MaxSeconds, DefaultSeconds);
+        var ignoreDistanceGate = SmartArgumentReader.Bool(args, "ignore_distance_gate", false);
         var tracker = new TrackerReader();
         // 贴近耗时计入本次 auto_fight 总预算，避免 3 次贴近把总时长拉长十几秒
         var totalWatch = Stopwatch.StartNew();
@@ -95,53 +96,70 @@ public sealed class AutoFightSkill : ISmartSkill
         {
             ct.ThrowIfCancellationRequested();
 
-            // 1. 战前距离门控：距离目标过远时先自动冲刺贴近，避免 20~25m 外原地把全队技能全交完；
-            //    气球/护送/拆塔挑战需要贴身（≤8m）才能命中移动目标，最多自动贴近 3 次（每次 4 秒）
+            // 1. 战前距离门控：若眼前已出现近身敌人血条（如路边 Lv.100 怪贴脸袭扰），或显式传 ignore_distance_gate，
+            //    则直接豁免任务距离门控立刻清怪，防止被拒战挨打减员
             var preTracker = ReadTrackerSafe(runtime, tracker, session);
-            var needsCloseApproach = NeedsMarkerDrivenApproach(preTracker, session.ActiveCommissionKnowledge);
+            var closeEnemyVisible = HasCloseEnemyInFrame(runtime, session);
+            var skipDistanceGate = ShouldSkipDistanceGate(ignoreDistanceGate, closeEnemyVisible);
+            var needsCloseApproach = !skipDistanceGate && NeedsMarkerDrivenApproach(preTracker, session.ActiveCommissionKnowledge);
             var markerVisible = preTracker?.MarkerXNormalized != null;
             var approachThreshold = needsCloseApproach ? CloseApproachDistanceMeters : DefaultApproachDistanceMeters;
             var sliceSeconds = needsCloseApproach ? CloseApproachSliceSeconds : DefaultSliceSeconds;
-            var approachAttempts = 0;
-            while (approachAttempts < 3
-                   && totalWatch.Elapsed.TotalSeconds < totalSeconds - 4
-                   && (ShouldPreApproach(preTracker?.DistanceMeters, approachThreshold)
-                       || (needsCloseApproach && preTracker?.DistanceMeters == null)))
-            {
-                approachAttempts++;
-                TaskControl.Logger.LogInformation(
-                    "智能委托：开战前贴近目标（距离 {Dist}，标记可见={Marker}，第 {Count} 次，阈值 {Threshold:0.#}m）",
-                    preTracker?.DistanceMeters is { } dist ? $"{dist:0.#}m" : "未知",
-                    markerVisible,
-                    approachAttempts,
-                    approachThreshold);
-                var approachResult = await new WalkTowardObjectiveSkill().ExecuteAsync(
-                    runtime,
-                    config,
-                    session,
-                    new JObject { ["seconds"] = 4, ["sprint"] = true, ["stop_on_f"] = false, ["mark_teleport_blocked"] = false },
-                    ct).ConfigureAwait(false);
 
-                if (approachResult.Code == "terrain_blocked")
+            if (skipDistanceGate)
+            {
+                TaskControl.Logger.LogInformation("智能任务：检测到眼前已有近身敌人血条（或显式豁免），跳过任务距离门控立即开战");
+            }
+            else
+            {
+                var approachAttempts = 0;
+                while (approachAttempts < 3
+                       && totalWatch.Elapsed.TotalSeconds < totalSeconds - 4
+                       && (ShouldPreApproach(preTracker?.DistanceMeters, approachThreshold)
+                           || (needsCloseApproach && preTracker?.DistanceMeters == null)))
                 {
-                    return new SmartToolResult(false, "too_far",
-                        $"目标距离过远且靠近途中地形受阻：{approachResult.Message}");
+                    approachAttempts++;
+                    TaskControl.Logger.LogInformation(
+                        "智能委托：开战前贴近目标（距离 {Dist}，标记可见={Marker}，第 {Count} 次，阈值 {Threshold:0.#}m）",
+                        preTracker?.DistanceMeters is { } dist ? $"{dist:0.#}m" : "未知",
+                        markerVisible,
+                        approachAttempts,
+                        approachThreshold);
+                    var approachResult = await new WalkTowardObjectiveSkill().ExecuteAsync(
+                        runtime,
+                        config,
+                        session,
+                        new JObject { ["seconds"] = 4, ["sprint"] = true, ["stop_on_f"] = false, ["mark_teleport_blocked"] = false },
+                        ct).ConfigureAwait(false);
+
+                    if (approachResult.Code == "terrain_blocked")
+                    {
+                        return new SmartToolResult(false, "too_far",
+                            $"目标距离过远且靠近途中地形受阻：{approachResult.Message}");
+                    }
+
+                    await Task.Delay(300, ct).ConfigureAwait(false);
+                    if (HasCloseEnemyInFrame(runtime, session))
+                    {
+                        skipDistanceGate = true;
+                        TaskControl.Logger.LogInformation("智能任务：贴近途中发现近身敌人血条，提前结束贴近并立即开战");
+                        break;
+                    }
+
+                    preTracker = ReadTrackerSafe(runtime, tracker, session);
+                    needsCloseApproach = needsCloseApproach || NeedsMarkerDrivenApproach(preTracker, session.ActiveCommissionKnowledge);
+                    markerVisible = preTracker?.MarkerXNormalized != null;
+                    approachThreshold = needsCloseApproach ? CloseApproachDistanceMeters : DefaultApproachDistanceMeters;
+                    sliceSeconds = needsCloseApproach ? CloseApproachSliceSeconds : DefaultSliceSeconds;
                 }
 
-                await Task.Delay(300, ct).ConfigureAwait(false);
-                preTracker = ReadTrackerSafe(runtime, tracker, session);
-                needsCloseApproach = needsCloseApproach || NeedsMarkerDrivenApproach(preTracker, session.ActiveCommissionKnowledge);
-                markerVisible = preTracker?.MarkerXNormalized != null;
-                approachThreshold = needsCloseApproach ? CloseApproachDistanceMeters : DefaultApproachDistanceMeters;
-                sliceSeconds = needsCloseApproach ? CloseApproachSliceSeconds : DefaultSliceSeconds;
-            }
-
-            // 若贴近后仍明显超过阈值，说明中间距离还很长，先交回导航而不是原地空挥技能
-            var maxEngageDistance = needsCloseApproach ? approachThreshold + 4.0 : 24.0;
-            if (preTracker?.DistanceMeters is { } distAfter && distAfter > maxEngageDistance)
-            {
-                return new SmartToolResult(false, "too_far",
-                    $"靠近后距目标仍有 {distAfter:0.#}m（阈值 {approachThreshold:0.#}m），暂不原地交技能，请先继续移动或贴近目标");
+                // 若贴近后仍明显超过阈值且眼前无近身敌人，说明中间距离还很长，先交回导航而不是原地空挥技能
+                var maxEngageDistance = needsCloseApproach ? approachThreshold + 4.0 : 24.0;
+                if (!skipDistanceGate && preTracker?.DistanceMeters is { } distAfter && distAfter > maxEngageDistance)
+                {
+                    return new SmartToolResult(false, "too_far",
+                        $"靠近后距目标仍有 {distAfter:0.#}m（阈值 {approachThreshold:0.#}m），暂不原地交技能，请先继续移动或贴近目标");
+                }
             }
 
             // 1.5 配队敏感委托（狂风之核/高台哨塔/气球/元素法师等）战前自动选队一次，失败仅记日志不阻塞战斗
@@ -541,6 +559,46 @@ public sealed class AutoFightSkill : ISmartSkill
 
         taskHint = $"每日委托战斗：{commissionTitle?.Trim()}（追踪：{trackerText?.Trim()}；涉及「{hit}」，请优先选择擅长应对该目标的队伍）";
         return true;
+    }
+
+    /// <summary>
+    /// 判断战前是否应豁免任务距离门控直接开战（显式指定或眼前已出现近身敌人血条）。
+    /// </summary>
+    internal static bool ShouldSkipDistanceGate(bool ignoreDistanceGate, bool closeEnemyVisible)
+        => ignoreDistanceGate || closeEnemyVisible;
+
+    /// <summary>
+    /// 检测当前画面是否已有近身敌人血条（优先读取后台 10Hz 感知总线零耗时快照，否则单帧检测）。
+    /// </summary>
+    private static bool HasCloseEnemyInFrame(GameRuntime runtime, SmartSkillSession session)
+    {
+        var live = session.PerceptionBus?.Latest;
+        if (live != null
+            && live.UiState == SmartUiState.MainUi
+            && live.IsVisionFresh(TimeSpan.FromMilliseconds(450))
+            && live.EnemyVisible)
+        {
+            return true;
+        }
+
+        try
+        {
+            using var ra = runtime.CaptureToRectArea();
+            if (!Bv.IsInMainUi(ra))
+            {
+                return false;
+            }
+
+            var scale = runtime.SystemInfo.AssetScale;
+            var bars = AvatarRecognition.FindBloodBars(runtime, ra, updateLegendaryTracker: false);
+            return bars.Any(b => b.x > (int)(200 * scale)
+                                 && b.width >= 15 && b.width <= 260
+                                 && b.height >= 3 && b.height <= 40);
+        }
+        catch (Exception e) when (e is not OperationCanceledException and not NormalEndException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

@@ -31,12 +31,17 @@ public sealed class SmartStoryQuestParam
     /// <summary>
     /// 本次运行允许的最大步数。
     /// </summary>
-    public int MaxSteps { get; set; } = 120;
+    public int MaxSteps { get; set; } = 200;
 
     /// <summary>
     /// 本次运行允许的最长分钟数（0 表示不限）。
     /// </summary>
-    public int MaxMinutes { get; set; } = 60;
+    public int MaxMinutes { get; set; } = 120;
+
+    /// <summary>
+    /// 一章/一幕完成后是否自动按 J 切换下一章继续全托管推进（留 null 沿用全局配置）。
+    /// </summary>
+    public bool? ContinueNextChapter { get; set; }
 }
 
 /// <summary>
@@ -107,11 +112,14 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
 
         ct.ThrowIfCancellationRequested();
 
+        var continueNextChapter = param?.ContinueNextChapter ?? smartConfig.ContinueNextStoryChapter;
         var goal = string.IsNullOrWhiteSpace(param?.GoalHint)
-            ? "全托管推进当前左侧追踪的魔神/传说/世界任务（自动跑图、调时间、过场等待、对话与战斗）"
+            ? (continueNextChapter
+                ? "全托管连续推进主线/世界任务：当前章完成后自动按 J 切换并继续推进下一章/下一幕，直到无可推进章节"
+                : "全托管推进当前左侧追踪的魔神/传说/世界任务（自动跑图、调时间、过场等待、对话与战斗）")
             : param.GoalHint.Trim();
-        var maxSteps = Math.Clamp(param?.MaxSteps ?? 120, 10, 300);
-        var maxMinutes = Math.Max(0, param?.MaxMinutes ?? 60);
+        var maxSteps = Math.Clamp(param?.MaxSteps ?? 200, 10, 400);
+        var maxMinutes = Math.Max(0, param?.MaxMinutes ?? 120);
         var timeout = TimeSpan.FromSeconds(Math.Clamp(smartConfig.LlmTimeoutSeconds, 5, 120));
 
         var skillSession = new SmartSkillSession
@@ -133,7 +141,7 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
             var allowedTools = skills.Keys
                 .Concat([SmartAgentToolkit.ToolUpdatePlan, SmartAgentRuntime.ToolFinishTask])
                 .ToHashSet(StringComparer.Ordinal);
-            var systemPrompt = SmartStoryPrompt.BuildSystemPrompt(skills.Values, registry, smartConfig.EnableHumanTakeover);
+            var systemPrompt = SmartStoryPrompt.BuildSystemPrompt(skills.Values, registry, smartConfig.EnableHumanTakeover, continueNextChapter);
 
             perceptionBus = new LivePerceptionBus(_runtime, _config, skillSession, TaskControl.Logger);
             skillSession.PerceptionBus = perceptionBus;
@@ -190,6 +198,8 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
             var consecutiveDialogueReflexes = 0;
             var consecutiveInteractReflexes = 0;
             string? lastReflexAdjustedKey = null;
+            string? lastExecutedTool = null;
+            string? lastExecutedKey = null;
             var recentActions = new List<string>();
             var lastTier = SmartModelTier.Planner;
             SmartToolResult? lastToolResult = null;
@@ -258,7 +268,9 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
                             out var reflexDecision,
                             out var reflexReason,
                             consecutiveDialogueReflexes,
-                            consecutiveInteractReflexes)
+                            consecutiveInteractReflexes,
+                            lastExecutedTool,
+                            lastExecutedKey)
                         && reflexDecision != null)
                     {
                         if (string.Equals(reflexDecision.Tool, "wait", StringComparison.Ordinal))
@@ -353,12 +365,16 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
                 },
                 execute: async (decision, token) =>
                 {
+                    lastExecutedTool = decision.Tool;
+                    lastExecutedKey = string.Equals(decision.Tool, "press_key", StringComparison.Ordinal)
+                        ? SmartArgumentReader.String(decision.Args, "key")
+                        : null;
                     if (!skills.TryGetValue(decision.Tool, out var skill))
                     {
                         return new SmartToolResult(false, "unknown_tool", $"未注册技能：{decision.Tool}");
                     }
 
-                    // 除等待、查攻略、接管与列视频外，操作游戏前均先检查前台与阵亡复苏自愈
+                    // 除等待、查攻略与请求人工接管外，操作游戏前均先检查前台与阵亡复苏自愈
                     var requiresGameInput = decision.Tool is not ("wait" or "fetch_quest_playbook" or "request_human_takeover");
                     if (requiresGameInput)
                     {
@@ -471,6 +487,30 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
     }
 
     /// <summary>
+    /// 判断上一步工具是否属于打开/操作菜单或页面类动作（此类操作后短暂 Unknown 是菜单加载，不应触发过场等待快反射）。
+    /// </summary>
+    internal static bool IsMenuActionTool(string? toolName, string? key)
+    {
+        if (string.IsNullOrWhiteSpace(toolName))
+        {
+            return false;
+        }
+
+        if (toolName is "click_point" or "scroll" or "drag_point")
+        {
+            return true;
+        }
+
+        if (string.Equals(toolName, "press_key", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(key))
+        {
+            // 与 PressKeySkill 白名单对齐，避免把菜单/界面快捷键后的 Unknown 误判为过场动画
+            return key.Trim().ToUpperInvariant() is "J" or "M" or "ESCAPE" or "ESC" or "V" or "T";
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// 确定性快反射决策：上步成功时直接处理高确定性的对话、过场等待、调时间与近距 NPC 对话交互，减少冗余 LLM 调用。
     /// </summary>
     internal static bool TryBuildReflexDecision(
@@ -482,7 +522,9 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
         out SmartDecision? decision,
         out string reason,
         int consecutiveDialogueReflexes = 0,
-        int consecutiveInteractReflexes = 0)
+        int consecutiveInteractReflexes = 0,
+        string? lastToolName = null,
+        string? lastToolKey = null)
     {
         decision = null;
         reason = string.Empty;
@@ -502,10 +544,12 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
             return true;
         }
 
-        // 2. 过场/黑屏转场：最多连续耐心等待 3 次
-        if (obs.UiState == SmartUiState.Unknown && consecutiveCutsceneWaits < 3)
+        // 2. 过场/黑屏转场：最多连续耐心等待 3 次（每次 20s）；上一步刚操作菜单/按键开页面时豁免，直接交回大脑看图
+        if (obs.UiState == SmartUiState.Unknown
+            && consecutiveCutsceneWaits < 3
+            && !IsMenuActionTool(lastToolName, lastToolKey))
         {
-            decision = new SmartDecision("wait", new JObject { ["wait_cutscene"] = true, ["seconds"] = 35 }, "疑似过场或黑屏转场，耐心等待恢复");
+            decision = new SmartDecision("wait", new JObject { ["wait_cutscene"] = true, ["seconds"] = 20 }, "疑似过场或黑屏转场，耐心等待恢复");
             reason = $"疑似过场或黑屏转场（第 {consecutiveCutsceneWaits + 1}/3 次）";
             return true;
         }

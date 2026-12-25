@@ -18,11 +18,13 @@ public static class SmartStoryPrompt
     /// <param name="skills">本次运行挂载的全部技能。</param>
     /// <param name="registry">原生独立任务注册表（用于列举 `run_solo_task` 目录）。</param>
     /// <param name="enableHumanTakeover">是否开启人工接管。</param>
+    /// <param name="continueNextChapter">完成后是否自动按 J 切换下一章/下一幕继续推进。</param>
     /// <returns>完整系统提示词。</returns>
     public static string BuildSystemPrompt(
         IEnumerable<ISmartSkill> skills,
         SoloTaskRegistry? registry,
-        bool enableHumanTakeover)
+        bool enableHumanTakeover,
+        bool continueNextChapter = true)
     {
         ArgumentNullException.ThrowIfNull(skills);
 
@@ -45,7 +47,14 @@ public static class SmartStoryPrompt
             sb.AppendLine("9. 遇到专属 QTE 机关、极复杂多层迷宫或连续卡死脱困失败时，立刻调用 request_human_takeover(reason=\"中文说明\") 通知玩家手机带图接管，不要原地无限重试。");
         }
 
-        sb.AppendLine("10. 当左侧追踪目标已完成/任务消失、弹出任务完成横幅或达成用户设定目标时，调用 finish_task(status=\"completed\", summary=\"中文总结\")。");
+        if (continueNextChapter)
+        {
+            sb.AppendLine("10. 【跨章节自动连推】看到“任务完成”横幅、左侧追踪栏变空、或左侧刷出蓝色随机「突发事件」（如“张牙舞爪的恶党”等与主线无关事件）时，严禁直接 finish_task！必须先按 J 打开任务列表，优先在顶部「魔神任务」分组中选中最上方未锁定/未完成的下一幕（例如第四章完选间章或第五章），先用 ocr_screen 定位右下角「追踪目标」再 click_point 点击（兜底归一化坐标 0~1000 约 x=870, y=940），返回主界面并 update_plan 继续推进；若连续 2 次按 J 仍确认列表中无任何可继续推进的下一章（或全部被前置条件锁定），立即调用 finish_task(status=\"completed\", summary=\"汇总本轮连续完成的章节\")，不要无限按 J 空转。");
+        }
+        else
+        {
+            sb.AppendLine("10. 当左侧追踪目标已完成/任务消失、弹出任务完成横幅或达成用户设定目标时，调用 finish_task(status=\"completed\", summary=\"中文总结\")。");
+        }
         sb.AppendLine();
         sb.AppendLine("【可用技能工具】");
         foreach (var skill in skills)

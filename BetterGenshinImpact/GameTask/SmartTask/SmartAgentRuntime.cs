@@ -276,6 +276,12 @@ public sealed class SmartAgentRuntime
                     else if (result.Success)
                     {
                         stepsWithoutProgress = 0;
+                        // 仅对导航赶路（walk_toward_objective）的 progressed 重置重复拦截，避免削弱战斗/其他工具的死循环保护
+                        if (string.Equals(decision.Tool, "walk_toward_objective", StringComparison.Ordinal)
+                            && string.Equals(result.Code, "progressed", StringComparison.Ordinal))
+                        {
+                            guard.Reset();
+                        }
                     }
                     else
                     {

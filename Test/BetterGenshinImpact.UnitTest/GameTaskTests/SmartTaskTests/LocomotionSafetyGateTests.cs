@@ -180,4 +180,34 @@ public sealed class LocomotionSafetyGateTests
         new Mat(bothSides, right).SetTo(new Scalar(180, 120, 60));
         Assert.True(LocomotionSafetyGate.IsSurroundedByWater(bothSides));
     }
+
+    /// <summary>回归 009.jpg 蒙德夜晚青石板桥面（仅单侧反光偏蓝）不应误判为水面；022.jpg 真实果酒湖应准确报水。</summary>
+    [Fact]
+    public void ProbeForward_NightBridgeStoneNotWater_RealLakeIsWater()
+    {
+        int h = 720, w = 1280;
+        int y0 = (int)(h * 0.86), y1 = (int)(h * 0.98);
+        var left = new Rect((int)(w * 0.08), y0, (int)(w * 0.22), y1 - y0);
+        var right = new Rect((int)(w * 0.70), y0, (int)(w * 0.22), y1 - y0);
+
+        // 009.jpg 蒙德桥面：左 BGR=(106,96,49)，右 BGR=(168,119,58)
+        using var bridge = new Mat(h, w, MatType.CV_8UC3, new Scalar(80, 80, 60));
+        new Mat(bridge, left).SetTo(new Scalar(106, 96, 49));
+        new Mat(bridge, right).SetTo(new Scalar(168, 119, 58));
+        var (bridgeWater, _) = LocomotionSafetyGate.ProbeForward(bridge);
+        Assert.False(bridgeWater);
+
+        // 022.jpg 果酒湖：双侧深水 BGR=(169,139,21)
+        using var lake = new Mat(h, w, MatType.CV_8UC3, new Scalar(80, 80, 60));
+        new Mat(lake, left).SetTo(new Scalar(169, 139, 21));
+        new Mat(lake, right).SetTo(new Scalar(169, 139, 22));
+        var (lakeWater, _) = LocomotionSafetyGate.ProbeForward(lake);
+        Assert.True(lakeWater);
+
+        // 单侧高置信度深水仍应拦截
+        using var sideDeep = new Mat(h, w, MatType.CV_8UC3, new Scalar(40, 80, 40));
+        new Mat(sideDeep, right).SetTo(new Scalar(169, 139, 21));
+        var (sideDeepWater, _) = LocomotionSafetyGate.ProbeForward(sideDeep);
+        Assert.True(sideDeepWater);
+    }
 }

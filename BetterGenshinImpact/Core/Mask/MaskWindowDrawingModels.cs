@@ -115,6 +115,11 @@ public readonly record struct MaskWindowDrawingTextRange(int Start, int Length);
 public readonly record struct MaskWindowDrawingStroke(Color Color, double Thickness = 2)
 {
     /// <summary>
+    /// 串行化读取共享 System.Drawing.Pen（如 Pens.Lime / DrawOnWindowPen），防止后台感知线程与主任务线程并发触发 GDI+ 异常。
+    /// </summary>
+    private static readonly object PenReadLock = new();
+
+    /// <summary>
     /// 兼容业务代码里现有的 System.Drawing.Pen（如 Pens.Lime、识别对象的 DrawOnWindowPen）
     /// </summary>
     public static MaskWindowDrawingStroke? FromPen(System.Drawing.Pen? pen)
@@ -124,8 +129,18 @@ public readonly record struct MaskWindowDrawingStroke(Color Color, double Thickn
             return null;
         }
 
-        var c = pen.Color;
-        return new MaskWindowDrawingStroke(Color.FromArgb(c.A, c.R, c.G, c.B), pen.Width);
+        lock (PenReadLock)
+        {
+            try
+            {
+                var c = pen.Color;
+                return new MaskWindowDrawingStroke(Color.FromArgb(c.A, c.R, c.G, c.B), pen.Width);
+            }
+            catch (Exception ex) when (ex is ArgumentException or ObjectDisposedException or InvalidOperationException)
+            {
+                return null;
+            }
+        }
     }
 }
 

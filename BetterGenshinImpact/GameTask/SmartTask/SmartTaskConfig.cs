@@ -105,6 +105,12 @@ public partial class SmartTaskConfig : ObservableObject
     private bool _enableAutoPartySwitch = true;
 
     /// <summary>
+    /// 智能主线/世界任务完成一章后，是否自动按 J 切换并继续推进下一章/下一幕。
+    /// </summary>
+    [ObservableProperty]
+    private bool _continueNextStoryChapter = true;
+
+    /// <summary>
     /// 将配置的接管超时动作文本解析为枚举值；"abort" 返回 <see cref="SmartTakeoverResolution.Abort"/>，其余默认跳过。
     /// </summary>
     /// <param name="action">配置字符串。</param>

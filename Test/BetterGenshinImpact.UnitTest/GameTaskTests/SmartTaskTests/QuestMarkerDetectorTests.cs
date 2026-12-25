@@ -119,6 +119,27 @@ public sealed class QuestMarkerDetectorTests
     }
 
     [Fact]
+    public void DetectPixelCenter_DistantLowSatMarkerAndNearMinimapEdge_IsDetected()
+    {
+        // 复现 027.jpg：x=0.20, y=0.25 位于收紧前 0.24x0.28 小地图屏蔽误杀区内，且白昼远距低饱和(S≈48,V≈160)
+        using var frame = CreateFrame();
+        var lowSatPurple = new Scalar(160, 130, 142); // BGR → HSV≈(132,48,160)
+        var points = new[]
+        {
+            new Point(256, 180 - 14),
+            new Point(256 + 14, 180),
+            new Point(256, 180 + 14),
+            new Point(256 - 14, 180)
+        };
+        Cv2.FillPoly(frame, [points], lowSatPurple, LineTypes.AntiAlias);
+
+        var center = QuestMarkerDetector.DetectPixelCenter(frame);
+        Assert.NotNull(center);
+        Assert.InRange(center!.Value.X, 254, 258);
+        Assert.InRange(center.Value.Y, 178, 182);
+    }
+
+    [Fact]
     public void DetectPixelCenter_CircularPurpleIconInPlayArea_IsRejectedByMaxFillRatio()
     {
         // 尺寸合法但填充率接近圆形（≈0.785 > 0.68）的紫色圆斑应被拒绝

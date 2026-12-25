@@ -87,6 +87,69 @@ public sealed class StoryStageAndVideoCompilerTests
         // 上步失败立即交回强规划 LLM
         Assert.False(SmartStoryQuestTask.TryBuildReflexDecision(
             talkObs, StoryStageAnalyzer.Analyze(null), null, lastToolFailed: true, 0, out _, out _));
+
+        // 菜单类动作（按 J / click_point）后遇到 Unknown 不应误触发过场等待
+        Assert.False(SmartStoryQuestTask.TryBuildReflexDecision(
+            unknownObs, StoryStageAnalyzer.Analyze(null), null, false, 0, out _, out _,
+            lastToolName: "press_key", lastToolKey: "J"));
+        Assert.False(SmartStoryQuestTask.TryBuildReflexDecision(
+            unknownObs, StoryStageAnalyzer.Analyze(null), null, false, 0, out _, out _,
+            lastToolName: "click_point", lastToolKey: null));
+        Assert.True(SmartStoryQuestTask.TryBuildReflexDecision(
+            unknownObs, StoryStageAnalyzer.Analyze(null), null, false, 0, out var dCutscene, out _,
+            lastToolName: "move_character", lastToolKey: null));
+        Assert.Equal("wait", dCutscene!.Tool);
+        Assert.Equal(20, dCutscene.Args.Value<int>("seconds"));
+    }
+
+    [Fact]
+    public void AutoFightAndPrompt_SupportCloseEnemyGateOverrideAndChapterContinuation()
+    {
+        Assert.True(BetterGenshinImpact.GameTask.SmartTask.Skills.AutoFightSkill.ShouldSkipDistanceGate(false, true));
+        Assert.True(BetterGenshinImpact.GameTask.SmartTask.Skills.AutoFightSkill.ShouldSkipDistanceGate(true, false));
+        Assert.False(BetterGenshinImpact.GameTask.SmartTask.Skills.AutoFightSkill.ShouldSkipDistanceGate(false, false));
+
+        var skills = SmartStoryQuestTask.BuildStorySkills(null, new SmartHumanTakeoverHub());
+        var prompt = SmartStoryPrompt.BuildSystemPrompt(skills.Values, null, enableHumanTakeover: true, continueNextChapter: true);
+        Assert.Contains("按 J 打开任务列表", prompt);
+        Assert.Contains("突发事件", prompt);
+        Assert.Contains("跨章节自动连推", prompt);
+    }
+
+    [Fact]
+    public async Task SmartAgentRuntime_DoesNotSuppressRepeatedProgressedWalks()
+    {
+        var profile = new SmartAgentProfile(
+            ProfileId: "test_progressed",
+            Goal: "赶路测试",
+            SystemPrompt: "",
+            AllowedTools: ["walk_toward_objective", "finish_task"],
+            MaxSteps: 8,
+            EnableHumanTakeover: false);
+        var runtime = new SmartAgentRuntime(profile, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, new SmartHumanTakeoverHub());
+        var executed = 0;
+        var result = await runtime.RunAsync(
+            decide: (step, _, _, _) =>
+            {
+                if (step < 4)
+                {
+                    return Task.FromResult<(SmartDecision?, string?, string?)>(
+                        (new SmartDecision("walk_toward_objective", new Newtonsoft.Json.Linq.JObject { ["seconds"] = 10, ["sprint"] = true }, "推进"), "ok", null));
+                }
+
+                return Task.FromResult<(SmartDecision?, string?, string?)>(
+                    (new SmartDecision("finish_task", new Newtonsoft.Json.Linq.JObject { ["status"] = "completed", ["summary"] = "done" }, "完成"), "done", null));
+            },
+            execute: (_, _) =>
+            {
+                executed++;
+                return Task.FromResult(new SmartToolResult(true, "progressed", "距离缩短"));
+            },
+            log: null,
+            ct: CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal(4, executed);
     }
 
     [Fact]

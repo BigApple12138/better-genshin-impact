@@ -134,6 +134,7 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
                     <TextBlock Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" Text="服务商 (Provider)" />
@@ -203,21 +204,32 @@
                                      IsChecked="{Binding ViewModel.Config.SmartTaskConfig.EnableAutoEatInSmartTask, Mode=TwoWay}" />
 
                     <TextBlock Grid.Row="9" Grid.Column="0" VerticalAlignment="Center" Text="允许按需自动切队" />
-                    <ui:ToggleSwitch Grid.Row="9" Grid.Column="1" Margin="0,0,0,10"
+                    <ui:ToggleSwitch Grid.Row="9" Grid.Column="1" Margin="0,0,0,8"
                                      IsChecked="{Binding ViewModel.Config.SmartTaskConfig.EnableAutoPartySwitch, Mode=TwoWay}" />
 
-                    <StackPanel Grid.Row="10" Grid.Column="1" Orientation="Horizontal">
-                        <ui:Button Appearance="Primary"
+                    <TextBlock Grid.Row="10" Grid.Column="0" VerticalAlignment="Center" Text="主线自动连推下一章" />
+                    <ui:ToggleSwitch Grid.Row="10" Grid.Column="1" Margin="0,0,0,10"
+                                     ToolTip="一章或一幕主线完成后自动按 J 选择下一章继续全托管推进，不再中途停下。"
+                                     IsChecked="{Binding ViewModel.Config.SmartTaskConfig.ContinueNextStoryChapter, Mode=TwoWay}" />
+
+                    <Grid Grid.Row="11" Grid.Column="1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <ui:Button Grid.Column="0"
+                                   Appearance="Primary"
                                    Command="{Binding ViewModel.SaveConfigCommand}"
                                    Content="保存并校验配置"
                                    Icon="{ui:SymbolIcon Save24}" />
-                        <TextBlock Margin="12,0,0,0"
+                        <TextBlock Grid.Column="1"
+                                   Margin="12,0,0,0"
                                    VerticalAlignment="Center"
                                    FontSize="12"
                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                                    Text="{Binding ViewModel.ModelFetchStatusText, Mode=OneWay}"
                                    TextWrapping="Wrap" />
-                    </StackPanel>
+                    </Grid>
                 </Grid>
             </ui:CardExpander>
 

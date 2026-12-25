@@ -11,6 +11,7 @@ using BetterGenshinImpact.Core.Recognition.OpenCv;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoPathing;
+using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoTrackPath;
 using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
 using BetterGenshinImpact.GameTask.Common;
@@ -478,6 +479,44 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
     }
 
     /// <summary>
+    /// 生成供本地委托路径匹配的去重候选标题序列：依次尝试当前活跃标题、知识库反推标题，
+    /// 以及活跃标题为空时今日委托列表中的全部候选标题（不直接投入整句追踪文案，配合 250 坐标容差防止误命中）。
+    /// </summary>
+    internal static IReadOnlyList<string> BuildPathMatchTitles(
+        string? activeTitle,
+        string? trackerText,
+        CommissionList? lastCommissions)
+    {
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        void AddUnique(string? title)
+        {
+            var trimmed = title?.Trim();
+            if (!string.IsNullOrEmpty(trimmed) && seen.Add(trimmed))
+            {
+                list.Add(trimmed);
+            }
+        }
+
+        AddUnique(activeTitle);
+        var knowledge = CommissionKnowledgeBase.FindBestMatch(CommissionKnowledgeBase.BuiltinEntries, trackerText);
+        if (knowledge != null)
+        {
+            AddUnique(knowledge.Title);
+        }
+
+        if (string.IsNullOrWhiteSpace(activeTitle) && lastCommissions?.Entries != null)
+        {
+            foreach (var entry in lastCommissions.Entries)
+            {
+                AddUnique(entry.Name);
+            }
+        }
+
+        return list;
+    }
+
+    /// <summary>
     /// 尝试按委托标题与坐标匹配本地路径并交由原生 <see cref="PathExecutor"/> 执行；未命中或未完成返回 null。
     /// </summary>
     private static async Task<SmartToolResult?> TryRunMatchedPathAsync(
@@ -488,29 +527,44 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         Point2f matchPos,
         CancellationToken ct)
     {
-        // 标题为空（未走 track_commission）时用追踪栏文本兜底；再经知识库别名把
-        // 目标文本（如"与鲁道夫对话"）解析为委托名（惊喜大礼），命中社区城市路径
-        var pathTitle = !string.IsNullOrWhiteSpace(session.ActiveCommissionTitle)
-            ? session.ActiveCommissionTitle
-            : initialTrackerText;
-        if (string.IsNullOrWhiteSpace(session.ActiveCommissionTitle))
+        // 按优先级依次尝试活跃标题、知识库别名反推标题与今日候选委托名；
+        // 全为空时保留纯坐标（35 单位容差）精确匹配兜底
+        PathingTask? matchedPath = null;
+        string? matchedByTitle = null;
+        var titles = BuildPathMatchTitles(session.ActiveCommissionTitle, initialTrackerText, session.LastCommissions);
+        foreach (var candidateTitle in titles)
         {
-            var knowledge = CommissionKnowledgeBase.FindBestMatch(
-                CommissionKnowledgeBase.BuiltinEntries, initialTrackerText);
-            if (knowledge != null)
+            matchedPath = CommissionPathMatcher.FindMatchingTask(
+                candidateTitle,
+                matchPos,
+                nameof(MapTypes.Teyvat),
+                excludeFilePaths: session.FailedPathFiles);
+            if (matchedPath != null)
             {
-                pathTitle = knowledge.Title;
+                matchedByTitle = candidateTitle;
+                break;
             }
         }
 
-        var matchedPath = CommissionPathMatcher.FindMatchingTask(
-            pathTitle,
-            matchPos,
-            nameof(MapTypes.Teyvat),
-            excludeFilePaths: session.FailedPathFiles);
+        if (matchedPath == null && titles.Count == 0)
+        {
+            matchedPath = CommissionPathMatcher.FindMatchingTask(
+                null,
+                matchPos,
+                nameof(MapTypes.Teyvat),
+                excludeFilePaths: session.FailedPathFiles);
+        }
+
         if (matchedPath == null)
         {
             return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(session.ActiveCommissionTitle)
+            && !string.IsNullOrWhiteSpace(matchedByTitle)
+            && !string.Equals(matchedByTitle, initialTrackerText?.Trim(), StringComparison.Ordinal))
+        {
+            session.ActiveCommissionTitle = matchedByTitle;
         }
 
         TaskControl.Logger.LogInformation("智能委托：命中本地委托路径脚本「{Name}」，改由原生 PathExecutor 沿路前往",

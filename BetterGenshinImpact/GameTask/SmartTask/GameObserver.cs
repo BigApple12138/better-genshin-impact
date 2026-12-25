@@ -219,8 +219,15 @@ public sealed class GameObserver
             return;
         }
 
-        session.ActiveCommissionKnowledge = knowledgeBase
-            .ResolveLocalOrFallback(session.ActiveCommissionTitle, trackerText);
+        // 先判定内置命中再回填标题与知识，确保同一帧内 ActiveCommissionTitle 与 ActiveCommissionKnowledge 来源自洽
+        var builtinHit = CommissionKnowledgeBase.FindBestMatch(CommissionKnowledgeBase.BuiltinEntries, trackerText);
+        if (string.IsNullOrWhiteSpace(session.ActiveCommissionTitle) && builtinHit != null)
+        {
+            session.ActiveCommissionTitle = builtinHit.Title;
+        }
+
+        session.ActiveCommissionKnowledge = builtinHit
+            ?? knowledgeBase.ResolveLocalOrFallback(session.ActiveCommissionTitle, trackerText);
     }
 
     /// <summary>

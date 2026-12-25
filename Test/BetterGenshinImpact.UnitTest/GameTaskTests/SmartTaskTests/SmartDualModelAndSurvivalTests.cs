@@ -168,6 +168,18 @@ public sealed class SmartDualModelAndSurvivalTests
         detector.Dispose();
     }
 
+    [Fact]
+    public void BuildPathMatchTitles_ResolvesTimmieAliasAndCandidateEntries()
+    {
+        var list = new CommissionList(true, 3, 4,
+            [new CommissionEntry(0, "鸽子、鸭子、小孩子", "鸽子、鸭子、小孩子")],
+            "");
+        var titles = TeleportNearObjectiveSkill.BuildPathMatchTitles(null, "与提米对话 104m", list);
+
+        Assert.Contains("鸽子、鸭子、小孩子", titles);
+        Assert.Equal("鸽子、鸭子、小孩子", titles[0]);
+    }
+
     private static Mat CreateHighTextureMap(int size)
     {
         var mat = new Mat(size, size, MatType.CV_8UC1, new Scalar(120));

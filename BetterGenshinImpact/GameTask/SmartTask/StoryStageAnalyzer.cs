@@ -81,7 +81,7 @@ public static class StoryStageAnalyzer
         if (text.Contains("任务完成", StringComparison.Ordinal)
             && !(TrackerReader.ParseProgress(text) is { } prog && prog.Current < prog.Total))
         {
-            return new StoryStageAnalysis(StoryStageKind.Completed, null, null, null, "追踪显示任务完成，请确认后调用 finish_task。");
+            return new StoryStageAnalysis(StoryStageKind.Completed, null, null, null, "本章节已完成；若开启连推模式，请按 J 检查并追踪下一章（如魔神任务下一幕），确认无可推进章节再 finish_task。");
         }
 
         // 2. 调时间阶段解析

@@ -122,6 +122,18 @@ public static class LocomotionSafetyGate
     }
 
     /// <summary>
+    /// 判断采样颜色是否为高置信度深水（如 022.jpg 果酒湖实测 BGR≈(169,139,21)），
+    /// 严格排除蒙德夜晚冷光青石板桥面（009.jpg 右侧 BGR≈(168,119,58)）。
+    /// </summary>
+    /// <param name="bgr">采样平均 BGR 颜色。</param>
+    /// <returns>高置信度深水返回 true。</returns>
+    public static bool IsDeepWaterColor(Vec3b bgr)
+    {
+        double b = bgr.Item0, g = bgr.Item1, r = bgr.Item2;
+        return b > 140 && g < 175 && r < 35 && b > r * 3.5 && (b - r) >= 90 && b > g * 1.1;
+    }
+
+    /// <summary>
     /// 判断采样颜色是否为悬崖/深渊暗区（整体极暗）。
     /// </summary>
     /// <param name="bgr">采样平均 BGR 颜色。</param>
@@ -180,11 +192,15 @@ public static class LocomotionSafetyGate
             return (false, false);
         }
 
+        // 双侧均为水面，或任一侧为高置信度深水才报水；消除单侧夜晚青石板反光把均值拉偏导致的误杀
+        var water = (IsWaterColor(bgrL) && IsWaterColor(bgrR))
+                    || IsDeepWaterColor(bgrL)
+                    || IsDeepWaterColor(bgrR);
         var bgr = new Vec3b(
             (byte)((bgrL.Item0 + bgrR.Item0) / 2),
             (byte)((bgrL.Item1 + bgrR.Item1) / 2),
             (byte)((bgrL.Item2 + bgrR.Item2) / 2));
-        return (IsWaterColor(bgr), IsVoidColor(bgr));
+        return (water, IsVoidColor(bgr));
     }
 
     /// <summary>

@@ -26,9 +26,10 @@ public enum QuestMarkerMode
 public static class QuestMarkerDetector
 {
     /// <summary>
-    /// HSV 紫色范围下限（OpenCV H 0~180）：收紧到淡紫罗兰色区间，剔除偏蓝的雷元素特效与深紫色角色衣物。
+    /// HSV 紫色范围下限（OpenCV H 0~180）：按 027.jpg 白昼 354m 远距紫标实测（S p10=46, V p10=154）
+    /// 微调至 (122, 42, 150)，保留窄色相与几何约束以抑制角色服饰/雷特效误检。
     /// </summary>
-    private static readonly Scalar PurpleLower = new(122, 55, 165);
+    private static readonly Scalar PurpleLower = new(122, 42, 150);
 
     /// <summary>
     /// HSV 紫色范围上限：限制过高饱和度，减少高饱和雷元素光环误检。
@@ -101,10 +102,11 @@ public static class QuestMarkerDetector
     private const double MaxAspect = 1.45;
 
     /// <summary>
-    /// 左上角小地图区域占比（横/纵），该区域内的紫色块是地图图标，不是主界面追踪标记。
+    /// 左上角小地图区域占比（横/纵）：收紧到真实 1080P 小地图边界（右沿 0.143、下沿 0.214）加安全裕度，
+    /// 避免把 0.165~0.24 视野内的真实远距追踪标误杀。
     /// </summary>
-    private const double MinimapWidthRatio = 0.24;
-    private const double MinimapHeightRatio = 0.28;
+    private const double MinimapWidthRatio = 0.165;
+    private const double MinimapHeightRatio = 0.235;
 
     /// <summary>
     /// 顶部状态栏区域高度占比。
