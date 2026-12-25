@@ -827,4 +827,50 @@ public sealed class SmartAgentLoopTests
         Assert.Equal(["read_commissions", "press_key", "press_key", "auto_dialogue", "read_commissions"], executed);
         Assert.Contains("[校验]", logs[4].Decision);
     }
+
+    [Fact]
+    public async Task RunAsync_AutoFightProgressed_DoesNotForceVerificationWhileCombatIncomplete()
+    {
+        // auto_fight 返回 Success=true, Code="progressed"（如 3/8 未清完）不应视为战斗完成而强插 F1 校验
+        var readCount = 0;
+        var combatFinished = false;
+        var executed = new List<string>();
+        var decisions = new Queue<SmartDecision>(
+        [
+            MakeDecision("auto_fight", new JObject { ["seconds"] = 30 }),
+            MakeDecision("auto_fight", new JObject { ["seconds"] = 30 })
+        ]);
+        var loop = new SmartAgentLoop(DefaultLimits, new FakeLogger());
+
+        var result = await loop.RunAsync(
+            _ => MakeObservation(
+                commissions: readCount >= 2 ? MakeCommissions(4) : MakeCommissions(0),
+                tracker: combatFinished
+                    ? new TrackerObservation("消灭所有魔物 8/8", null, null, null)
+                    : new TrackerObservation("消灭所有魔物 3/8", null, null, null)),
+            _ => Task.FromResult<(SmartDecision?, string?)>((decisions.Dequeue(), "raw")),
+            (decision, ct) =>
+            {
+                executed.Add(decision.Tool);
+                if (decision.Tool == "read_commissions")
+                {
+                    readCount++;
+                    return Task.FromResult(Ok());
+                }
+
+                if (executed.Count == 2)
+                {
+                    return Task.FromResult(Ok("progressed", "战斗有进展：追踪 3/8，继续清剿残余"));
+                }
+
+                combatFinished = true;
+                return Task.FromResult(Ok("ok", "战斗结束"));
+            },
+            null,
+            CancellationToken.None);
+
+        Assert.True(result.Success);
+        // 初始 read_commissions → auto_fight(progressed，不插校验) → auto_fight(ok) → 校验 read_commissions
+        Assert.Equal(["read_commissions", "auto_fight", "auto_fight", "read_commissions"], executed);
+    }
 }

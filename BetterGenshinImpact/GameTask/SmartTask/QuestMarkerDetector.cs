@@ -96,23 +96,25 @@ public static class QuestMarkerDetector
     /// 在截图区域中查找紫色追踪标记，返回其中心像素坐标；未找到返回 null。
     /// </summary>
     /// <param name="ra">整帧截图区域。</param>
+    /// <param name="ignoreCharacterBodyMask">为 true 时跳过屏幕中央角色本体屏蔽框（仅限近距已校验距离数字的兜底调用）。</param>
     /// <returns>标记中心像素坐标；未找到返回 null。</returns>
-    public static Point? FindPixelCenter(ImageRegion ra)
+    public static Point? FindPixelCenter(ImageRegion ra, bool ignoreCharacterBodyMask = false)
     {
         ArgumentNullException.ThrowIfNull(ra);
         if (ra.SrcMat is null || ra.SrcMat.Empty())
         {
             return null;
         }
-        return DetectPixelCenter(ra.SrcMat);
+        return DetectPixelCenter(ra.SrcMat, ignoreCharacterBodyMask);
     }
 
     /// <summary>
     /// 在 BGR 图像中检测紫色追踪标记，返回其中心像素坐标；未找到返回 null。
     /// </summary>
     /// <param name="bgr">BGR 格式游戏画面。</param>
+    /// <param name="ignoreCharacterBodyMask">为 true 时跳过屏幕中央角色本体屏蔽框（仅限近距已校验距离数字的兜底调用）。</param>
     /// <returns>标记中心像素坐标；未找到返回 null。</returns>
-    public static Point? DetectPixelCenter(Mat bgr)
+    public static Point? DetectPixelCenter(Mat bgr, bool ignoreCharacterBodyMask = false)
     {
         if (bgr == null || bgr.Empty())
         {
@@ -179,8 +181,10 @@ public static class QuestMarkerDetector
             {
                 continue;
             }
-            // 排除屏幕中央角色本体区域，防止雷电将军等紫色服饰/雷环误当成正前方追踪标记
-            if (cx >= width * CharacterBodyLeftRatio && cx <= width * CharacterBodyRightRatio
+            // 排除屏幕中央角色本体区域，防止雷电将军等紫色服饰/雷环误当成正前方追踪标记；
+            // 近距兜底（已要求下方 OCR 读到距离数字）允许关闭该屏蔽
+            if (!ignoreCharacterBodyMask
+                && cx >= width * CharacterBodyLeftRatio && cx <= width * CharacterBodyRightRatio
                 && cy >= height * CharacterBodyTopRatio && cy <= height * CharacterBodyBottomRatio)
             {
                 continue;

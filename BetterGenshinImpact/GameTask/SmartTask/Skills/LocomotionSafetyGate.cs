@@ -51,6 +51,9 @@ public static class LocomotionSafetyGate
     /// <param name="distance">最近追踪距离（米）。</param>
     /// <param name="highPlace">目标是否标注"高处"。</param>
     /// <param name="hazardCount">本次行走已发生的危险改向次数。</param>
+    /// <param name="currentlySprinting">当前是否处于冲刺状态（用于滞回）。</param>
+    /// <param name="nearTarget">是否已贴近目标（≤8m）。</param>
+    /// <param name="allowWater">是否允许入水/水中游动（水域任务或起始已在水中）；放行时禁止冲刺。</param>
     /// <returns>安全门裁决。</returns>
     public static Verdict Decide(
         bool inFocus,
@@ -62,7 +65,8 @@ public static class LocomotionSafetyGate
         bool highPlace,
         int hazardCount,
         bool currentlySprinting = false,
-        bool nearTarget = false)
+        bool nearTarget = false,
+        bool allowWater = false)
     {
         if (!inFocus)
         {
@@ -81,12 +85,19 @@ public static class LocomotionSafetyGate
             return highPlace ? Verdict.Walk : Verdict.ExitClimb;
         }
 
-        // 近目标（≤8m，如教堂门口/台阶/护栏）时深色地面/栏杆常被误判深渊，豁免环境危险，避免贴脸还 terrain_blocked
+        // 近目标（≤8m，如教堂门口/台阶/护栏）时深色地面/栏杆常被误判深渊，豁免深渊与停滞；
+        // 水面由独立的 allowWater 通道控制，不再被 nearTarget 误豁免
         var voidHazard = voidAhead && !(highPlace && motion == MotionStatus.Climb) && !nearTarget;
-        var waterHazard = waterAhead && !nearTarget;
+        var waterHazard = waterAhead && !allowWater;
         if (waterHazard || voidHazard || (stalled && !nearTarget) || hazardCount >= MaxHazardReorient)
         {
             return Verdict.StopReorient;
+        }
+
+        // 允许涉水且前方有水时匀速游动，禁止冲刺以免误耗体力淹死
+        if (allowWater && waterAhead)
+        {
+            return Verdict.Walk;
         }
 
         if (highPlace)
@@ -100,14 +111,14 @@ public static class LocomotionSafetyGate
     }
 
     /// <summary>
-    /// 判断采样颜色是否为水面（蓝通道显著主导且有一定亮度）。
+    /// 判断采样颜色是否为水面（收紧蓝通道优势与色差，降低冷灰草丛/岩石阴影误报）。
     /// </summary>
     /// <param name="bgr">采样平均 BGR 颜色。</param>
     /// <returns>水面为 true。</returns>
     public static bool IsWaterColor(Vec3b bgr)
     {
         double b = bgr.Item0, g = bgr.Item1, r = bgr.Item2;
-        return b > 90 && b > r * 1.25 && b > g * 1.05;
+        return b > 110 && b > r * 1.4 && (b - r) >= 35 && b > g * 1.1;
     }
 
     /// <summary>
@@ -122,16 +133,19 @@ public static class LocomotionSafetyGate
     }
 
     /// <summary>
-    /// 从画面底部左右两条条带采样平均颜色，探测前方地面是否为水/深渊。
-    /// 避开中央 30%~70%（第三人称角色模型占据处），减少深色衣装/夜景误报深渊。
+    /// 采样画面底部左右两条条带的平均 BGR 颜色（避开中央 30%~70% 角色模型区域）。
     /// </summary>
     /// <param name="frame">整帧 BGR 图像。</param>
-    /// <returns>（水面, 深渊）探测结果。</returns>
-    public static (bool Water, bool Void) ProbeForward(Mat frame)
+    /// <param name="leftBgr">左侧条带平均颜色。</param>
+    /// <param name="rightBgr">右侧条带平均颜色。</param>
+    /// <returns>成功采样返回 true。</returns>
+    private static bool TrySampleSideBands(Mat frame, out Vec3b leftBgr, out Vec3b rightBgr)
     {
+        leftBgr = default;
+        rightBgr = default;
         if (frame == null || frame.Empty())
         {
-            return (false, false);
+            return false;
         }
 
         int h = frame.Height, w = frame.Width;
@@ -139,20 +153,49 @@ public static class LocomotionSafetyGate
         int y1 = (int)(h * 0.98);
         if (y1 <= y0)
         {
-            return (false, false);
+            return false;
         }
 
-        // 左右两条避开角色中央区域
         var left = new Rect((int)(w * 0.08), y0, (int)(w * 0.22), y1 - y0);
         var right = new Rect((int)(w * 0.70), y0, (int)(w * 0.22), y1 - y0);
         using var roiL = new Mat(frame, left);
         using var roiR = new Mat(frame, right);
         var mL = Cv2.Mean(roiL);
         var mR = Cv2.Mean(roiR);
+        leftBgr = new Vec3b((byte)mL.Val0, (byte)mL.Val1, (byte)mL.Val2);
+        rightBgr = new Vec3b((byte)mR.Val0, (byte)mR.Val1, (byte)mR.Val2);
+        return true;
+    }
+
+    /// <summary>
+    /// 从画面底部左右两条条带采样平均颜色，探测前方地面是否为水/深渊。
+    /// 避开中央 30%~70%（第三人称角色模型占据处），减少深色衣装/夜景误报深渊。
+    /// </summary>
+    /// <param name="frame">整帧 BGR 图像。</param>
+    /// <returns>（水面, 深渊）探测结果。</returns>
+    public static (bool Water, bool Void) ProbeForward(Mat frame)
+    {
+        if (!TrySampleSideBands(frame, out var bgrL, out var bgrR))
+        {
+            return (false, false);
+        }
+
         var bgr = new Vec3b(
-            (byte)((mL.Val0 + mR.Val0) / 2),
-            (byte)((mL.Val1 + mR.Val1) / 2),
-            (byte)((mL.Val2 + mR.Val2) / 2));
+            (byte)((bgrL.Item0 + bgrR.Item0) / 2),
+            (byte)((bgrL.Item1 + bgrR.Item1) / 2),
+            (byte)((bgrL.Item2 + bgrR.Item2) / 2));
         return (IsWaterColor(bgr), IsVoidColor(bgr));
+    }
+
+    /// <summary>
+    /// 判断画面底部左右两条采样带是否各自都满足水面颜色（用于确认角色真被水包围，而非站在岸边单侧见水）。
+    /// </summary>
+    /// <param name="frame">整帧 BGR 图像。</param>
+    /// <returns>左右两侧均为水面时返回 true。</returns>
+    public static bool IsSurroundedByWater(Mat frame)
+    {
+        return TrySampleSideBands(frame, out var bgrL, out var bgrR)
+               && IsWaterColor(bgrL)
+               && IsWaterColor(bgrR);
     }
 }

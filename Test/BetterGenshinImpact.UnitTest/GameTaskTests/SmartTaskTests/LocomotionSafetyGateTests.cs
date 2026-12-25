@@ -68,12 +68,15 @@ public sealed class LocomotionSafetyGateTests
             LocomotionSafetyGate.Decide(true, MotionStatus.Normal, true, false, false, 20, true, 0));
     }
 
-    /// <summary>近目标(≤8m)豁免环境危险误报（教堂门口/台阶/护栏），避免贴脸 terrain_blocked。</summary>
+    /// <summary>近目标(≤8m)豁免深渊/停滞误报，但水面由 allowWater 单独控制，非水域任务仍应拦截。</summary>
     [Fact]
     public void Decide_NearTarget_SuppressesFalseHazard()
     {
         Assert.Equal(LocomotionSafetyGate.Verdict.Walk,
             LocomotionSafetyGate.Decide(true, MotionStatus.Normal, false, true, true, 2, false, 0, false, true));
+        // 近目标遇到水面且未开启 allowWater 时仍需拦截
+        Assert.Equal(LocomotionSafetyGate.Verdict.StopReorient,
+            LocomotionSafetyGate.Decide(true, MotionStatus.Normal, true, false, false, 2, false, 0, false, true, allowWater: false));
         // 远目标仍拦截
         Assert.Equal(LocomotionSafetyGate.Verdict.StopReorient,
             LocomotionSafetyGate.Decide(true, MotionStatus.Normal, false, true, false, 100, false, 0, false, false));
@@ -110,14 +113,24 @@ public sealed class LocomotionSafetyGateTests
         Assert.Equal(expectSprint ? LocomotionSafetyGate.Verdict.Sprint : LocomotionSafetyGate.Verdict.Walk, v);
     }
 
-    /// <summary>水面/深渊颜色判定。</summary>
+    /// <summary>水面/深渊颜色判定（收紧蓝通道优势与色差，排除冷灰草地/阴影误报）。</summary>
     [Fact]
     public void ColorProbes_DetectWaterAndVoid()
     {
         Assert.True(LocomotionSafetyGate.IsWaterColor(new Vec3b(180, 120, 60)));
+        Assert.False(LocomotionSafetyGate.IsWaterColor(new Vec3b(105, 95, 80)));
+        Assert.False(LocomotionSafetyGate.IsWaterColor(new Vec3b(120, 110, 92)));
         Assert.False(LocomotionSafetyGate.IsWaterColor(new Vec3b(60, 120, 180)));
         Assert.True(LocomotionSafetyGate.IsVoidColor(new Vec3b(20, 20, 20)));
         Assert.False(LocomotionSafetyGate.IsVoidColor(new Vec3b(60, 120, 180)));
+    }
+
+    /// <summary>水域任务或已在水中时放行水面拦截（匀速游动，禁止冲刺）。</summary>
+    [Fact]
+    public void Decide_AllowWater_WalksInsteadOfStoppingOrSprinting()
+    {
+        var v = LocomotionSafetyGate.Decide(true, MotionStatus.Normal, true, false, false, 100, false, 0, allowWater: true);
+        Assert.Equal(LocomotionSafetyGate.Verdict.Walk, v);
     }
 
     /// <summary>左右底部条带探测（避开中央角色）：侧条带着水才报水；仅中央着色不报。</summary>
@@ -147,5 +160,24 @@ public sealed class LocomotionSafetyGateTests
         using var dark = new Mat(h, w, MatType.CV_8UC3, new Scalar(20, 20, 20));
         var (_, dv) = LocomotionSafetyGate.ProbeForward(dark);
         Assert.True(dv);
+    }
+
+    /// <summary>左右两侧均满足水面才判定被水包围；仅单侧见水（站在岸边）返回 false。</summary>
+    [Fact]
+    public void IsSurroundedByWater_RequiresBothSideStrips()
+    {
+        int h = 720, w = 1280;
+        int y0 = (int)(h * 0.86), y1 = (int)(h * 0.98);
+        var left = new Rect((int)(w * 0.08), y0, (int)(w * 0.22), y1 - y0);
+        var right = new Rect((int)(w * 0.70), y0, (int)(w * 0.22), y1 - y0);
+
+        using var oneSide = new Mat(h, w, MatType.CV_8UC3, new Scalar(40, 80, 40));
+        new Mat(oneSide, left).SetTo(new Scalar(180, 120, 60));
+        Assert.False(LocomotionSafetyGate.IsSurroundedByWater(oneSide));
+
+        using var bothSides = new Mat(h, w, MatType.CV_8UC3, new Scalar(40, 80, 40));
+        new Mat(bothSides, left).SetTo(new Scalar(180, 120, 60));
+        new Mat(bothSides, right).SetTo(new Scalar(180, 120, 60));
+        Assert.True(LocomotionSafetyGate.IsSurroundedByWater(bothSides));
     }
 }

@@ -81,6 +81,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
 
             // 1. 前置检查：需要处于主界面且当前有追踪目标
             string? initialTrackerText = null;
+            double? initialDistance = null;
             using (var initial = runtime.CaptureToRectArea())
             {
                 if (!Bv.IsInMainUi(initial))
@@ -88,7 +89,9 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                     return new SmartToolResult(false, "teleport_failed", "当前不在主界面，无法打开任务菜单");
                 }
 
-                initialTrackerText = tracker.Read(initial)?.Text;
+                var initialTracker = tracker.Read(initial);
+                initialTrackerText = initialTracker?.Text;
+                initialDistance = initialTracker?.DistanceMeters;
                 if (initialTrackerText == null)
                 {
                     return new SmartToolResult(false, "no_objective", "当前没有追踪中的委托目标");
@@ -160,70 +163,12 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 // 3.1 第一层：匹配本地 User\AutoPathing 现成委托路径，命中则直接交由原生 PathExecutor 沿路跑图
                 if (usePathing && candidateIndex < 0)
                 {
-                    // 标题为空（未走 track_commission）时用追踪栏文本兜底；再经知识库别名把
-                    // 目标文本（如"与鲁道夫对话"）解析为委托名（惊喜大礼），命中社区城市路径
-                    var pathTitle = !string.IsNullOrWhiteSpace(session.ActiveCommissionTitle)
-                        ? session.ActiveCommissionTitle
-                        : initialTrackerText;
-                    if (string.IsNullOrWhiteSpace(session.ActiveCommissionTitle))
+                    var pathRes = await TryRunMatchedPathAsync(runtime, config, session, initialTrackerText, objPos, ct)
+                        .ConfigureAwait(false);
+                    if (pathRes != null)
                     {
-                        var knowledge = CommissionKnowledgeBase.FindBestMatch(
-                            CommissionKnowledgeBase.BuiltinEntries, initialTrackerText);
-                        if (knowledge != null)
-                        {
-                            pathTitle = knowledge.Title;
-                        }
-                    }
-                    var matchedPath = CommissionPathMatcher.FindMatchingTask(
-                        pathTitle,
-                        objPos,
-                        nameof(MapTypes.Teyvat),
-                        excludeFilePaths: session.FailedPathFiles);
-                    if (matchedPath != null)
-                    {
-                        TaskControl.Logger.LogInformation("智能委托：命中本地委托路径脚本「{Name}」，改由原生 PathExecutor 沿路前往",
-                            matchedPath.Info?.Name ?? matchedPath.FileName);
-                        await new ReturnMainUiTask(runtime).Start(ct).ConfigureAwait(false);
-                        try
-                        {
-                            var pathExecutor = new PathExecutor(runtime, config, ct);
-                            var pathResult = await pathExecutor.Pathing(matchedPath).ConfigureAwait(false);
-                            if (pathResult.IsSuccess)
-                            {
-                                // 路径走完不代表贴近目标（社区路径终点可能偏/目标会移动）：复核追踪距离，
-                                // 仍远则不报成功，降级候选传送，避免"沿路走到错误地点"浪费几十秒
-                                await runtime.Delay(400, ct).ConfigureAwait(false);
-                                var postTracker = ReadPostPathTracker(runtime);
-                                if (postTracker == null)
-                                {
-                                    await runtime.Delay(400, ct).ConfigureAwait(false);
-                                    postTracker = ReadPostPathTracker(runtime);
-                                }
-
-                                var postDist = postTracker?.DistanceMeters;
-                                if (postDist == null || postDist <= 150)
-                                {
-                                    teleported = true;
-                                    return new SmartToolResult(true, "ok",
-                                        $"已命中本地委托路径「{matchedPath.Info?.Name ?? matchedPath.FileName}」并沿路抵达目标点 ({objPos.X:0.#}, {objPos.Y:0.#})");
-                                }
-
-                                session.FailedPathFiles.Add(matchedPath.FileName);
-                                TaskControl.Logger.LogWarning("智能委托：路径走完但距目标仍 {Dist:0.#}m，降级候选传送", postDist);
-                            }
-                            else
-                            {
-                                session.FailedPathFiles.Add(matchedPath.FileName);
-                                TaskControl.Logger.LogWarning("智能委托：委托路径脚本「{Name}」未完全走完，降级为候选传送点精准传送",
-                                    matchedPath.Info?.Name ?? matchedPath.FileName);
-                            }
-                        }
-                        catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
-                        {
-                            // 路径执行异常不中断任务，降级为候选传送点精准传送
-                            session.FailedPathFiles.Add(matchedPath.FileName);
-                            TaskControl.Logger.LogWarning(e, "智能委托：委托路径脚本执行异常，降级为候选传送点精准传送");
-                        }
+                        teleported = true;
+                        return pathRes;
                     }
                 }
 
@@ -246,6 +191,71 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                         teleported = true;
                         return new SmartToolResult(true, "ok",
                             $"已精准传送到 [{chosen.Index}] {chosen.Name}（目标坐标 ({objPos.X:0.#},{objPos.Y:0.#})，传送点位于目标{chosen.DirectionFromObjective}，共 {summaries.Count} 个候选点可切换）");
+                    }
+                }
+            }
+
+            // 3.5 J 菜单未能跳入大地图读到目标坐标时，若会话已有目标坐标或玩家就近（≤250m），
+            //     先用近似游戏坐标兜底匹配本地委托路径；仍未命中且已知目标坐标或身处附近（≤120m）时直接算最近锚点传送
+            //     （过滤异常图像像素值，且不覆盖 ObjectiveWorldPosition）
+            MapCoordinate? fallbackCoord = session.ObjectiveWorldPosition;
+            if (fallbackCoord == null && session.LastPlayerPosition != null && (initialDistance == null || initialDistance <= 250))
+            {
+                fallbackCoord = session.LastPlayerPosition;
+            }
+            if (fallbackCoord != null && (Math.Abs(fallbackCoord.X) >= 15000 || Math.Abs(fallbackCoord.Y) >= 15000))
+            {
+                fallbackCoord = null;
+            }
+
+            if (fallbackCoord != null)
+            {
+                var fallbackPos = new Point2f((float)fallbackCoord.X, (float)fallbackCoord.Y);
+                if (usePathing && candidateIndex < 0)
+                {
+                    TaskControl.Logger.LogInformation("智能委托：未从大地图读到目标坐标，改用近似坐标 ({X:0.#}, {Y:0.#}) 兜底匹配本地路径",
+                        fallbackPos.X, fallbackPos.Y);
+                    var fallbackPathRes = await TryRunMatchedPathAsync(runtime, config, session, initialTrackerText, fallbackPos, ct)
+                        .ConfigureAwait(false);
+                    if (fallbackPathRes != null)
+                    {
+                        teleported = true;
+                        return fallbackPathRes;
+                    }
+                }
+
+                if (session.ObjectiveWorldPosition != null || initialDistance is <= 120)
+                {
+                    var rawFallback = tpTask.GetNearestNTpPoints(fallbackPos.X, fallbackPos.Y, nameof(MapTypes.Teyvat), MaxCandidateTeleports * 3);
+                    var fallbackWaypoints = FilterOverworldWaypoints(rawFallback, MaxCandidateTeleports);
+                    if (fallbackWaypoints.Count > 0)
+                    {
+                        var summaries = BuildCandidateSummaries(fallbackWaypoints, fallbackPos.X, fallbackPos.Y, session.FailedTeleportIds);
+                        session.CandidateTeleports.Clear();
+                        session.CandidateTeleports.AddRange(summaries);
+
+                        var chosen = SelectCandidateTeleport(summaries, candidateIndex);
+                        if (chosen != null)
+                        {
+                            TaskControl.Logger.LogInformation("智能委托：使用近似坐标 ({X:0.#}, {Y:0.#}) 兜底传送至 [{Index}]「{Name}」",
+                                fallbackPos.X, fallbackPos.Y, chosen.Index, chosen.Name);
+                            // 退出 J 任务菜单前先确认不在对话界面，以免误按 ESC 退出对话
+                            using (var preReturn = runtime.CaptureToRectArea())
+                            {
+                                if (Bv.IsInTalkUi(preReturn))
+                                {
+                                    return new SmartToolResult(false, "teleport_failed", "当前处于对话界面，已取消兜底传送以免按 ESC 退出对话");
+                                }
+                            }
+
+                            // J 任务菜单未跳入大地图时先回到主界面，避免 TpOnce 在任务面板下开图失败
+                            await new ReturnMainUiTask(runtime).Start(ct).ConfigureAwait(false);
+                            await tpTask.Tp(chosen.X, chosen.Y, nameof(MapTypes.Teyvat)).ConfigureAwait(false);
+                            session.LastTeleportId = chosen.Id;
+                            teleported = true;
+                            return new SmartToolResult(true, "ok",
+                                $"已兜底传送到 [{chosen.Index}] {chosen.Name}（近似坐标 ({fallbackPos.X:0.#},{fallbackPos.Y:0.#})，传送点位于目标{chosen.DirectionFromObjective}，共 {summaries.Count} 个候选点可切换）");
+                        }
                     }
                 }
             }
@@ -439,6 +449,88 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         }
 
         return candidates.FirstOrDefault(c => !c.Failed) ?? candidates[0];
+    }
+
+    /// <summary>
+    /// 尝试按委托标题与坐标匹配本地路径并交由原生 <see cref="PathExecutor"/> 执行；未命中或未完成返回 null。
+    /// </summary>
+    private static async Task<SmartToolResult?> TryRunMatchedPathAsync(
+        GameRuntime runtime,
+        AllConfig config,
+        SmartSkillSession session,
+        string? initialTrackerText,
+        Point2f matchPos,
+        CancellationToken ct)
+    {
+        // 标题为空（未走 track_commission）时用追踪栏文本兜底；再经知识库别名把
+        // 目标文本（如"与鲁道夫对话"）解析为委托名（惊喜大礼），命中社区城市路径
+        var pathTitle = !string.IsNullOrWhiteSpace(session.ActiveCommissionTitle)
+            ? session.ActiveCommissionTitle
+            : initialTrackerText;
+        if (string.IsNullOrWhiteSpace(session.ActiveCommissionTitle))
+        {
+            var knowledge = CommissionKnowledgeBase.FindBestMatch(
+                CommissionKnowledgeBase.BuiltinEntries, initialTrackerText);
+            if (knowledge != null)
+            {
+                pathTitle = knowledge.Title;
+            }
+        }
+
+        var matchedPath = CommissionPathMatcher.FindMatchingTask(
+            pathTitle,
+            matchPos,
+            nameof(MapTypes.Teyvat),
+            excludeFilePaths: session.FailedPathFiles);
+        if (matchedPath == null)
+        {
+            return null;
+        }
+
+        TaskControl.Logger.LogInformation("智能委托：命中本地委托路径脚本「{Name}」，改由原生 PathExecutor 沿路前往",
+            matchedPath.Info?.Name ?? matchedPath.FileName);
+        await new ReturnMainUiTask(runtime).Start(ct).ConfigureAwait(false);
+        try
+        {
+            var pathExecutor = new PathExecutor(runtime, config, ct);
+            var pathResult = await pathExecutor.Pathing(matchedPath).ConfigureAwait(false);
+            if (pathResult.IsSuccess)
+            {
+                // 路径走完不代表贴近目标（社区路径终点可能偏/目标会移动）：复核追踪距离，
+                // 仍远则不报成功，降级候选传送，避免"沿路走到错误地点"浪费几十秒
+                await runtime.Delay(400, ct).ConfigureAwait(false);
+                var postTracker = ReadPostPathTracker(runtime);
+                if (postTracker == null)
+                {
+                    await runtime.Delay(400, ct).ConfigureAwait(false);
+                    postTracker = ReadPostPathTracker(runtime);
+                }
+
+                var postDist = postTracker?.DistanceMeters;
+                if (postDist == null || postDist <= 150)
+                {
+                    return new SmartToolResult(true, "ok",
+                        $"已命中本地委托路径「{matchedPath.Info?.Name ?? matchedPath.FileName}」并沿路抵达目标点 ({matchPos.X:0.#}, {matchPos.Y:0.#})");
+                }
+
+                session.FailedPathFiles.Add(string.IsNullOrWhiteSpace(matchedPath.FullPath) ? matchedPath.FileName : matchedPath.FullPath);
+                TaskControl.Logger.LogWarning("智能委托：路径走完但距目标仍 {Dist:0.#}m，降级候选传送", postDist);
+            }
+            else
+            {
+                session.FailedPathFiles.Add(string.IsNullOrWhiteSpace(matchedPath.FullPath) ? matchedPath.FileName : matchedPath.FullPath);
+                TaskControl.Logger.LogWarning("智能委托：委托路径脚本「{Name}」未完全走完，降级为候选传送点精准传送",
+                    matchedPath.Info?.Name ?? matchedPath.FileName);
+            }
+        }
+        catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+        {
+            // 路径执行异常不中断任务，降级为候选传送点精准传送
+            session.FailedPathFiles.Add(string.IsNullOrWhiteSpace(matchedPath.FullPath) ? matchedPath.FileName : matchedPath.FullPath);
+            TaskControl.Logger.LogWarning(e, "智能委托：委托路径脚本执行异常，降级为候选传送点精准传送");
+        }
+
+        return null;
     }
 
     private static TrackerObservation? ReadPostPathTracker(GameRuntime runtime)

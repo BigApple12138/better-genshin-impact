@@ -60,7 +60,13 @@ public sealed class ReadCommissionsSkill : ISmartSkill
             }
 
             // 3. 记录到会话，并在 Data 中返回进度、候选委托名与 OCR 摘录
+            var prevDone = session.LastCommissions is { Recognized: true } prev ? prev.DoneCount : (int?)null;
             session.LastCommissions = list;
+            if (prevDone != null && list.DoneCount > prevDone.Value)
+            {
+                // 委托完成数增长说明上一条委托已结束，清空旧标题/知识库/导航缓存，防止串台到下一条委托
+                session.ResetForCompletedOrSwitchedCommission();
+            }
             var data = JsonConvert.SerializeObject(new
             {
                 done = list.DoneCount,

@@ -104,6 +104,24 @@ public sealed class TrackCommissionSkill : ISmartSkill
                 session.LastTrackedName = string.IsNullOrEmpty(trackedText) ? clickedText : trackedText;
             }
 
+            // 未识别到「追踪/停止追踪」按钮时大概率该委托已完成，绝不能覆写当前正在推进的委托标题与知识库，
+            // 并以归一化名称加入跳过集合供回退策略避开
+            var normClicked = SmartSkillSession.NormalizeCommissionName(clickedText);
+            if (mapTrackResult == BigMapTrackResult.ButtonNotFound)
+            {
+                if (!string.IsNullOrEmpty(normClicked))
+                {
+                    session.UntrackableCommissionNames.Add(normClicked);
+                }
+                return new SmartToolResult(false, "already_completed",
+                    $"委托 [{clickedText}] 在大地图未出现追踪按钮（大概率已完成），未切换当前追踪目标；当前追踪：{(string.IsNullOrEmpty(trackedText) ? "未识别到追踪文本" : trackedText)}");
+            }
+
+            if (!string.IsNullOrEmpty(normClicked))
+            {
+                session.UntrackableCommissionNames.Remove(normClicked);
+            }
+
             if (!string.Equals(session.ActiveCommissionTitle, clickedText, StringComparison.Ordinal))
             {
                 session.ResetNavigationStateForNewCommission();

@@ -47,7 +47,9 @@ public static class CommissionPathMatcher
         string MapName,
         double TargetX,
         double TargetY,
-        bool HasTeleportStart = false);
+        bool HasTeleportStart = false,
+        double? StartTargetX = null,
+        double? StartTargetY = null);
 
     /// <summary>
     /// 在默认目录中查找最匹配当前委托名与目标坐标的 <see cref="PathingTask"/>。
@@ -84,7 +86,8 @@ public static class CommissionPathMatcher
 
             foreach (var file in files)
             {
-                if (excludeFilePaths != null && excludeFilePaths.Contains(file))
+                if (excludeFilePaths != null
+                    && (excludeFilePaths.Contains(file) || excludeFilePaths.Contains(Path.GetFileName(file))))
                 {
                     continue;
                 }
@@ -101,6 +104,20 @@ public static class CommissionPathMatcher
                     var targetWp = task.Positions.LastOrDefault(p =>
                                        !string.Equals(p.Type, "teleport", StringComparison.OrdinalIgnoreCase))
                                    ?? task.Positions[^1];
+                    // 跑酷/限时类路径的大地图图标常标在起点（首个 target 点），而非终点；一并记录供匹配取近值
+                    var startTargetWp = task.Positions.FirstOrDefault(p =>
+                                            string.Equals(p.Type, "target", StringComparison.OrdinalIgnoreCase))
+                                        ?? task.Positions.FirstOrDefault(p =>
+                                            !string.Equals(p.Type, "teleport", StringComparison.OrdinalIgnoreCase));
+                    double? startTargetX = null;
+                    double? startTargetY = null;
+                    if (startTargetWp != null
+                        && (Math.Abs(startTargetWp.X - targetWp.X) > 0.01
+                            || Math.Abs(startTargetWp.Y - targetWp.Y) > 0.01))
+                    {
+                        startTargetX = startTargetWp.X;
+                        startTargetY = startTargetWp.Y;
+                    }
                     var taskMap = string.IsNullOrWhiteSpace(task.Info?.MapName)
                         ? nameof(MapTypes.Teyvat)
                         : task.Info.MapName;
@@ -114,7 +131,9 @@ public static class CommissionPathMatcher
                         taskMap,
                         targetWp.X,
                         targetWp.Y,
-                        HasTeleportStart: string.Equals(task.Positions[0].Type, "teleport", StringComparison.OrdinalIgnoreCase)));
+                        HasTeleportStart: string.Equals(task.Positions[0].Type, "teleport", StringComparison.OrdinalIgnoreCase),
+                        StartTargetX: startTargetX,
+                        StartTargetY: startTargetY));
                 }
                 catch (Exception e)
                 {
@@ -181,6 +200,11 @@ public static class CommissionPathMatcher
             }
 
             var dist = Math.Sqrt((c.TargetX - objectiveX) * (c.TargetX - objectiveX) + (c.TargetY - objectiveY) * (c.TargetY - objectiveY));
+            if (c.StartTargetX is { } sx && c.StartTargetY is { } sy)
+            {
+                var startDist = Math.Sqrt((sx - objectiveX) * (sx - objectiveX) + (sy - objectiveY) * (sy - objectiveY));
+                dist = Math.Min(dist, startDist);
+            }
             var normName = Normalize(c.Name);
             var normFile = Normalize(Path.GetFileNameWithoutExtension(c.FilePath));
             var titleMatched = normTitle.Length >= 2

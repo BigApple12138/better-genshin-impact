@@ -455,4 +455,81 @@ public sealed class SmartFallbackPolicyTests
         Assert.NotNull(decision);
         Assert.Equal("walk_toward_objective", decision!.Tool);
     }
+
+    [Fact]
+    public void Decide_ActiveTimedChallengeWithoutMarker_WalksAndSprintsInsteadOfOpeningHandbook()
+    {
+        // 限时挑战倒计时进行中即使暂时背对紫标（MarkerXNormalized 为 null），也必须继续环视疾跑，绝不开 F1 / 切委托
+        var obs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Commissions = new CommissionList(true, 3, 4, [new CommissionEntry(0, "极速前进", "极速前进")], ""),
+            Tracker = new TrackerObservation("剩余时间：65秒", null, null, null)
+        };
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("walk_toward_objective", decision!.Tool);
+        Assert.True(decision.Args["sprint"]!.Value<bool>());
+    }
+
+    [Fact]
+    public void Decide_TimedChallengeStartNearMarker_EnablesExactReach()
+    {
+        // 未开始的限时挑战起点且距离 ≤6m 时，回退策略应开启 exact_reach 短脉冲踩上压力石盘
+        var obs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Tracker = new TrackerObservation("极速前进 在限定时间内抵达终点 2m", 2, 0.6, 0.6)
+        };
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("walk_toward_objective", decision!.Tool);
+        Assert.True(decision.Args["exact_reach"]!.Value<bool>());
+    }
+
+    [Fact]
+    public void Decide_SkipsUntrackableCommissions_WhenPickingFallbackCandidate()
+    {
+        // 已在大地图确认无追踪按钮的条目应跳过，避免反复误点已完成委托
+        var obs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Commissions = new CommissionList(true, 3, 4,
+            [
+                new CommissionEntry(0, "邪恶的扩张", "邪恶的扩张"),
+                new CommissionEntry(1, "攀高危险", "攀高危险"),
+                new CommissionEntry(2, "鸽子、鸭子、小孩子", "鸽子、鸭子、小孩子")
+            ], ""),
+            UntrackableCommissions = ["邪恶的扩张 ", "攀高危险！"],
+            StepsUsed = 0
+        };
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("track_commission", decision!.Tool);
+        Assert.Equal(2, decision.Args["index"]!.Value<int>());
+    }
+
+    [Fact]
+    public void Decide_TerrainBlockedWithoutCandidatesOver30m_RetriesTeleport()
+    {
+        // 此前走本地路径未填候选传送点时，terrain_blocked 且距离 >30m 应尝试重新传送兜底脱困
+        var obs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Tracker = new TrackerObservation("与提米对话 高处 70m", 70, 0.25, 0.4),
+            LastTool = "walk_toward_objective",
+            LastToolCode = "terrain_blocked"
+        };
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("teleport_near_objective", decision!.Tool);
+    }
 }

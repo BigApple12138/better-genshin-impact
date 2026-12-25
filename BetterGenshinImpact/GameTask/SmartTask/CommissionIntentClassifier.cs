@@ -11,16 +11,18 @@ public static class CommissionIntentClassifier
 {
     /// <summary>
     /// 限时挑战进行中（倒计时中）的关键词，命中时禁止插入冒险之证校验或传送，避免打断挑战。
+    /// 注意：不要包含“限定时间”，因为“在限定时间内抵达终点”在未踏上起点机关前也会一直显示。
     /// </summary>
     private static readonly Regex ActiveTimedChallengePattern = new(
-        "剩余时间|限定时间|挑战剩余|在时间结束前|time\\s*remaining",
+        "剩余时间|挑战剩余|在时间结束前|time\\s*remaining",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>
     /// 限时跑酷/抵达终点类特征词：用于区分“限时跑酷”与“限时打怪”。
+    /// “消灭魔物会获得额外时间”只是跑酷途中的加时提示，主目标仍是冲刺抵达终点光柱，归入 TimedChallenge。
     /// </summary>
     private static readonly Regex TimedRunPattern = new(
-        "抵达终点|到达终点|极速前进|收集微粒|冲刺",
+        "抵达终点|到达终点|极速前进|收集微粒|冲刺|额外时间",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>

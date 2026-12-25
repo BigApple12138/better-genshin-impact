@@ -134,4 +134,18 @@ public sealed class QuestMarkerDetectorTests
         using var empty = new Mat();
         Assert.Null(QuestMarkerDetector.DetectPixelCenter(empty));
     }
+
+    [Fact]
+    public void DetectPixelCenter_IgnoreCharacterBodyMask_DetectsCenterMarkerOnlyWhenEnabled()
+    {
+        // 近距兜底开启 ignoreCharacterBodyMask 时可检测到角色本体区域内的紫色菱形，默认行为仍过滤
+        using var frame = CreateFrame();
+        DrawDiamond(frame, 640, 400, 14);
+
+        Assert.Null(QuestMarkerDetector.DetectPixelCenter(frame));
+        var center = QuestMarkerDetector.DetectPixelCenter(frame, ignoreCharacterBodyMask: true);
+        Assert.NotNull(center);
+        Assert.InRange(center!.Value.X, 638, 642);
+        Assert.InRange(center.Value.Y, 398, 402);
+    }
 }

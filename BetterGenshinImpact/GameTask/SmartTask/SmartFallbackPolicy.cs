@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using BetterGenshinImpact.GameTask.SmartTask.Skills;
 using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.GameTask.SmartTask;
@@ -111,30 +112,42 @@ public static class SmartFallbackPolicy
             return new SmartDecision("teleport_near_objective", new JObject(), "回退：追踪目标超过 150 米，传送至附近");
         }
 
-        // 4.5 行走被地形阻挡/丢标时，不再直线硬冲或原地环视，自动换下一个未受阻的候选传送点（绕开悬崖/河流/城墙）
+        // 4.5 行走被地形阻挡/丢标时，不再直线硬冲或原地环视，自动换下一个未受阻的候选传送点（绕开悬崖/河流/城墙）；
+        //     若此前走本地路径未填充候选传送点且距目标仍 >30m，则重新触发传送（利用近似坐标兜底算最近锚点救回岸边）
         if (obs.LastTool == "walk_toward_objective"
             && obs.LastToolCode is "terrain_blocked" or "lost_marker"
-            && obs.NearbyTeleports is { Count: > 0 }
             && !activeTimedChallenge)
         {
-            var nextCandidate = obs.NearbyTeleports.FirstOrDefault(t => !t.Failed);
-            if (nextCandidate != null)
+            if (obs.NearbyTeleports is { Count: > 0 })
+            {
+                var nextCandidate = obs.NearbyTeleports.FirstOrDefault(t => !t.Failed);
+                if (nextCandidate != null)
+                {
+                    return new SmartDecision(
+                        "teleport_near_objective",
+                        new JObject { ["candidate_index"] = nextCandidate.Index },
+                        $"回退：行走受阻，改传候选 [{nextCandidate.Index}]「{nextCandidate.Name}」绕开地形");
+                }
+            }
+            else if (distance is > 30.0)
             {
                 return new SmartDecision(
                     "teleport_near_objective",
-                    new JObject { ["candidate_index"] = nextCandidate.Index },
-                    $"回退：行走受阻，改传候选 [{nextCandidate.Index}]「{nextCandidate.Name}」绕开地形");
+                    new JObject(),
+                    "回退：行走地形受阻且无候选传送点，尝试重新传送绕开障碍");
             }
         }
 
-        // 5. 追踪标记可见，或刚传送后虽背对标记但追踪栏已有距离：朝目标行走（技能内自带环视找紫标）
+        // 5. 追踪标记可见、刚传送后虽背对标记但追踪栏已有距离，或限时挑战倒计时进行中：
+        //    一律朝目标行走（技能内自带环视找紫标），绝不在倒计时里掉入第 6 条开 F1 / 切委托
         var shouldWalkAfterTeleport = obs.LastTool == "teleport_near_objective"
             && distance is > 0
             && !string.IsNullOrWhiteSpace(obs.Tracker?.Text);
-        if (obs.Tracker?.MarkerXNormalized != null || shouldWalkAfterTeleport)
+        if (obs.Tracker?.MarkerXNormalized != null || shouldWalkAfterTeleport || activeTimedChallenge)
         {
             var walkArgs = new JObject { ["seconds"] = 8 };
-            if (intent == CommissionIntent.TimedChallenge
+            if (activeTimedChallenge
+                || intent == CommissionIntent.TimedChallenge
                 || distance > AutoSprintDistanceMeters
                 || TrackerReader.IsChallengeActive(obs.Tracker?.Text))
             {
@@ -144,22 +157,40 @@ public static class SmartFallbackPolicy
             {
                 walkArgs["stop_on_f"] = true;
             }
+            if (WalkTowardObjectiveSkill.IsTimedChallengeStart(obs.Tracker?.Text) && (distance == null || distance <= 6.0))
+            {
+                walkArgs["exact_reach"] = true;
+            }
             return new SmartDecision("walk_toward_objective", walkArgs, "回退：向追踪标记前进");
         }
 
         // 6. 主界面且无其他信号：若已有未完成候选委托且上一步未刚尝试追踪，优先追踪委托避免死循环读页；
-        //    按 2 步周期除 2 后取模，避免在 2/4 条委托时因奇偶锁死反复选中同一条
+        //    自动跳过已确认无追踪按钮的条目，按 2 步周期除 2 后取模，避免奇偶锁死反复选中同一条
         if (obs.UiState == SmartUiState.MainUi)
         {
             if (obs.Commissions is { Recognized: true, Entries.Count: > 0 }
                 && obs.LastTool != "track_commission")
             {
-                var slot = (Math.Abs(obs.StepsUsed) / 2) % obs.Commissions.Entries.Count;
-                var entry = obs.Commissions.Entries[slot];
-                return new SmartDecision(
-                    "track_commission",
-                    new JObject { ["index"] = entry.Index },
-                    $"回退：主界面无追踪标记，尝试追踪候选委托 [{entry.Name}]");
+                var untrackable = obs.UntrackableCommissions;
+                var untrackableSet = untrackable is { Count: > 0 }
+                    ? untrackable.Select(SmartSkillSession.NormalizeCommissionName)
+                        .Where(k => k.Length > 0)
+                        .ToHashSet(StringComparer.Ordinal)
+                    : null;
+                var candidates = untrackableSet is { Count: > 0 }
+                    ? obs.Commissions.Entries
+                        .Where(e => !untrackableSet.Contains(SmartSkillSession.NormalizeCommissionName(e.Name)))
+                        .ToList()
+                    : obs.Commissions.Entries;
+                if (candidates.Count > 0)
+                {
+                    var slot = (Math.Abs(obs.StepsUsed) / 2) % candidates.Count;
+                    var entry = candidates[slot];
+                    return new SmartDecision(
+                        "track_commission",
+                        new JObject { ["index"] = entry.Index },
+                        $"回退：主界面无追踪标记，尝试追踪候选委托 [{entry.Name}]");
+                }
             }
 
             return new SmartDecision("read_commissions", new JObject(), "回退：主界面读取委托进度");

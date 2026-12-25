@@ -172,6 +172,11 @@ public class GameObservation
     /// 目标点附近的候选传送点列表（按距离排序，标注方位与是否曾因地形卡死失败）。
     /// </summary>
     public IReadOnlyList<TeleportCandidateSummary>? NearbyTeleports { get; set; }
+
+    /// <summary>
+    /// 已在大地图确认无追踪按钮（大概率已完成）的委托名列表，回退策略据此跳过。
+    /// </summary>
+    public IReadOnlyList<string>? UntrackableCommissions { get; set; }
 }
 
 /// <summary>

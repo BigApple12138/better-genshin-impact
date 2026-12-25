@@ -66,6 +66,26 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     private const double ArriveDistanceMeters = 5.0;
 
     /// <summary>
+    /// 精确踩点模式（如地面压力石盘起点）的到达距离阈值（米）。
+    /// </summary>
+    private const double ExactArriveDistanceMeters = 0.5;
+
+    /// <summary>
+    /// 精确踩点模式进入短脉冲慢步逼近的距离阈值（米），防止奔跑反复跨过石盘。
+    /// </summary>
+    private const double PrecisionStepMaxDistanceMeters = 4.0;
+
+    /// <summary>
+    /// 精确踩点 arrival 后停稳等待踏板触发的延时（毫秒）。
+    /// </summary>
+    private const int ExactTriggerWaitMs = 1200;
+
+    /// <summary>
+    /// 精确踩点模式的最小限时（秒），避免模型传入 2s 刚转完视角就超时。
+    /// </summary>
+    private const int ExactReachMinSeconds = 5;
+
+    /// <summary>
     /// 启用 stop_on_f 时，允许因 F 提示提前停下的最大追踪距离（米）；超过该距离视为路边薄荷/晶蝶并忽略。
     /// </summary>
     private const double StopOnFMaxDistanceMeters = 15.0;
@@ -124,7 +144,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     public string Name => "walk_toward_objective";
 
     /// <inheritdoc />
-    public string Description => "朝当前追踪标记调整视角并向前行走，结合小地图实时坐标监测地形阻挡；进入对话或距离 ≤5m 提前结束，遇山崖/河流卡死提前返回 terrain_blocked 并标记当前传送点不可达；参数 seconds（1~15，默认 8）、sprint（可选布尔，默认 false）、stop_on_f（可选布尔，默认 false）。结果码：arrived / in_area（已进入委托区域圈内，直接 auto_fight）/ progressed / terrain_blocked / lost_marker / timeout。";
+    public string Description => "朝当前追踪标记调整视角并向前行走，结合小地图实时坐标监测地形阻挡；进入对话或距离 ≤5m 提前结束，遇山崖/河流卡死提前返回 terrain_blocked 并标记当前传送点不可达；参数 seconds（1~15，默认 8）、sprint（可选布尔，默认 false）、stop_on_f（可选布尔，默认 false）、exact_reach（可选布尔，精确踩点到 0.5m 并停稳等待踏板触发，未开始的限时挑战会自动启用）。结果码：arrived / in_area（已进入委托区域圈内，直接 auto_fight）/ progressed / terrain_blocked / lost_marker / timeout。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
@@ -142,6 +162,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
         var seconds = SmartArgumentReader.Int(args, "seconds", MinSeconds, MaxSeconds, DefaultSeconds);
         var sprint = SmartArgumentReader.Bool(args, "sprint", false);
         var stopOnF = SmartArgumentReader.Bool(args, "stop_on_f", false);
+        var exactReach = SmartArgumentReader.Bool(args, "exact_reach", false);
         var tracker = new TrackerReader();
 
         try
@@ -164,6 +185,14 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
 
             // 1. 仅当追踪栏没有任务文字且看不到标记时才按 V 开启追踪；
             //    已有追踪文字说明追踪已开启，只是标记在背后或被遮挡，此时按 V 反而会关闭追踪
+            if (!exactReach && IsTimedChallengeStart(initialTracker?.Text))
+            {
+                exactReach = true;
+            }
+            if (exactReach && seconds < ExactReachMinSeconds)
+            {
+                seconds = ExactReachMinSeconds;
+            }
             if (string.IsNullOrWhiteSpace(initialTracker?.Text) && !HasBlueTrackPoint(runtime))
             {
                 InputHub.Foreground.SimulateAction(GIActions.QuestNavigation);
@@ -198,6 +227,9 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             var fbVoidStreak = 0;
             var climbMs = 0d;
             var lastGateMs = 0d;
+            var gateChecks = 0;
+            var startedInWater = false;
+            var dryFrames = 0;
             // F 交互限速：贴近后每帧都按 F 会反复开关对话/交互，限制最小间隔避免抖动
             var lastFPressMs = -1000d;
             // 战斗内短贴近受阻不应拉黑传送点（围栏小障碍），由调用方传 mark_teleport_blocked=false
@@ -281,6 +313,32 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             var motion = gateMotion;
                             var waterAhead = gateWater;
                             var voidAhead = gateVoid;
+                            // 开走前两帧若左右两侧底部采样带均为水面且非飞行/攀爬，说明角色真在水中，放行水面拦截以允许游回岸边；
+                            // 单侧见水（如站岸边面朝湖水）不置位，保留水面拦截；连续多帧无水说明已上岸，重新恢复拦截
+                            gateChecks++;
+                            if (gateChecks <= 2 && waterAhead && motion == MotionStatus.Normal)
+                            {
+                                using var waterCheckRa = ra == null ? runtime.CaptureToRectArea() : null;
+                                var checkMat = (ra ?? waterCheckRa)?.SrcMat;
+                                if (checkMat != null && LocomotionSafetyGate.IsSurroundedByWater(checkMat))
+                                {
+                                    startedInWater = true;
+                                    dryFrames = 0;
+                                }
+                            }
+                            else if (!waterAhead)
+                            {
+                                if (startedInWater && ++dryFrames >= 3)
+                                {
+                                    startedInWater = false;
+                                }
+                            }
+                            else
+                            {
+                                dryFrames = 0;
+                            }
+
+                            var allowWater = startedInWater || IsWaterTraversalAllowed(latestTracker?.Text, session.ActiveCommissionTitle);
                             var highPlace = IsHighPlace(latestTracker?.Text, config.OtherConfig.GameCultureInfoName);
                             var verdict = LocomotionSafetyGate.Decide(
                                 inFocus: true,
@@ -293,7 +351,8 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                 highPlace: highPlace,
                                 hazardCount: hazardReorientCount,
                                 currentlySprinting: shiftDown,
-                                nearTarget: lastDistance is <= 8);
+                                nearTarget: lastDistance is <= 8,
+                                allowWater: allowWater);
 
                             // 高处目标攀爬登顶视为有效推进，重置停滞计时，避免爬墙时被误判 terrain_blocked；
                             // 但累计攀爬时长超限（不可爬高墙反复爬-坠）则判定地形不可直走，避免无限循环烧预算
@@ -444,16 +503,48 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         if (observation != null)
                         {
                             latestTracker = observation;
+                            if (!exactReach && IsTimedChallengeStart(observation.Text))
+                            {
+                                exactReach = true;
+                                totalMs = Math.Max(totalMs, ExactReachMinSeconds * 1000);
+                            }
+                            if (exactReach && CommissionIntentClassifier.IsActiveTimedChallenge(observation.Text))
+                            {
+                                ReleaseMovementKeys(ref wDown, ref shiftDown);
+                                return new SmartToolResult(true, "arrived",
+                                    "已踏上起点机关并开启限时挑战倒计时，请立刻疾跑冲向终点");
+                            }
                         }
 
                         if (observation?.DistanceMeters is { } distance)
                         {
                             lastDistance = distance;
                             initialDistance ??= distance;
-                            // 对话/交互意图需贴近到 F 范围(~2m)才算到达；5m 就停下会永远触发不了 F 提示
-                            var arriveThreshold = stopOnF ? 2.0 : ArriveDistanceMeters;
+                            // 对话/交互意图需贴近到 F 范围(~2m)才算到达；精确踩点（压力石盘起点）需走到 ≤0.5m
+                            var arriveThreshold = ResolveArriveThreshold(stopOnF, exactReach);
                             if (distance <= arriveThreshold)
                             {
+                                if (exactReach)
+                                {
+                                    ReleaseMovementKeys(ref wDown, ref shiftDown);
+                                    await runtime.Delay(ExactTriggerWaitMs, ct).ConfigureAwait(false);
+                                    var afterWait = ReadTrackerOnce(runtime, tracker, session, useLive: false);
+                                    if (afterWait == null)
+                                    {
+                                        // 踏上石盘瞬间特效可能遮挡派蒙图标，短暂延时后再确认一次
+                                        await runtime.Delay(300, ct).ConfigureAwait(false);
+                                        afterWait = ReadTrackerOnce(runtime, tracker, session, useLive: false);
+                                    }
+                                    if (CommissionIntentClassifier.IsActiveTimedChallenge(afterWait?.Text))
+                                    {
+                                        return new SmartToolResult(true, "arrived",
+                                            "已踏上起点机关并开启限时挑战倒计时，请立刻疾跑冲向终点");
+                                    }
+
+                                    return new SmartToolResult(true, "arrived",
+                                        $"已精确抵达目标点（追踪距离 {distance:0.#}m）并停留等待机关触发");
+                                }
+
                                 return new SmartToolResult(true, "arrived", $"已到达目标附近（追踪距离 {distance:0.#}m）");
                             }
 
@@ -523,10 +614,9 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                     }
 
                     // 2.4 战斗意图下眼睛看到敌人血条且已接近：提前交回大脑切自动战斗，闭合"眼→脑"事件
-                    // 攀爬中暂缓：角色挂墙无法战斗，先登顶
+                    // 攀爬中、限时跑酷/倒计时挑战中，或拆塔类远距（>10m）途中暂缓，避免被路边小怪急刹打断
                     if (hasFreshLiveVision && live!.EnemyVisible && !climbingNow
-                        && CommissionIntentClassifier.Classify(latestTracker?.Text) == CommissionIntent.Combat
-                        && (lastDistance == null || lastDistance <= 22))
+                        && ShouldInterruptForVisibleEnemy(latestTracker?.Text, session.ActiveCommissionKnowledge?.Category, lastDistance))
                     {
                         ReleaseMovementKeys(ref wDown, ref shiftDown);
                         return new SmartToolResult(true, "enemy_visible", "行进中检测到敌人血条且已接近，交回自动战斗");
@@ -534,6 +624,20 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
 
                     var centerX = hasFreshLiveVision ? live!.MarkerCenterX : (ra != null ? FindBlueTrackPointCenterX(ra) : null);
                     var frameWidth = hasFreshLiveVision ? live!.FrameWidth : (ra?.Width ?? 1920);
+
+                    // 近距兜底：脚前 ≤10m 或精确踩点时，紫色菱形常落入屏幕中央角色屏蔽框；
+                    // 仅当下方 OCR 确实读到距离数字时才采纳，防止把角色紫色服饰误当成标记
+                    if (centerX == null && (exactReach || lastDistance is <= 10.0))
+                    {
+                        using var ownProbeRa = ra == null ? runtime.CaptureToRectArea() : null;
+                        var probeRa = ra ?? ownProbeRa!;
+                        if (QuestMarkerDetector.FindPixelCenter(probeRa, ignoreCharacterBodyMask: true) is { } fallbackCenter
+                            && TrackerReader.TryReadMarkerDistance(probeRa, fallbackCenter) != null)
+                        {
+                            centerX = fallbackCenter.X;
+                            frameWidth = probeRa.Width;
+                        }
+                    }
 
                     if (centerX == null)
                     {
@@ -618,6 +722,41 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             InputHub.Foreground.Mouse.MoveMouseBy(moveX, 0);
                         }
 
+                        // 精确踩点近距（≤4m 或草丛漏读距离）受控短脉冲：先收冲刺、未对齐原地转向、对齐后点按 145/220ms 再刹停重读，
+                        // 防止奔跑一脚跨过直径约 2.5m 的压力石盘
+                        if (exactReach && (lastDistance == null || lastDistance <= PrecisionStepMaxDistanceMeters))
+                        {
+                            if (shiftDown)
+                            {
+                                InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_LSHIFT);
+                                shiftDown = false;
+                            }
+
+                            if (!aligned)
+                            {
+                                ReleaseMovementKeys(ref wDown, ref shiftDown);
+                            }
+                            else
+                            {
+                                ReleaseMovementKeys(ref wDown, ref shiftDown);
+                                var pulseMs = lastDistance is > 2.0 ? 220 : 145;
+                                InputHub.Foreground.Keyboard.KeyDown(User32.VK.VK_W);
+                                try
+                                {
+                                    await runtime.Delay(pulseMs, ct).ConfigureAwait(false);
+                                }
+                                finally
+                                {
+                                    InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_W);
+                                }
+                                await runtime.Delay(260, ct).ConfigureAwait(false);
+                                continue;
+                            }
+
+                            await runtime.Delay(LoopDelayMs, ct).ConfigureAwait(false);
+                            continue;
+                        }
+
                         if (aligned)
                         {
                             if (!wDown)
@@ -669,12 +808,15 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             }
             finally
             {
-                // 无论正常返回、超时、异常还是取消都必须松开已使用的前进与冲刺键，避免卡键或发送多余抬起事件
-                if (shiftDown || sprint)
+                // 仅按实际按下状态释放前进与冲刺键，避免在未按下时发送多余抬起事件干扰用户手动按键
+                if (shiftDown)
                 {
                     InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_LSHIFT);
                 }
-                InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_W);
+                if (wDown)
+                {
+                    InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_W);
+                }
             }
 
             // 4. 限时结束：最终距离小于初始距离视为有推进，否则判定超时
@@ -690,6 +832,78 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             TaskControl.Logger.LogWarning(e, "智能委托：walk_toward_objective 执行失败");
             return new SmartToolResult(false, "exception", $"行走异常：{e.Message}");
         }
+    }
+
+    /// <summary>
+    /// 判断当前委托或追踪阶段是否允许涉水（如湖边喂鸭子/播撒小麦等明确要求进入水域的任务）。
+    /// </summary>
+    /// <param name="trackerText">左侧追踪栏 OCR 文本。</param>
+    /// <param name="commissionTitle">当前委托标题。</param>
+    /// <returns>允许涉水返回 true。</returns>
+    internal static bool IsWaterTraversalAllowed(string? trackerText, string? commissionTitle)
+    {
+        var combined = $"{commissionTitle} {trackerText}";
+        if (string.IsNullOrWhiteSpace(combined))
+        {
+            return false;
+        }
+
+        string[] keywords = ["湖边", "水面", "鸭子", "播撒小麦", "水上", "漂浮", "渡河"];
+        foreach (var kw in keywords)
+        {
+            if (combined.Contains(kw, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 判断行进中检测到敌人血条时是否应提前急刹交回自动战斗。
+    /// 限时跑酷/倒计时中绝不急刹；拆哨塔（DestroyStructure）距目标 &gt;10m 时忽略路边杂兵直奔哨塔。
+    /// </summary>
+    /// <param name="trackerText">左侧追踪栏 OCR 文本。</param>
+    /// <param name="category">当前委托知识库类别。</param>
+    /// <param name="distanceMeters">当前追踪距离（米）。</param>
+    /// <returns>应中断行走切战斗返回 true。</returns>
+    internal static bool ShouldInterruptForVisibleEnemy(
+        string? trackerText,
+        CommissionCategory? category,
+        double? distanceMeters)
+    {
+        if (CommissionIntentClassifier.IsActiveTimedChallenge(trackerText)
+            || IsTimedChallengeStart(trackerText)
+            || CommissionIntentClassifier.Classify(trackerText) != CommissionIntent.Combat)
+        {
+            return false;
+        }
+
+        var maxDist = category == CommissionCategory.DestroyStructure ? 10.0 : 22.0;
+        return distanceMeters == null || distanceMeters <= maxDist;
+    }
+
+    /// <summary>
+    /// 按交互与精确踩点模式计算到达判定距离阈值（米）。
+    /// </summary>
+    /// <param name="stopOnF">是否启用见 F 提示即停。</param>
+    /// <param name="exactReach">是否启用精确踩点模式（如地面压力石盘起点）。</param>
+    /// <returns>到达距离阈值（米）。</returns>
+    internal static double ResolveArriveThreshold(bool stopOnF, bool exactReach)
+    {
+        return exactReach ? ExactArriveDistanceMeters : (stopOnF ? 2.0 : ArriveDistanceMeters);
+    }
+
+    /// <summary>
+    /// 判断追踪文本是否处于“尚未开启倒计时的限时挑战起点”阶段。
+    /// </summary>
+    /// <param name="trackerText">左侧追踪栏 OCR 文本。</param>
+    /// <returns>属于限时挑战且尚未开始倒计时时返回 true。</returns>
+    internal static bool IsTimedChallengeStart(string? trackerText)
+    {
+        return CommissionIntentClassifier.Classify(trackerText) == CommissionIntent.TimedChallenge
+               && !CommissionIntentClassifier.IsActiveTimedChallenge(trackerText);
     }
 
     /// <summary>
@@ -884,13 +1098,16 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     /// <summary>
     /// 判断是否已进入战斗类委托的区域圈内：追踪文本存在（如“消灭所有魔物 0/8”）、读不到距离，
     /// 并且屏幕上的紫色追踪标记也已消失；若标记仍可见（如移动中的史莱姆气球），必须继续追着标记走。
-    /// 追击类挑战（气球/运输/护送）不适用进圈判定，标记缺失更可能是漏检或视角背对，应继续寻找。
+    /// 追击类挑战（气球/运输/护送）和限时跑酷/倒计时挑战不适用进圈判定，绝不能在跑向终点途中误停。
     /// </summary>
     /// <param name="tracker">追踪观察结果。</param>
     /// <returns>战斗类目标或固定场地挑战、无距离且无追踪标记时为 true。</returns>
     internal static bool IsInsideObjectiveArea(TrackerObservation? tracker)
     {
-        if (tracker == null || TrackerReader.IsPursuitChallenge(tracker.Text))
+        if (tracker == null
+            || TrackerReader.IsPursuitChallenge(tracker.Text)
+            || CommissionIntentClassifier.Classify(tracker.Text) == CommissionIntent.TimedChallenge
+            || CommissionIntentClassifier.IsActiveTimedChallenge(tracker.Text))
         {
             return false;
         }

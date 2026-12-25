@@ -19,7 +19,7 @@ public static class SmartPrompt
         "- track_commission：参数 index（0~3，从 Commissions.Entries 的序号选择未完成的委托），在委托页点击该行追踪按钮，并自动加载该委托的知识库条目。\n" +
         "- fetch_quest_playbook：参数 quest_title（必填，任务/委托名）、source（可选 bwiki/fandom，默认 bwiki），当知识库未命中或需要查看特殊机制/解谜步骤时主动查阅攻略。\n" +
         "- teleport_near_objective：参数 candidate_index（可选 0~4，默认自动选离目标最近且未因地形受阻的传送点；若某个传送点隔河/隔山走不过去，可传 1~4 换同侧/高处候选传送点）、use_pathing（可选布尔，默认 true，命中本地委托路径脚本时自动沿路前往）；失败返回 teleport_failed 时不要原样重复调用，限时挑战倒计时期间严禁传送。\n" +
-        "- walk_toward_objective：参数 seconds（1~15，可选）、sprint（可选布尔，长距离赶路或限时挑战传 true 冲刺）、stop_on_f（可选布尔，默认 false；仅对话/机关交互类且接近目标时传 true）；实时监测提瓦特坐标，若遇山崖/河流阻挡会提前返回 terrain_blocked 并标记当前传送点不可达。\n" +
+        "- walk_toward_objective：参数 seconds（1~15，可选）、sprint（可选布尔，长距离赶路或限时挑战传 true 冲刺）、stop_on_f（可选布尔，默认 false；仅对话/机关交互类且接近目标时传 true）、exact_reach（可选布尔，默认 false；踩踏式起点机关精确逼近到 0.5m 并停留等待触发，未开始的限时挑战自动启用）；实时监测提瓦特坐标，若遇山崖/河流阻挡会提前返回 terrain_blocked 并标记当前传送点不可达。\n" +
         "- interact：参数 target_name（可选但建议填写当前委托目标 NPC/机关名，校验 F 提示文字匹配，避免误按到路边薄荷、晶蝶、羽毛、怪物掉落物或旁边无关 NPC）。\n" +
         "- auto_dialogue：参数 seconds（1~60，可选），自动推进当前对话/选项直到结束。\n" +
         "- auto_fight：参数 seconds（10~120，可选），自动开启索敌与战前贴近门控，并在战中无进度时自动跟进残余目标；仅在接近目标（≤22m）或画面已见敌人/哨塔时调用。\n" +
@@ -43,7 +43,7 @@ public static class SmartPrompt
         "   - 战斗/拆塔/护送类：接近目标（≤15m）或画面已见敌人/哨塔时再调用 auto_fight，严禁 25m 外原地空放技能或在怪堆里按 F 捡掉落物；auto_fight 返回 too_far 或 reposition_needed 时先靠近再打。\n" +
             "   - 进入委托区域圈后追踪栏不再显示距离、屏幕紫色标记也会消失（只剩小地图圆圈）：这是正常现象，walk_toward_objective 会返回 in_area，此时不要再找紫标或反复赶路，直接 auto_fight 圈内索敌。\n" +
             "   - 战斗类目标必须以左侧追踪栏进度为准：追踪显示 x/y 且 x<y 时任务未完成，auto_fight 返回 incomplete 要继续 auto_fight 清剿残敌，禁止当成完成去读委托页或开始下一个委托。\n" +
-        "   - 限时挑战类：若属于限时跑酷/竞速类（如「极速前进」、TaskIntent=TimedChallenge）且未命中本地预录路径脚本，不要在原地反复 walk_toward_objective 转圈硬耗，直接 track_commission 切换到下一条未完成委托；若已在倒计时中，全程用 walk_toward_objective(sprint=true, stop_on_f=false) 疾跑，严禁传送。\n" +
+        "   - 限时挑战类：若属于限时跑酷/竞速类（如「极速前进」、TaskIntent=TimedChallenge）且未命中本地预录路径脚本，不要在原地反复转圈硬耗，有其他未完成委托时优先 track_commission 切换；若已在起点旁且是地面圆纹压力石盘（无 F 提示），必须用 walk_toward_objective(exact_reach=true) 短脉冲走到 0m 站稳触发，严禁用 500ms+ press_key 反复跨过石盘；若已在倒计时中，全程用 walk_toward_objective(sprint=true, stop_on_f=false) 疾跑，严禁传送。\n" +
         "   - 气球/护送挑战类（追踪显示“中断挑战/气球”且无距离数字时）：只要屏幕仍有紫色目标标记，就必须用 walk_toward_objective 持续追着标记靠近（不要原地反复 auto_fight）；贴近后再用 auto_fight/attack 输出，气球移动时继续跟随标记追击。\n" +
         "   - 对话/交互类：接近目标时用 walk_toward_objective(stop_on_f=true)，到位后 interact -> auto_dialogue。\n" +
         "规则：\n" +

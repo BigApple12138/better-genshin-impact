@@ -923,6 +923,123 @@ public sealed class SmartAgentPlatformTests
         Assert.True(WalkTowardObjectiveSkill.IsInsideObjectiveArea(new TrackerObservation("击退所有敌人 中断挑战", null, null, null)));
         // 追击类挑战即使有距离也必须继续追标记
         Assert.False(WalkTowardObjectiveSkill.IsInsideObjectiveArea(new TrackerObservation("摧毁史莱姆气球 12m", 12, 0.5, 0.3)));
+        // 限时跑酷/倒计时挑战（含“消灭魔物会获得额外时间”）绝不能被误判为战斗圈而拒走
+        Assert.False(WalkTowardObjectiveSkill.IsInsideObjectiveArea(new TrackerObservation("剩余时间：29秒 消灭魔物会获得额外时间", null, null, null)));
+        Assert.False(WalkTowardObjectiveSkill.IsInsideObjectiveArea(new TrackerObservation("剩余时间：44秒 消灭魔物会获得额外时间 中断挑战", null, null, null)));
         Assert.False(WalkTowardObjectiveSkill.IsInsideObjectiveArea(null));
+    }
+
+    /// <summary>
+    /// 跑酷/限时类路径大地图标在起点（首个 target 点）而非末点：即使标题失配，起点距目标 ≤35m 也必须命中。
+    /// </summary>
+    [Theory]
+    [InlineData("极速前进")]
+    [InlineData("圆滚滚的易爆品")]
+    public void CommissionPathMatcher_MatchesStartTargetPoint_WhenEndPointIsFar(string title)
+    {
+        var candidates = new List<CommissionPathMatcher.PathCandidate>
+        {
+            new(
+                @"D:\paths\极速前进-苍风高地-1.json",
+                "极速前进-苍风高地-1",
+                "Teyvat",
+                TargetX: -562.89,
+                TargetY: 1957.03,
+                HasTeleportStart: true,
+                StartTargetX: -605.33,
+                StartTargetY: 1885.12)
+        };
+
+        var matched = CommissionPathMatcher.MatchBestCandidate(candidates, title, -606.6, 1884.7, "Teyvat");
+
+        Assert.NotNull(matched);
+        Assert.Equal("极速前进-苍风高地-1", matched!.Name);
+    }
+
+    /// <summary>
+    /// 旧委托切到另一条内置委托（如易爆品 → 极速前进）或看到“任务完成”时，应清空旧标题/知识库/导航缓存。
+    /// </summary>
+    [Fact]
+    public void GameObserver_SyncSessionCommissionContext_ResetsOnCommissionSwitchOrCompletion()
+    {
+        var kb = new CommissionKnowledgeBase();
+        var session = new SmartSkillSession
+        {
+            ActiveCommissionTitle = "圆滚滚的易爆品",
+            ActiveCommissionKnowledge = kb.ResolveLocalOrFallback("圆滚滚的易爆品", "消灭所有魔物 0/8"),
+            ActivePlaybookSummary = "旧攻略摘要",
+            ObjectiveWorldPosition = new MapCoordinate(-545, 2610, "Teyvat"),
+            LastTeleportId = "tp-old"
+        };
+        session.FailedTeleportIds.Add("tp-old");
+        session.FailedPathFiles.Add("old-path.json");
+
+        // 切换到极速前进：旧状态清空并更新为极速前进
+        GameObserver.SyncSessionCommissionContext(session, kb, "极速前进 在限定时间内抵达终点");
+
+        Assert.Equal("极速前进", session.ActiveCommissionTitle);
+        Assert.Equal("极速前进", session.ActiveCommissionKnowledge?.Title);
+        Assert.Equal(CommissionCategory.TimedChallenge, session.ActiveCommissionKnowledge?.Category);
+        Assert.Equal(string.Empty, session.ActivePlaybookSummary);
+        Assert.Null(session.ObjectiveWorldPosition);
+        Assert.Null(session.LastTeleportId);
+        Assert.Empty(session.FailedTeleportIds);
+        Assert.Empty(session.FailedPathFiles);
+
+        // 含未完成进度的“任务完成 0/1”不能误清当前委托状态
+        session.ActiveCommissionTitle = "极速前进";
+        session.ActiveCommissionKnowledge = kb.ResolveLocalOrFallback("极速前进", "极速前进");
+        session.ObjectiveWorldPosition = new MapCoordinate(-606.6, 1884.7, "Teyvat");
+        GameObserver.SyncSessionCommissionContext(session, kb, "任务完成 0/1");
+        Assert.Equal("极速前进", session.ActiveCommissionTitle);
+        Assert.NotNull(session.ObjectiveWorldPosition);
+
+        // 看到“任务完成”：全部清空
+        GameObserver.SyncSessionCommissionContext(session, kb, "极速前进 任务完成");
+
+        Assert.Equal(string.Empty, session.ActiveCommissionTitle);
+        Assert.Null(session.ActiveCommissionKnowledge);
+        Assert.Null(session.ObjectiveWorldPosition);
+    }
+
+    /// <summary>
+    /// 精确踩点模式到达阈值为 0.5m；限时挑战起点识别区分“未开始”与“倒计时中”。
+    /// </summary>
+    [Fact]
+    public void WalkTowardObjective_ExactReachThresholdAndTimedChallengeStart()
+    {
+        Assert.Equal(0.5, WalkTowardObjectiveSkill.ResolveArriveThreshold(stopOnF: false, exactReach: true));
+        Assert.Equal(0.5, WalkTowardObjectiveSkill.ResolveArriveThreshold(stopOnF: true, exactReach: true));
+        Assert.Equal(2.0, WalkTowardObjectiveSkill.ResolveArriveThreshold(stopOnF: true, exactReach: false));
+        Assert.Equal(5.0, WalkTowardObjectiveSkill.ResolveArriveThreshold(stopOnF: false, exactReach: false));
+
+        Assert.True(WalkTowardObjectiveSkill.IsTimedChallengeStart("极速前进 在限定时间内抵达终点 2m"));
+        Assert.False(WalkTowardObjectiveSkill.IsTimedChallengeStart("在限定时间内抵达终点 剩余时间：38秒"));
+        Assert.False(WalkTowardObjectiveSkill.IsTimedChallengeStart("消灭所有魔物 3/8"));
+    }
+
+    /// <summary>
+    /// 涉水放行判定：湖边喂鸭子/播撒小麦等明确水域任务放行，普通战斗不放行。
+    /// </summary>
+    [Fact]
+    public void WalkTowardObjective_IsWaterTraversalAllowed_MatchesWaterCommissionsOnly()
+    {
+        Assert.True(WalkTowardObjectiveSkill.IsWaterTraversalAllowed("去湖边播撒小麦 45m", "鸽子、鸭子、小孩子"));
+        Assert.True(WalkTowardObjectiveSkill.IsWaterTraversalAllowed("喂鸭子", null));
+        Assert.False(WalkTowardObjectiveSkill.IsWaterTraversalAllowed("消灭所有魔物 0/5", "邪恶的扩张"));
+    }
+
+    /// <summary>
+    /// 见敌急刹判定：拆塔类委托距目标 >10m 时忽略杂兵血条，常规战斗 ≤22m 触发，倒计时中绝不急刹。
+    /// </summary>
+    [Fact]
+    public void WalkTowardObjective_ShouldInterruptForVisibleEnemy_RespectsCategoryAndCountdown()
+    {
+        Assert.False(WalkTowardObjectiveSkill.ShouldInterruptForVisibleEnemy("摧毁丘丘人哨塔 1/2 39m", CommissionCategory.DestroyStructure, 39));
+        Assert.False(WalkTowardObjectiveSkill.ShouldInterruptForVisibleEnemy("摧毁丘丘人哨塔 1/2 14m", CommissionCategory.DestroyStructure, 14));
+        Assert.True(WalkTowardObjectiveSkill.ShouldInterruptForVisibleEnemy("摧毁丘丘人哨塔 1/2 8m", CommissionCategory.DestroyStructure, 8));
+        Assert.True(WalkTowardObjectiveSkill.ShouldInterruptForVisibleEnemy("消灭所有魔物 0/5 15m", CommissionCategory.Combat, 15));
+        Assert.False(WalkTowardObjectiveSkill.ShouldInterruptForVisibleEnemy("极速前进 在限定时间内抵达终点 8m", CommissionCategory.Combat, 8));
+        Assert.False(WalkTowardObjectiveSkill.ShouldInterruptForVisibleEnemy("剩余时间：36秒 消灭魔物会获得额外时间", CommissionCategory.Combat, 8));
     }
 }

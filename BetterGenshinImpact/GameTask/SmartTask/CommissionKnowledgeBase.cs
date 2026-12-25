@@ -394,7 +394,7 @@ public sealed class CommissionKnowledgeBase
                 string.IsNullOrWhiteSpace(title) ? basis : title,
                 category,
                 "开启限时挑战并在倒计时内抵达终点或完成目标",
-                ["靠近起点机关按 F 开启", "倒计时期间全程 sprint=true 疾跑", "严禁传送"],
+                ["靠近起点机关：柱状机关按 F，地面圆纹压力石盘无 F 提示，需用 walk_toward_objective(exact_reach=true) 精确走到 0m 并站稳触发", "倒计时期间全程 sprint=true 疾跑", "严禁传送"],
                 "限时挑战期间传送会直接失败；遇到挡路魔物可绕过或极短时间清场。",
                 Source: "inferred"),
             CommissionCategory.Dialogue => new CommissionKnowledgeEntry(
@@ -529,7 +529,7 @@ public sealed class CommissionKnowledgeBase
             "极速前进",
             CommissionCategory.TimedChallenge,
             "与机关交互开启限时跑酷挑战，在倒计时内抵达终点",
-            ["走到起点处按 F 开启挑战", "倒计时开始后全程 walk_toward_objective(sprint=true, stop_on_f=false) 冲向终点", "遇到微粒或风场沿标记前进"],
+            ["起点分两种：柱状机关靠近按 F；地面圆纹压力石盘（无 F 提示）必须用 walk_toward_objective(exact_reach=true) 精确走到 0m 并站稳触发，严禁用 500ms+ press_key 横跨石盘", "倒计时开始后全程 walk_toward_objective(sprint=true, stop_on_f=false) 冲向终点", "遇到微粒或风场沿标记前进"],
             "倒计时期间严禁传送！路上小怪尽量无视直接冲刺过去。",
             Aliases: ["限时挑战", "奔跑吧，丘丘人", "全速前进", "蹦蹦蘑菇", "追光", "水上竞速"]),
         new(

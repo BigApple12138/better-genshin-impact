@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 
 namespace BetterGenshinImpact.GameTask.SmartTask;
 
@@ -67,6 +68,11 @@ public sealed class SmartSkillSession
     /// </summary>
     public HashSet<string> FailedTeleportIds { get; } = new(System.StringComparer.Ordinal);
 
+    /// <summary>
+    /// 在大地图未出现「追踪/停止追踪」按钮（大概率已完成）的委托名集合，供回退策略跳过，避免反复误点。
+    /// </summary>
+    public HashSet<string> UntrackableCommissionNames { get; } = new(System.StringComparer.Ordinal);
+
     public HashSet<string> FailedPathFiles { get; } = new(System.StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -80,6 +86,21 @@ public sealed class SmartSkillSession
     public LivePerceptionBus? PerceptionBus { get; set; }
 
     /// <summary>
+    /// 归一化委托名（去空白与标点并转小写），消除不同页面 OCR 标点/空格差异。
+    /// </summary>
+    /// <param name="name">原始委托名。</param>
+    /// <returns>归一化后的键。</returns>
+    internal static string NormalizeCommissionName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return string.Empty;
+        }
+
+        return new string(name.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
+    }
+
+    /// <summary>
     /// 切换到新委托时清空上一条委托的导航坐标与候选传送点状态。
     /// </summary>
     public void ResetNavigationStateForNewCommission()
@@ -89,5 +110,17 @@ public sealed class SmartSkillSession
         FailedTeleportIds.Clear();
         FailedPathFiles.Clear();
         LastTeleportId = null;
+    }
+
+    /// <summary>
+    /// 当前委托已完成或已切换到另一条委托时，清空上一条委托的标题、知识库、攻略摘要及全部导航状态，
+    /// 避免旧委托标题污染后续路径匹配与知识库注入。
+    /// </summary>
+    public void ResetForCompletedOrSwitchedCommission()
+    {
+        ActiveCommissionTitle = string.Empty;
+        ActiveCommissionKnowledge = null;
+        ActivePlaybookSummary = string.Empty;
+        ResetNavigationStateForNewCommission();
     }
 }

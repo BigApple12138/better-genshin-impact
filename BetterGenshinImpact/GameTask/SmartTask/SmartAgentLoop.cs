@@ -466,8 +466,10 @@ public sealed class SmartAgentLoop
             // 3.3 自动校验：关键完成类工具（对话/战斗）结束后，或距上次读取委托页满 6 步时，确定性重新读取委托页；
             //     赶路过程中若追踪器仍明确显示目标在 >10m 处，不中途强行开 F1 打断行进节奏。
             //     仅在主界面且非限时挑战倒计时中执行，避免打断对话或破坏限时挑战
+            // auto_fight 返回 progressed（如 3/8 未清完）不代表战斗结束，不应压过 fightingUnfinished 强插 F1 校验
             var keyToolFinished = lastResult?.Success == true
-                && decision.Tool is "auto_dialogue" or "auto_fight";
+                && (decision.Tool == "auto_dialogue"
+                    || (decision.Tool == "auto_fight" && lastResult.Code != "progressed"));
             var activelyTraveling = lastResult?.Success == true
                 && decision.Tool is "walk_toward_objective" or "teleport_near_objective" or "press_key"
                 && observation.Tracker?.DistanceMeters is > 10.0
