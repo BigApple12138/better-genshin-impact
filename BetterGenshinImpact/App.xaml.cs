@@ -31,6 +31,11 @@ using BetterGenshinImpact.GameTask.QuestVoice.Features.Routing;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.Runtime.Win32;
 using BetterGenshinImpact.GameTask.Runtime.WebPage;
+using BetterGenshinImpact.GuideRoute;
+using BetterGenshinImpact.GuideRoute.Files;
+using BetterGenshinImpact.GuideRoute.Locating;
+using BetterGenshinImpact.GuideRoute.Mask;
+using BetterGenshinImpact.GuideRoute.Pointer;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.Extensions;
 using BetterGenshinImpact.Helpers.Win32;
@@ -397,6 +402,20 @@ public partial class App : Application
                 services.AddTransient<GuideSubtitleWindowViewModel>();
                 services.AddTransient<GuideSubtitleWindow>();
                 services.AddSingleton<Func<IGuideSubtitleView>>(sp => () => sp.GetRequiredService<GuideSubtitleWindow>());
+                // 视频跟跑：代码集中在 GuideRoute 目录，见 Docs/design/guide-route.md
+                services.AddSingleton<IVideoMiniMapDetector>(sp => new YoloMiniMapDetector(() =>
+                    sp.GetRequiredService<BgiOnnxFactory>().CreateYoloPredictor(BgiOnnxModel.MiniMapDetect)));
+                services.AddSingleton<VideoMiniMapLocator>();
+                services.AddSingleton<VideoRouteRecognizer>();
+                services.AddSingleton<MapRouteState>();
+                services.AddSingleton<IMaskWindowSnapshotSource<MapRouteScene>>(sp => sp.GetRequiredService<MapRouteState>());
+                services.AddSingleton<VideoMiniMapStore>();
+                services.AddSingleton<VideoPointerState>();
+                services.AddSingleton<IMaskWindowSnapshotSource<VideoPointerScene>>(sp => sp.GetRequiredService<VideoPointerState>());
+                services.AddSingleton<VideoPointerService>();
+                services.AddSingleton<VideoRouteFileStore>();
+                services.AddSingleton<VideoRouteGenerator>();
+                services.AddSingleton<GuideRouteService>();
                 services.AddSingleton<GuideWindowService>();
                 services.AddSingleton<IGuideWindowService>(sp => sp.GetRequiredService<GuideWindowService>());
                 services.AddHostedService(sp => sp.GetRequiredService<GuideWindowService>());
@@ -454,6 +473,8 @@ public partial class App : Application
                 services.AddSingleton<PuloniaTaskResourceCatalog>();
                 services.AddSingleton(_ => BetterGenshinImpact.Core.Script.Repositories.ScriptRepositoryStore.Shared);
                 services.AddSingleton<PuloniaRepositoryManagementService>();
+                // 计划的“完成后”设置：通知、检查每日奖励和关闭游戏、软件或电脑
+                services.AddSingleton<IPuloniaRunCompletion, PuloniaRunCompletion>();
                 // 每个实例都是协调器：读写本实例的 User/Pulonia/instances/<实例目录名>/state.json，消费本实例的队列。
                 // 调度宿主与页面都依赖接口，只注册这一份单例；容器关闭时释放它（IAsyncDisposable）。
                 services.AddSingleton<IPuloniaTaskService>(sp => new PuloniaTaskService(
@@ -465,7 +486,8 @@ public partial class App : Application
                     sp.GetRequiredService<TimeProvider>(),
                     sp.GetService<IPuloniaGenshinAccountSwitcher>(),
                     sp.GetRequiredService<ILogger<PuloniaTaskService>>(),
-                    sp.GetRequiredService<IPuloniaAccountService>()));
+                    sp.GetRequiredService<IPuloniaAccountService>(),
+                    sp.GetRequiredService<IPuloniaRunCompletion>()));
                 // Pulonia 一步下发（pulonia.run.*）：主实例用下发客户端提交、停止并跟踪下发到子实例的运行；
                 // 子实例用下发宿主接受下发并回报状态（随宿主启动订阅，主实例上不启用）。
                 // 两者都在首次使用时才取得多实例服务，避免与其构造互相依赖
