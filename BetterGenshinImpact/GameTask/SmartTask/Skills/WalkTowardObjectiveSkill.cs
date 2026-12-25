@@ -11,6 +11,7 @@ using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.I18n;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.GuideRoute.Pointer;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
 using Vanara.PInvoke;
@@ -230,6 +231,8 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             var gateChecks = 0;
             var startedInWater = false;
             var dryFrames = 0;
+            var compassBlindMs = 0d;
+            const double maxCompassBlindMs = 3000d;
             // F 交互限速：贴近后每帧都按 F 会反复开关对话/交互，限制最小间隔避免抖动
             var lastFPressMs = -1000d;
             // 战斗内短贴近受阻不应拉黑传送点（围栏小障碍），由调用方传 mark_teleport_blocked=false
@@ -664,6 +667,49 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             return new SmartToolResult(true, "in_area", InAreaMessage);
                         }
 
+                        // 罗盘精准导向：无紫标但已知同图玩家/目标坐标及小地图镜头朝向时，直接按相对转角转头对准或短距离续走，
+                        // 避免背对目标或紫标被草木短暂遮挡时原地盲扫 360°（按真实时间上限 3s 防止目标坐标过期无限盲走）
+                        var compassTurn = ComputeCompassTurnDegrees(
+                            lastWorldPos ?? session.LastPlayerPosition,
+                            session.ObjectiveWorldPosition,
+                            hasFreshLiveVision ? live!.CameraAngle : null);
+                        if (compassTurn is { } turnDeg && compassBlindMs < maxCompassBlindMs)
+                        {
+                            compassBlindMs += deltaMs;
+                            lostCount = 0;
+                            markerLostMs = 0d;
+                            // 盲导转向期间不算停滞，避免离开支路后一次性累加误报 terrain_blocked
+                            wStallMs = 0d;
+                            lastUnstuckStallMs = 0d;
+                            var mouseDx = ComputeCompassMouseMoveX(turnDeg, runtime.SystemInfo.DpiScale);
+                            if (mouseDx != 0)
+                            {
+                                InputHub.Foreground.Mouse.MoveMouseBy(mouseDx, 0);
+                            }
+
+                            if (Math.Abs(turnDeg) > 22.0)
+                            {
+                                ReleaseMovementKeys(ref wDown, ref shiftDown);
+                            }
+                            else
+                            {
+                                if (shiftDown)
+                                {
+                                    InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_LSHIFT);
+                                    shiftDown = false;
+                                }
+                                if (!wDown)
+                                {
+                                    InputHub.Foreground.Keyboard.KeyDown(User32.VK.VK_W);
+                                    wDown = true;
+                                }
+                            }
+
+                            await runtime.Delay(LoopDelayMs, ct).ConfigureAwait(false);
+                            lastLoopMs = stopwatch.Elapsed.TotalMilliseconds;
+                            continue;
+                        }
+
                         if (wDown)
                         {
                             markerLostMs += deltaMs;
@@ -706,6 +752,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         lostCount = 0;
                         markerLostMs = 0d;
                         inAreaLostCount = 0;
+                        compassBlindMs = 0d;
                         // 按标记与画面中心的水平偏差调整视角，趋于对齐时按住 W（与可选 Shift 冲刺）前进
                         var (moveX, aligned) = ComputeSteering(centerX.Value, frameWidth);
                         // 攀爬中镜头横移会沿墙横爬出墙缘：钳制转向幅度；偏差过大先松 W 站定对齐
@@ -882,6 +929,60 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
 
         var maxDist = category == CommissionCategory.DestroyStructure ? 10.0 : 22.0;
         return distanceMeters == null || distanceMeters <= maxDist;
+    }
+
+    /// <summary>
+    /// 计算目标相对当前镜头朝向的平面转角（度，-180 不含 ~ 180 含：0 正前方、正数在右、负数在左）。
+    /// 提瓦特游戏坐标 +X 向西 / +Y 向北，而 <see cref="PointerMath"/> 使用向右（东）为 +X、向下（南）为 +Y。
+    /// </summary>
+    /// <param name="playerPos">玩家当前游戏坐标。</param>
+    /// <param name="objectivePos">目标点游戏坐标。</param>
+    /// <param name="cameraAngle">小地图镜头朝向（向右为 0°、顺时针为正）。</param>
+    /// <returns>相对转角（度）；任一参数缺失、跨地图或距目标小于 3m 时返回 null。</returns>
+    internal static double? ComputeCompassTurnDegrees(
+        MapCoordinate? playerPos,
+        MapCoordinate? objectivePos,
+        float? cameraAngle)
+    {
+        if (playerPos == null || objectivePos == null || cameraAngle == null
+            || !string.Equals(playerPos.MapName, objectivePos.MapName, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var dxEast = playerPos.X - objectivePos.X;
+        var dySouth = playerPos.Y - objectivePos.Y;
+        if (dxEast * dxEast + dySouth * dySouth < 9.0)
+        {
+            return null;
+        }
+
+        var bearing = PointerMath.GetBearing(new System.Windows.Vector(dxEast, dySouth));
+        return PointerMath.GetTurn(bearing, cameraAngle.Value);
+    }
+
+    /// <summary>
+    /// 将罗盘相对转角（度）换算为水平鼠标移动像素量（含死区、最小步长与最大单帧钳制）。
+    /// </summary>
+    /// <param name="turnDegrees">目标相对镜头转角（正数向右，负数向左）。</param>
+    /// <param name="dpiScale">系统 DPI 缩放。</param>
+    /// <returns>水平鼠标移动量（像素）；处于 ±6° 死区内返回 0。</returns>
+    internal static int ComputeCompassMouseMoveX(double turnDegrees, double dpiScale)
+    {
+        if (!double.IsFinite(turnDegrees) || Math.Abs(turnDegrees) < 6.0)
+        {
+            return 0;
+        }
+
+        var scale = double.IsFinite(dpiScale) && dpiScale > 0 ? Math.Max(0.5, dpiScale) : 1.0;
+        var raw = (int)Math.Round(turnDegrees * 5.0 * scale);
+        var clamped = Math.Clamp(raw, -420, 420);
+        return clamped switch
+        {
+            > 0 and < MinMoveStep => MinMoveStep,
+            < 0 and > -MinMoveStep => -MinMoveStep,
+            _ => clamped
+        };
     }
 
     /// <summary>

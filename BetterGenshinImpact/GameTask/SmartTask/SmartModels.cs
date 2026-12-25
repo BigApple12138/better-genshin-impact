@@ -169,6 +169,11 @@ public class GameObservation
     public string? BearingToObjective { get; set; }
 
     /// <summary>
+    /// 目标相对当前镜头朝向的直观方位提示（如“右前方 35°”或“正后方(172°)”）。
+    /// </summary>
+    public string? RelativeDirectionToObjective { get; set; }
+
+    /// <summary>
     /// 目标点附近的候选传送点列表（按距离排序，标注方位与是否曾因地形卡死失败）。
     /// </summary>
     public IReadOnlyList<TeleportCandidateSummary>? NearbyTeleports { get; set; }

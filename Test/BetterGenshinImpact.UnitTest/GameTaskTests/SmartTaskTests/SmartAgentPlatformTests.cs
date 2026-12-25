@@ -1042,4 +1042,116 @@ public sealed class SmartAgentPlatformTests
         Assert.False(WalkTowardObjectiveSkill.ShouldInterruptForVisibleEnemy("极速前进 在限定时间内抵达终点 8m", CommissionCategory.Combat, 8));
         Assert.False(WalkTowardObjectiveSkill.ShouldInterruptForVisibleEnemy("剩余时间：36秒 消灭魔物会获得额外时间", CommissionCategory.Combat, 8));
     }
+
+    /// <summary>
+    /// 罗盘转角计算：覆盖东/南/西/北四象限、跨 ±180° 最短转向、跨地图返回 null、距目标 &lt;3m 返回 null。
+    /// </summary>
+    [Theory]
+    // 游戏坐标 +X 向西 / +Y 向北：从 (0,0) 到 (-20,0) 是正东（bearing=0°）
+    [InlineData(0, 0, -20, 0, 0f, 0)]
+    [InlineData(0, 0, -20, 0, -30f, 30)]
+    // 正南 (0,-20) → bearing=90°；镜头朝 0°（东）时目标在右手 90°
+    [InlineData(0, 0, 0, -20, 0f, 90)]
+    // 正西 (20,0) → bearing=180°；镜头朝 170° 时最短向右转 10°，朝 -170° 时最短向左转 -10°
+    [InlineData(0, 0, 20, 0, 170f, 10)]
+    [InlineData(0, 0, 20, 0, -170f, -10)]
+    // 正北 (0,20) → bearing=-90°；镜头朝 0°（东）时目标在左手 -90°
+    [InlineData(0, 0, 0, 20, 0f, -90)]
+    public void WalkTowardObjective_ComputeCompassTurnDegrees_FourDirectionsAndWrapAround(
+        double px, double py, double ox, double oy, float cameraAngle, double expectedTurn)
+    {
+        var turn = WalkTowardObjectiveSkill.ComputeCompassTurnDegrees(
+            new MapCoordinate(px, py, "Teyvat"),
+            new MapCoordinate(ox, oy, "Teyvat"),
+            cameraAngle);
+
+        Assert.NotNull(turn);
+        Assert.Equal(expectedTurn, turn!.Value, 3);
+    }
+
+    /// <summary>
+    /// 罗盘转角边界：跨地图、任一参数缺失或距目标不足 3m 时返回 null。
+    /// </summary>
+    [Fact]
+    public void WalkTowardObjective_ComputeCompassTurnDegrees_ReturnsNullWhenInvalidOrTooClose()
+    {
+        Assert.Null(WalkTowardObjectiveSkill.ComputeCompassTurnDegrees(
+            new MapCoordinate(0, 0, "Teyvat"),
+            new MapCoordinate(20, 0, "Enkanomiya"),
+            0f));
+        Assert.Null(WalkTowardObjectiveSkill.ComputeCompassTurnDegrees(
+            new MapCoordinate(0, 0, "Teyvat"),
+            new MapCoordinate(2, 1, "Teyvat"),
+            0f));
+        Assert.Null(WalkTowardObjectiveSkill.ComputeCompassTurnDegrees(
+            new MapCoordinate(0, 0, "Teyvat"),
+            new MapCoordinate(20, 0, "Teyvat"),
+            null));
+    }
+
+    /// <summary>
+    /// 罗盘鼠标移动量换算：覆盖 ±6° 死区、最小步长、最大钳制与左右符号。
+    /// </summary>
+    [Fact]
+    public void WalkTowardObjective_ComputeCompassMouseMoveX_DeadzoneAndClamp()
+    {
+        Assert.Equal(0, WalkTowardObjectiveSkill.ComputeCompassMouseMoveX(5.0, 1.0));
+        Assert.Equal(0, WalkTowardObjectiveSkill.ComputeCompassMouseMoveX(-5.0, 1.0));
+        // dpiScale 有 0.5 下限保护：6.0 * 5.0 * 0.5 = 15
+        Assert.Equal(15, WalkTowardObjectiveSkill.ComputeCompassMouseMoveX(6.0, 0.2));
+        Assert.Equal(-15, WalkTowardObjectiveSkill.ComputeCompassMouseMoveX(-6.0, 0.2));
+        Assert.Equal(420, WalkTowardObjectiveSkill.ComputeCompassMouseMoveX(170.0, 1.0));
+        Assert.Equal(-420, WalkTowardObjectiveSkill.ComputeCompassMouseMoveX(-170.0, 1.0));
+        // NaN / 非正数 DPI 安全防护：绝不能转成 int.MinValue → -420 反向满速左旋
+        Assert.Equal(0, WalkTowardObjectiveSkill.ComputeCompassMouseMoveX(double.NaN, 1.0));
+        Assert.Equal(30, WalkTowardObjectiveSkill.ComputeCompassMouseMoveX(6.0, double.NaN));
+        Assert.Equal(30, WalkTowardObjectiveSkill.ComputeCompassMouseMoveX(6.0, 0.0));
+        Assert.Equal(30, WalkTowardObjectiveSkill.ComputeCompassMouseMoveX(6.0, -1.0));
+    }
+
+    /// <summary>
+    /// 相对镜头方向提示文案：覆盖正前方、右前方、正左侧、正后方。
+    /// </summary>
+    [Fact]
+    public void GameObserver_FormatRelativeDirection_ProducesClearChineseCue()
+    {
+        var origin = new MapCoordinate(0, 0, "Teyvat");
+        var east = new MapCoordinate(-20, 0, "Teyvat");
+
+        Assert.Contains("正前方", GameObserver.FormatRelativeDirection(origin, east, 0f));
+        Assert.Contains("右前方", GameObserver.FormatRelativeDirection(origin, east, -40f));
+        Assert.Contains("正左侧", GameObserver.FormatRelativeDirection(origin, east, 90f));
+        Assert.Contains("正后方", GameObserver.FormatRelativeDirection(origin, east, 175f));
+    }
+
+    /// <summary>
+    /// 感知总线原子快照：主界面发布 CameraAngle，单帧 Unknown 保留前值，明确离开主界面清空为 null。
+    /// </summary>
+    [Fact]
+    public void LivePerceptionBus_PublishVisionUpdate_PropagatesAndClearsCameraAngle()
+    {
+        var bus = new LivePerceptionBus(new SmartSkillSession());
+        var t0 = DateTimeOffset.UtcNow;
+
+        bus.PublishVisionUpdate(SmartUiState.MainUi, false, null, 1920, t0, cameraAngle: 42.5f);
+        Assert.Equal(42.5f, bus.Latest.CameraAngle);
+
+        bus.PublishVisionUpdate(SmartUiState.Unknown, false, null, 1920, t0.AddMilliseconds(90), cameraAngle: null);
+        Assert.Equal(42.5f, bus.Latest.CameraAngle);
+
+        // 连续 3 帧 Unknown 后同步清空 CameraAngle
+        bus.PublishVisionUpdate(SmartUiState.Unknown, false, null, 1920, t0.AddMilliseconds(180), cameraAngle: null);
+        bus.PublishVisionUpdate(SmartUiState.Unknown, false, null, 1920, t0.AddMilliseconds(270), cameraAngle: null);
+        Assert.Null(bus.Latest.CameraAngle);
+
+        // 回到主界面后单帧 OCR 漏读（null）应保留上次有效 Tracker
+        bus.PublishVisionUpdate(SmartUiState.MainUi, false, null, 1920, t0.AddMilliseconds(360), cameraAngle: 15f);
+        var tracker = new TrackerObservation("消灭所有魔物 2/5", 12, null, null);
+        bus.PublishOcrUpdate(tracker, new MapCoordinate(10, 20), t0.AddMilliseconds(400));
+        bus.PublishOcrUpdate(null, null, t0.AddMilliseconds(750));
+        Assert.Equal("消灭所有魔物 2/5", bus.Latest.Tracker?.Text);
+
+        bus.PublishVisionUpdate(SmartUiState.BigMap, false, null, 1920, t0.AddMilliseconds(800), cameraAngle: null);
+        Assert.Null(bus.Latest.CameraAngle);
+    }
 }

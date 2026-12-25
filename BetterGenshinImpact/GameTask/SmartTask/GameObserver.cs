@@ -6,8 +6,10 @@ using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Map.Maps;
 using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
+using BetterGenshinImpact.GameTask.MapMask;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.GameTask.SmartTask.Skills;
 
 namespace BetterGenshinImpact.GameTask.SmartTask;
 
@@ -16,12 +18,20 @@ namespace BetterGenshinImpact.GameTask.SmartTask;
 /// </summary>
 public sealed class GameObserver
 {
-    private static int _navigationWarmedUp;
+    /// <summary>
+    /// 最近一次成功预热的提瓦特地图匹配方式（仅在 <see cref="LocateLock"/> 内读写；失败不置位以便重试）。
+    /// </summary>
+    private static string? _warmedUpMethod;
 
     /// <summary>
-    /// 串行化静态单例 <see cref="Navigation"/> 的定位与预热，防止主线程与后台感知总线并发读写其内部缓存。
+    /// 串行化静态单例 <see cref="Navigation"/> 的定位与预热。
     /// </summary>
     private static readonly object LocateLock = new();
+
+    /// <summary>
+    /// 实例级多地图小地图定位器（避免多实例共享上一帧地图与点位状态）。
+    /// </summary>
+    private readonly MiniMapSceneLocator _sceneLocator = new();
 
     /// <summary>
     /// 本次运行使用的运行环境。
@@ -87,10 +97,10 @@ public sealed class GameObserver
             UiState = DetectUiState(ra)
         };
 
-        // 2. 仅主界面读取追踪文本、F 交互提示与实时提瓦特坐标；优先直接复用后台实时感知总线的新鲜快照，避免重复同步 OCR 卡顿
+        // 2. 仅主界面读取追踪文本、F 交互提示与实时提瓦特坐标；单次读取总线快照贯穿整步，避免前后帧不一致
+        var live = session.PerceptionBus?.Latest;
         if (observation.UiState == SmartUiState.MainUi)
         {
-            var live = session.PerceptionBus?.Latest;
             var useLiveOcr = live != null
                              && live.UiState == SmartUiState.MainUi
                              && live.IsOcrFresh(TimeSpan.FromMilliseconds(2500))
@@ -102,7 +112,7 @@ public sealed class GameObserver
 
             var playerCoord = useLiveOcr && live!.PlayerPosition != null
                 ? live.PlayerPosition
-                : TryLocatePlayer(ra, _config);
+                : TryLocatePlayer(ra, _config, _sceneLocator);
             if (playerCoord != null)
             {
                 session.LastPlayerPosition = playerCoord;
@@ -135,6 +145,16 @@ public sealed class GameObserver
                 observation.PlayerPosition.Y,
                 observation.ObjectivePosition.X,
                 observation.ObjectivePosition.Y);
+            if (observation.UiState == SmartUiState.MainUi
+                && live != null
+                && live.UiState == SmartUiState.MainUi
+                && live.IsVisionFresh(TimeSpan.FromMilliseconds(350)))
+            {
+                observation.RelativeDirectionToObjective = FormatRelativeDirection(
+                    observation.PlayerPosition,
+                    observation.ObjectivePosition,
+                    live.CameraAngle);
+            }
         }
 
         observation.LastTool = session.LastTool;
@@ -195,7 +215,7 @@ public sealed class GameObserver
     /// <summary>
     /// 尝试通过 BetterGI 小地图引擎实时匹配玩家提瓦特坐标；地图资源未就绪时静默返回 null。
     /// </summary>
-    internal static MapCoordinate? TryLocatePlayer(ImageRegion ra, AllConfig config)
+    internal static MapCoordinate? TryLocatePlayer(ImageRegion ra, AllConfig config, MiniMapSceneLocator? sceneLocator = null)
     {
         try
         {
@@ -205,11 +225,36 @@ public sealed class GameObserver
                 method = "TemplateMatch";
             }
 
+            // 优先通过调用方独立持有的 MiniMapSceneLocator 自动识别 7 张独立地图并定位（避免跨实例共享）
+            if (sceneLocator != null)
+            {
+                try
+                {
+                    if (sceneLocator.Locate(ra, method) is { } sceneHit)
+                    {
+                        var sceneMap = MapManager.GetMap(sceneHit.MapType, method);
+                        if (sceneMap.ConvertImageCoordinatesToGenshinMapCoordinates(sceneHit.Match.ImagePosition) is { } sceneGamePos
+                            && (Math.Abs(sceneGamePos.X) > 0.01f || Math.Abs(sceneGamePos.Y) > 0.01f))
+                        {
+                            return new MapCoordinate(
+                                Math.Round(sceneGamePos.X, 1),
+                                Math.Round(sceneGamePos.Y, 1),
+                                sceneHit.MapType.ToString());
+                        }
+                    }
+                }
+                catch
+                {
+                    // 分类模型或子地图资源缺失时无缝回落到提瓦特默认定位路径
+                }
+            }
+
             lock (LocateLock)
             {
-                if (Interlocked.CompareExchange(ref _navigationWarmedUp, 1, 0) == 0)
+                if (!string.Equals(_warmedUpMethod, method, StringComparison.Ordinal))
                 {
                     Navigation.WarmUp(method);
+                    _warmedUpMethod = method;
                 }
 
                 // Navigation.GetPosition 返回的是大地图图像像素坐标（如 34815, 20204），
@@ -232,6 +277,36 @@ public sealed class GameObserver
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// 按玩家位置、目标位置与小地图镜头朝向生成相对镜头方向提示（如“右前方 35°”“正后方(172°)”）。
+    /// </summary>
+    /// <param name="playerPos">玩家当前游戏坐标。</param>
+    /// <param name="objectivePos">目标点游戏坐标。</param>
+    /// <param name="cameraAngle">小地图镜头朝向（向右为 0°、顺时针为正）。</param>
+    /// <returns>相对方向描述；坐标或朝向缺失/同图判定失败时返回 null。</returns>
+    internal static string? FormatRelativeDirection(
+        MapCoordinate? playerPos,
+        MapCoordinate? objectivePos,
+        float? cameraAngle)
+    {
+        if (WalkTowardObjectiveSkill.ComputeCompassTurnDegrees(playerPos, objectivePos, cameraAngle) is not { } turn)
+        {
+            return null;
+        }
+
+        return turn switch
+        {
+            >= -15 and <= 15 => $"正前方(偏 {Math.Abs(turn):0}°)",
+            > 15 and <= 65 => $"右前方 {turn:0}°",
+            < -15 and >= -65 => $"左前方 {-turn:0}°",
+            > 65 and <= 115 => $"正右侧 {turn:0}°",
+            < -65 and >= -115 => $"正左侧 {-turn:0}°",
+            > 115 and <= 160 => $"右后方 {turn:0}°",
+            < -115 and >= -160 => $"左后方 {-turn:0}°",
+            _ => $"正后方({Math.Abs(turn):0}°)"
+        };
     }
 
     /// <summary>

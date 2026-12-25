@@ -6,8 +6,10 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.MapMask;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.GuideRoute.Pointer;
 using Microsoft.Extensions.Logging;
 
 namespace BetterGenshinImpact.GameTask.SmartTask;
@@ -30,7 +32,8 @@ public sealed record LiveWorldState(
     bool WaterAhead = false,
     bool VoidAhead = false,
     double? MarkerCenterY = null,
-    bool EnemyVisible = false)
+    bool EnemyVisible = false,
+    float? CameraAngle = null)
 {
     public static LiveWorldState Empty { get; } = new(
         SmartUiState.Unknown,
@@ -84,6 +87,11 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
     private readonly ILogger? _logger;
     private readonly TrackerReader _tracker = new();
     private readonly object _mergeLock = new();
+    private readonly CameraAngleFilter _cameraAngleFilter = new();
+    private readonly MiniMapSceneLocator _sceneLocator = new();
+    private CameraAngleReader? _cameraAngleReader;
+    private volatile bool _stopping;
+    private int _visionUnknownStreak;
 
     private CancellationTokenSource? _cts;
     private Task? _visionTask;
@@ -109,6 +117,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
         _config = config;
         _session = session;
         _logger = logger;
+        _cameraAngleReader = new CameraAngleReader();
     }
 
     private readonly SemaphoreSlim _captureGate = new(1, 1);
@@ -173,78 +182,98 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
     private async Task RunVisionLoopAsync(CancellationToken ct)
     {
         var runtime = _runtime!;
-        while (!ct.IsCancellationRequested)
+        try
         {
-            try
+            while (!ct.IsCancellationRequested && !_stopping)
             {
-                using var ra = await TryCaptureAsync(runtime, 50, ct).ConfigureAwait(false);
-                if (ra != null)
+                try
                 {
-                    var frameTime = DateTimeOffset.UtcNow; // 截屏时刻打时间戳，避免低估帧龄
-                    var uiState = GameObserver.DetectUiState(ra);
-                    var hasF = false;
-                    double? markerX = null;
-                    double? markerY = null;
-                    var motion = MotionStatus.Normal;
-                    var water = false;
-                    var voidAhead = false;
-                    var enemy = false;
-                    var width = ra.Width;
-
-                    if (uiState == SmartUiState.MainUi)
+                    using var ra = await TryCaptureAsync(runtime, 50, ct).ConfigureAwait(false);
+                    if (ra != null)
                     {
-                        hasF = Bv.FindF(ra);
-                        var center = QuestMarkerDetector.FindPixelCenter(ra);
-                        markerX = center?.X;
-                        markerY = center?.Y;
-                        // 眼睛直接产出运动状态与前方水/悬崖，供手的安全门 10Hz 反射，避免手重复截屏
-                        motion = Bv.GetMotionStatus(ra);
-                        var (wRaw, vRaw) = Skills.LocomotionSafetyGate.ProbeForward(ra.SrcMat);
-                        _waterStreak = wRaw ? _waterStreak + 1 : 0;
-                        _voidStreak = vRaw ? _voidStreak + 1 : 0;
-                        water = _waterStreak >= 2;   // 连续 2 帧确认，抑制单帧误报
-                        voidAhead = _voidStreak >= 2;
-                        // 敌人血条低频（~3Hz）+尺寸过滤+连续确认，只读不污染传奇血条计数
-                        if (_visionTick % 3 == 0)
+                        var frameTime = DateTimeOffset.UtcNow; // 截屏时刻打时间戳，避免低估帧龄
+                        var uiState = GameObserver.DetectUiState(ra);
+                        var hasF = false;
+                        double? markerX = null;
+                        double? markerY = null;
+                        var motion = MotionStatus.Normal;
+                        var water = false;
+                        var voidAhead = false;
+                        var enemy = false;
+                        float? cameraAngle = null;
+                        var width = ra.Width;
+
+                        if (uiState == SmartUiState.MainUi)
                         {
-                            var bars = AutoFight.Model.AvatarRecognition.FindBloodBars(runtime, ra, updateLegendaryTracker: false);
-                            var raw = bars.Any(b => b.x > (int)(200 * runtime.SystemInfo.AssetScale)
-                                && b.width >= 15 && b.width <= 250 && b.height >= 3 && b.height <= 40);
-                            _enemyStreak = raw ? _enemyStreak + 1 : 0;
+                            _visionUnknownStreak = 0;
+                            hasF = Bv.FindF(ra);
+                            var center = QuestMarkerDetector.FindPixelCenter(ra);
+                            markerX = center?.X;
+                            markerY = center?.Y;
+                            // 读取小地图镜头朝向（向右为 0°、顺时针为正，约 1.5ms/帧），供无紫标时罗盘精准转向
+                            if (_cameraAngleReader != null)
+                            {
+                                using var miniView = _cameraAngleReader.Read(ra.SrcMat);
+                                if (miniView != null)
+                                {
+                                    cameraAngle = _cameraAngleFilter.Update(miniView.Angle, miniView.Confidence, Environment.TickCount64);
+                                }
+                            }
+                            // 眼睛直接产出运动状态与前方水/悬崖，供手的安全门 10Hz 反射，避免手重复截屏
+                            motion = Bv.GetMotionStatus(ra);
+                            var (wRaw, vRaw) = Skills.LocomotionSafetyGate.ProbeForward(ra.SrcMat);
+                            _waterStreak = wRaw ? _waterStreak + 1 : 0;
+                            _voidStreak = vRaw ? _voidStreak + 1 : 0;
+                            water = _waterStreak >= 2;   // 连续 2 帧确认，抑制单帧误报
+                            voidAhead = _voidStreak >= 2;
+                            // 敌人血条低频（~3Hz）+尺寸过滤+连续确认，只读不污染传奇血条计数
+                            if (_visionTick % 3 == 0)
+                            {
+                                var bars = AutoFight.Model.AvatarRecognition.FindBloodBars(runtime, ra, updateLegendaryTracker: false);
+                                var raw = bars.Any(b => b.x > (int)(200 * runtime.SystemInfo.AssetScale)
+                                    && b.width >= 15 && b.width <= 250 && b.height >= 3 && b.height <= 40);
+                                _enemyStreak = raw ? _enemyStreak + 1 : 0;
+                            }
+                            enemy = _enemyStreak >= 2;
                         }
-                        enemy = _enemyStreak >= 2;
-                    }
-                    else
-                    {
-                        // 单帧 Unknown（特效遮派蒙）保留 streak，与 PublishVisionUpdate 保留前值语义一致；
-                        // 仅明确离开主界面才清零，避免恢复首帧把保留的危险覆盖为 false
-                        if (uiState != SmartUiState.Unknown)
+                        else
                         {
-                            _waterStreak = 0;
-                            _voidStreak = 0;
-                            _enemyStreak = 0;
+                            // 与 PublishVisionUpdate 同步：连续 3 帧 Unknown 或明确离开主界面时统一清零消抖计数并重置镜头朝向
+                            _visionUnknownStreak = uiState == SmartUiState.Unknown ? _visionUnknownStreak + 1 : 3;
+                            if (_visionUnknownStreak >= 3)
+                            {
+                                _waterStreak = 0;
+                                _voidStreak = 0;
+                                _enemyStreak = 0;
+                                _cameraAngleFilter.Reset();
+                            }
                         }
+
+                        _visionTick++;
+                        PublishVisionUpdate(uiState, hasF, markerX, width, frameTime, motion, water, voidAhead, markerY, enemy, cameraAngle);
                     }
 
-                    _visionTick++;
-                    PublishVisionUpdate(uiState, hasF, markerX, width, frameTime, motion, water, voidAhead, markerY, enemy);
+                    await Task.Delay(VisionLoopIntervalMs, ct).ConfigureAwait(false);
                 }
-
-                await Task.Delay(VisionLoopIntervalMs, ct).ConfigureAwait(false);
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (NormalEndException)
+                {
+                    break;
+                }
+                catch (Exception e)
+                {
+                    _logger?.LogDebug(e, "实时感知总线：视觉快环单帧异常，稍后重试");
+                    try { await Task.Delay(ErrorBackoffMs, ct).ConfigureAwait(false); } catch { break; }
+                }
             }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch (NormalEndException)
-            {
-                break;
-            }
-            catch (Exception e)
-            {
-                _logger?.LogDebug(e, "实时感知总线：视觉快环单帧异常，稍后重试");
-                try { await Task.Delay(ErrorBackoffMs, ct).ConfigureAwait(false); } catch { break; }
-            }
+        }
+        finally
+        {
+            // 单线程使用方负责释放，杜绝 DisposeAsync 超时时与 Read 并发释放原生缓冲
+            Interlocked.Exchange(ref _cameraAngleReader, null)?.Dispose();
         }
     }
 
@@ -252,7 +281,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
     {
         var runtime = _runtime!;
         var config = _config!;
-        while (!ct.IsCancellationRequested)
+        while (!ct.IsCancellationRequested && !_stopping)
         {
             try
             {
@@ -269,7 +298,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                 if (ra != null && Bv.IsInMainUi(ra))
                 {
                     var trackerObs = _tracker.Read(ra);
-                    var playerCoord = GameObserver.TryLocatePlayer(ra, config);
+                    var playerCoord = GameObserver.TryLocatePlayer(ra, config, _sceneLocator);
                     if (playerCoord != null)
                     {
                         _session.LastPlayerPosition = playerCoord;
@@ -310,7 +339,8 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
         bool waterAhead = false,
         bool voidAhead = false,
         double? markerCenterY = null,
-        bool enemyVisible = false)
+        bool enemyVisible = false,
+        float? cameraAngle = null)
     {
         lock (_mergeLock)
         {
@@ -345,6 +375,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                 WaterAhead = isMainUi ? waterAhead : (!shouldClearOcr && prev.WaterAhead),
                 VoidAhead = isMainUi ? voidAhead : (!shouldClearOcr && prev.VoidAhead),
                 EnemyVisible = isMainUi ? enemyVisible : (!shouldClearOcr && prev.EnemyVisible),
+                CameraAngle = isMainUi ? cameraAngle : (shouldClearOcr ? null : prev.CameraAngle),
                 FrameWidth = frameWidth > 0 ? frameWidth : prev.FrameWidth,
                 Tracker = shouldClearOcr ? null : prev.Tracker,
                 OcrUpdatedUtc = shouldClearOcr ? DateTimeOffset.MinValue : prev.OcrUpdatedUtc,
@@ -373,7 +404,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
 
             var next = prev with
             {
-                Tracker = tracker,
+                Tracker = tracker ?? prev.Tracker,
                 PlayerPosition = playerPosition ?? prev.PlayerPosition,
                 OcrUpdatedUtc = tracker != null ? nowUtc : prev.OcrUpdatedUtc
             };
@@ -388,6 +419,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
             return;
         }
 
+        _stopping = true;
         if (_cts != null)
         {
             try { await _cts.CancelAsync().ConfigureAwait(false); } catch { }
@@ -406,8 +438,15 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
         }
         finally
         {
-            _cts?.Dispose();
-            _cts = null;
+            var allDone = (_visionTask == null || _visionTask.IsCompleted)
+                          && (_ocrTask == null || _ocrTask.IsCompleted);
+            if (allDone)
+            {
+                // 若 Start 从未启动或任务已全部结束，安全回收 reader 与 CTS；未结束时绝不提前释放 CTS
+                Interlocked.Exchange(ref _cameraAngleReader, null)?.Dispose();
+                _cts?.Dispose();
+                _cts = null;
+            }
         }
     }
 
@@ -418,10 +457,17 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
             return;
         }
 
+        _stopping = true;
         try { _cts?.Cancel(); } catch { }
         try { _visionTask?.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
         try { _ocrTask?.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
-        _cts?.Dispose();
-        _cts = null;
+        var allDone = (_visionTask == null || _visionTask.IsCompleted)
+                      && (_ocrTask == null || _ocrTask.IsCompleted);
+        if (allDone)
+        {
+            Interlocked.Exchange(ref _cameraAngleReader, null)?.Dispose();
+            _cts?.Dispose();
+            _cts = null;
+        }
     }
 }
