@@ -5,6 +5,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
@@ -82,6 +83,8 @@ public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam
         var registry = App.GetService<SoloTaskRegistry>();
         var takeoverHub = App.GetService<SmartHumanTakeoverHub>() ?? SmartHumanTakeoverHub.Shared;
         var skills = SmartAgentToolkit.BuildSkills(
+            new TeleportNearObjectiveSkill(),
+            new WalkTowardObjectiveSkill(),
             new ScanForTargetSkill(),
             new MoveCharacterSkill(),
             new WalkToTrackedNpcSkill(),
@@ -90,6 +93,7 @@ public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam
             new SwitchPartySkill(),
             new PlayTcgDuelSkill(),
             new SetGameTimeSkill(),
+            new FollowVideoRouteSkill(),
             new RunSoloTaskSkill(registry),
             new FetchQuestPlaybookSkill(),
             new RequestHumanTakeoverSkill(takeoverHub));
@@ -113,21 +117,42 @@ public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam
             TaskControl.Logger.LogWarning(ex, "AgentGI：创建决策日志目录失败，本次不保存日志与截图");
         }
 
-        IDisposable? autoEatLease = null;
-        if (smartConfig.EnableAutoEatInSmartTask)
+        var skillSession = new SmartSkillSession
         {
-            try
-            {
-                autoEatLease = TaskTriggerDispatcher.Instance().AddTrigger("AutoEat");
-            }
-            catch (Exception ex)
-            {
-                TaskControl.Logger.LogDebug(ex, "AgentGI：启用自动吃药触发器失败，继续执行");
-            }
-        }
+            MarkerMode = QuestMarkerMode.All,
+            UseCommissionPathMatcher = false
+        };
+        LivePerceptionBus? perceptionBus = null;
+        IDisposable? autoPickLease = null;
+        IDisposable? autoEatLease = null;
 
         try
         {
+            perceptionBus = new LivePerceptionBus(_runtime, _config, skillSession, TaskControl.Logger);
+            skillSession.PerceptionBus = perceptionBus;
+            perceptionBus.Start(ct);
+
+            try
+            {
+                autoPickLease = TaskTriggerDispatcher.Instance().AddTrigger("AutoPick");
+            }
+            catch (Exception ex)
+            {
+                TaskControl.Logger.LogDebug(ex, "AgentGI：启用自动拾取触发器失败，继续执行");
+            }
+
+            if (smartConfig.EnableAutoEatInSmartTask)
+            {
+                try
+                {
+                    autoEatLease = TaskTriggerDispatcher.Instance().AddTrigger("AutoEat");
+                }
+                catch (Exception ex)
+                {
+                    TaskControl.Logger.LogDebug(ex, "AgentGI：启用自动吃药触发器失败，继续执行");
+                }
+            }
+
             Notify.Event(NotificationEvent.SmartTaskStart).Success($"AgentGI 启动：{goal}");
             var profile = new SmartAgentProfile(
                 ProfileId: TaskId,
@@ -143,7 +168,10 @@ public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam
                 HumanTakeoverTimeoutMinutes: smartConfig.HumanTakeoverTimeoutMinutes,
                 HumanTakeoverTimeoutAction: SmartTaskConfig.ResolveTakeoverTimeoutAction(smartConfig.HumanTakeoverTimeoutAction));
 
-            var skillSession = new SmartSkillSession();
+            var observer = new GameObserver(_runtime, _config, new TrackerReader());
+            var startedAt = DateTime.Now;
+            var llmCalls = 0;
+            SmartToolResult? lastToolResult = null;
             var recentActions = new System.Collections.Generic.List<string>();
             var lastTier = SmartModelTier.Planner;
             using var plannerSession = SmartLlmClient.CreateSession(
@@ -161,6 +189,20 @@ public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam
                     skillSession.CurrentStep = step + 1;
                     lastTier = tier;
 
+                    GameObservation? obs = null;
+                    try
+                    {
+                        obs = observer.Observe(skillSession, lastToolResult, step, llmCalls, startedAt, token);
+                    }
+                    catch (Exception ex) when (ex is not NormalEndException and not OperationCanceledException)
+                    {
+                        TaskControl.Logger.LogDebug(ex, "AgentGI：单步观察失败，继续以截图决策");
+                    }
+
+                    var enrichedPrompt = new StringBuilder(prompt)
+                        .AppendLine()
+                        .AppendLine(SmartStoryPrompt.FormatObservationSummary(obs, stageProgressed: false, skillSession.ActivePlaybookSummary));
+
                     byte[]? jpeg = null;
                     if (smartConfig.SendScreenshots)
                     {
@@ -175,32 +217,26 @@ public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam
                     SmartLlmResult llmResult;
                     if (tier == SmartModelTier.FastExecutor && profile.EnableDualModelRouting)
                     {
-                        var fastPromptSb = new StringBuilder(prompt);
                         if (recentActions.Count > 0)
                         {
-                            fastPromptSb.AppendLine();
-                            fastPromptSb.AppendLine("【最近执行轨迹】");
+                            enrichedPrompt.AppendLine();
+                            enrichedPrompt.AppendLine("【最近执行轨迹】");
                             var startIdx = Math.Max(0, recentActions.Count - 4);
                             for (var i = startIdx; i < recentActions.Count; i++)
                             {
-                                fastPromptSb.Append("- ").AppendLine(recentActions[i]);
+                                enrichedPrompt.Append("- ").AppendLine(recentActions[i]);
                             }
                         }
 
-                        if (!string.IsNullOrWhiteSpace(skillSession.ActivePlaybookSummary))
-                        {
-                            fastPromptSb.AppendLine();
-                            fastPromptSb.AppendLine("【当前任务攻略摘要】");
-                            fastPromptSb.AppendLine(skillSession.ActivePlaybookSummary);
-                        }
-
                         var fastModel = SmartLlmClient.ResolveModelName(_config, SmartModelTier.FastExecutor);
+                        llmCalls++;
                         llmResult = await SmartLlmClient.AskAsync(
-                            _config, fastModel, systemPrompt, fastPromptSb.ToString(), jpeg, timeout, TaskControl.Logger, token).ConfigureAwait(false);
+                            _config, fastModel, systemPrompt, enrichedPrompt.ToString(), jpeg, timeout, TaskControl.Logger, token).ConfigureAwait(false);
                     }
                     else
                     {
-                        llmResult = await plannerSession.AskAsync(prompt, jpeg, timeout, token).ConfigureAwait(false);
+                        llmCalls++;
+                        llmResult = await plannerSession.AskAsync(enrichedPrompt.ToString(), jpeg, timeout, token).ConfigureAwait(false);
                     }
 
                     if (llmResult.Error != null)
@@ -228,7 +264,38 @@ public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam
                         return new SmartToolResult(false, "unknown_tool", $"未注册技能：{decision.Tool}");
                     }
 
+                    // 操作游戏前先校验前台并检查阵亡复苏弹窗（自动传送七天神像自愈）
+                    var requiresGameInput = decision.Tool is not ("wait" or "fetch_quest_playbook" or "request_human_takeover");
+                    if (requiresGameInput)
+                    {
+                        if (_runtime.Window.RequiresForeground && !_runtime.IsOperable())
+                        {
+                            try { _runtime.Window.Activate(); } catch { }
+                            await Task.Delay(200, token).ConfigureAwait(false);
+                            if (!_runtime.IsOperable())
+                            {
+                                return new SmartToolResult(false, "not_foreground", "游戏窗口不在前台，已暂缓本次操作。");
+                            }
+                        }
+
+                        var revive = await SmartSurvivalHelper.TryRecoverIfDefeatedAsync(_runtime, _config, skillSession, token)
+                            .ConfigureAwait(false);
+                        if (revive != null)
+                        {
+                            lastToolResult = revive;
+                            recentActions.Add($"#{skillSession.CurrentStep} revive_recover => {revive.Code}");
+                            if (lastTier == SmartModelTier.FastExecutor && profile.EnableDualModelRouting)
+                            {
+                                plannerSession.RecordSystemEvent($"工具结果：revive_recover => {revive.Code} {revive.Message}");
+                            }
+
+                            return revive;
+                        }
+                    }
+
+                    skillSession.LastTool = decision.Tool;
                     var toolResult = await skill.ExecuteAsync(_runtime, _config, skillSession, decision.Args, token).ConfigureAwait(false);
+                    lastToolResult = toolResult;
                     recentActions.Add($"#{skillSession.CurrentStep} {decision.Tool} => {(toolResult.Success ? "OK" : "FAIL")}:{toolResult.Code}");
                     if (lastTier == SmartModelTier.FastExecutor && profile.EnableDualModelRouting)
                     {
@@ -261,6 +328,12 @@ public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam
         finally
         {
             autoEatLease?.Dispose();
+            autoPickLease?.Dispose();
+            skillSession.PerceptionBus = null;
+            if (perceptionBus != null)
+            {
+                await perceptionBus.DisposeAsync().ConfigureAwait(false);
+            }
             runLogger?.Dispose();
         }
     }

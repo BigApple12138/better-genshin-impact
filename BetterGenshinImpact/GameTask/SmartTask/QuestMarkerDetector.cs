@@ -5,8 +5,23 @@ using OpenCvSharp;
 namespace BetterGenshinImpact.GameTask.SmartTask;
 
 /// <summary>
-/// 主界面追踪目标标记检测器：通过紫色菱形标记（带感叹号的任务/委托追踪图标）的颜色、形状与区域约束定位目标在画面中的位置。
-/// 过滤小地图、HUD 图标以及屏幕中央角色本体区域，避免雷电将军诸愿百眼之轮、刻晴等紫色角色服饰/特效劫持导航转向。
+/// 主界面追踪标记的颜色检测模式。
+/// </summary>
+public enum QuestMarkerMode
+{
+    /// <summary>仅检测紫色菱形（每日委托默认，保持向后兼容）。</summary>
+    CommissionPurple,
+
+    /// <summary>检测金色（魔神主线）与蓝色（世界/传说任务）菱形。</summary>
+    StoryGoldAndBlue,
+
+    /// <summary>同时检测紫色、金色与蓝色三色任务菱形（供通用代理使用）。</summary>
+    All
+}
+
+/// <summary>
+/// 主界面追踪目标标记检测器：通过紫色（委托）、金色（主线）或蓝色（世界/传说）菱形标记的颜色、形状与区域约束定位目标在画面中的位置。
+/// 过滤小地图、HUD 图标以及屏幕中央角色本体区域，避免角色服饰/特效劫持导航转向。
 /// </summary>
 public static class QuestMarkerDetector
 {
@@ -19,6 +34,36 @@ public static class QuestMarkerDetector
     /// HSV 紫色范围上限：限制过高饱和度，减少高饱和雷元素光环误检。
     /// </summary>
     private static readonly Scalar PurpleUpper = new(150, 200, 255);
+
+    /// <summary>
+    /// HSV 金色范围下限（魔神/主线任务菱形），收紧饱和度与亮度以过滤暖色墙面与草地反光。
+    /// </summary>
+    private static readonly Scalar GoldLower = new(16, 130, 200);
+
+    /// <summary>
+    /// HSV 金色范围上限。
+    /// </summary>
+    private static readonly Scalar GoldUpper = new(32, 255, 255);
+
+    /// <summary>
+    /// 金色候选轮廓内部必须达到的亮度峰值（0~255），过滤无高光核心的暖色背景。
+    /// </summary>
+    private const double GoldMinPeakValue = 235;
+
+    /// <summary>
+    /// HSV 蓝色范围下限（世界/传说任务菱形）。
+    /// </summary>
+    private static readonly Scalar BlueLower = new(96, 115, 185);
+
+    /// <summary>
+    /// HSV 蓝色范围上限。
+    /// </summary>
+    private static readonly Scalar BlueUpper = new(118, 255, 255);
+
+    /// <summary>
+    /// 蓝色候选轮廓内部必须达到的亮度峰值（0~255），过滤天空与暗蓝水面误检。
+    /// </summary>
+    private const double BlueMinPeakValue = 220;
 
     /// <summary>
     /// 1080P 下标记菱形最小边长（像素）。
@@ -93,55 +138,112 @@ public static class QuestMarkerDetector
     private const double CharacterBodyBottomRatio = 0.85;
 
     /// <summary>
-    /// 在截图区域中查找紫色追踪标记，返回其中心像素坐标；未找到返回 null。
+    /// 在截图区域中查找任务追踪标记，返回其中心像素坐标；未找到返回 null。
     /// </summary>
     /// <param name="ra">整帧截图区域。</param>
     /// <param name="ignoreCharacterBodyMask">为 true 时跳过屏幕中央角色本体屏蔽框（仅限近距已校验距离数字的兜底调用）。</param>
+    /// <param name="mode">标记颜色检测模式（默认紫色委托标记，保持向后兼容）。</param>
     /// <returns>标记中心像素坐标；未找到返回 null。</returns>
-    public static Point? FindPixelCenter(ImageRegion ra, bool ignoreCharacterBodyMask = false)
+    public static Point? FindPixelCenter(
+        ImageRegion ra,
+        bool ignoreCharacterBodyMask = false,
+        QuestMarkerMode mode = QuestMarkerMode.CommissionPurple)
     {
         ArgumentNullException.ThrowIfNull(ra);
         if (ra.SrcMat is null || ra.SrcMat.Empty())
         {
             return null;
         }
-        return DetectPixelCenter(ra.SrcMat, ignoreCharacterBodyMask);
+        return DetectPixelCenter(ra.SrcMat, ignoreCharacterBodyMask, mode);
     }
 
     /// <summary>
-    /// 在 BGR 图像中检测紫色追踪标记，返回其中心像素坐标；未找到返回 null。
+    /// 在 BGR 图像中检测任务追踪标记，返回其中心像素坐标；未找到返回 null。
     /// </summary>
     /// <param name="bgr">BGR 格式游戏画面。</param>
     /// <param name="ignoreCharacterBodyMask">为 true 时跳过屏幕中央角色本体屏蔽框（仅限近距已校验距离数字的兜底调用）。</param>
+    /// <param name="mode">标记颜色检测模式（默认紫色委托标记，保持向后兼容）。</param>
     /// <returns>标记中心像素坐标；未找到返回 null。</returns>
-    public static Point? DetectPixelCenter(Mat bgr, bool ignoreCharacterBodyMask = false)
+    public static Point? DetectPixelCenter(
+        Mat bgr,
+        bool ignoreCharacterBodyMask = false,
+        QuestMarkerMode mode = QuestMarkerMode.CommissionPurple)
     {
         if (bgr == null || bgr.Empty())
         {
             return null;
         }
 
-        // 1. 紫色阈值分割 + 小核闭运算，把菱形描边与内部高亮连成一个轮廓
         using var hsv = new Mat();
         Cv2.CvtColor(bgr, hsv, ColorConversionCodes.BGR2HSV);
-        using var mask = new Mat();
-        Cv2.InRange(hsv, PurpleLower, PurpleUpper, mask);
         using var kernel = Cv2.GetStructuringElement(MorphShapes.Rect, new Size(3, 3));
+
+        Point? best = null;
+        var bestScore = 0d;
+
+        // 按模式筛选候选颜色；金色魔神主线在同面积下给予小幅加权优先
+        if (mode is QuestMarkerMode.CommissionPurple or QuestMarkerMode.All)
+        {
+            var candidate = DetectBestDiamondInRange(hsv, kernel, bgr.Width, bgr.Height,
+                PurpleLower, PurpleUpper, minPeakValue: 0, ignoreCharacterBodyMask);
+            if (candidate is { } p && p.Area > bestScore)
+            {
+                bestScore = p.Area;
+                best = p.Center;
+            }
+        }
+
+        if (mode is QuestMarkerMode.StoryGoldAndBlue or QuestMarkerMode.All)
+        {
+            var gold = DetectBestDiamondInRange(hsv, kernel, bgr.Width, bgr.Height,
+                GoldLower, GoldUpper, GoldMinPeakValue, ignoreCharacterBodyMask);
+            if (gold is { } g && g.Area * 1.15 > bestScore)
+            {
+                bestScore = g.Area * 1.15;
+                best = g.Center;
+            }
+
+            var blue = DetectBestDiamondInRange(hsv, kernel, bgr.Width, bgr.Height,
+                BlueLower, BlueUpper, BlueMinPeakValue, ignoreCharacterBodyMask);
+            if (blue is { } b && b.Area > bestScore)
+            {
+                bestScore = b.Area;
+                best = b.Center;
+            }
+        }
+
+        return best;
+    }
+
+    /// <summary>
+    /// 在指定 HSV 阈值区间内检测符合菱形几何与 HUD 排除约束的最大候选标记。
+    /// </summary>
+    private static (Point Center, double Area)? DetectBestDiamondInRange(
+        Mat hsv,
+        Mat kernel,
+        int width,
+        int height,
+        Scalar lower,
+        Scalar upper,
+        double minPeakValue,
+        bool ignoreCharacterBodyMask)
+    {
+        // 1. 颜色阈值分割 + 小核闭运算，把菱形描边与内部高亮连成一个轮廓
+        using var mask = new Mat();
+        Cv2.InRange(hsv, lower, upper, mask);
         Cv2.MorphologyEx(mask, mask, MorphTypes.Close, kernel);
 
-        // 2. 外轮廓筛选：尺寸、宽高比、面积与填充率都要符合菱形标记，并排除固定 HUD 与角色本体区域的紫色元素
+        // 2. 外轮廓筛选：尺寸、宽高比、面积与填充率都要符合菱形标记，并排除固定 HUD 与角色本体区域
         Cv2.FindContours(mask, out var contours, out _, RetrievalModes.External, ContourApproximationModes.ApproxSimple);
         if (contours.Length == 0)
         {
             return null;
         }
 
-        var scale = bgr.Height / 1080.0;
+        var scale = height / 1080.0;
         var minSide = MinSide1080 * scale;
         var maxSide = MaxSide1080 * scale;
         var minArea = MinArea1080 * scale * scale;
-        var width = bgr.Width;
-        var height = bgr.Height;
 
         Point? best = null;
         var bestArea = 0d;
@@ -166,7 +268,7 @@ public static class QuestMarkerDetector
 
             var cx = rect.X + rect.Width / 2.0;
             var cy = rect.Y + rect.Height / 2.0;
-            // 排除小地图、顶部状态栏、底部技能栏与右侧队伍 HUD 内的固定紫色元素
+            // 排除小地图、顶部状态栏、底部技能栏与右侧队伍 HUD 内的固定彩色元素
             if (cx < width * MinimapWidthRatio && cy < height * MinimapHeightRatio)
             {
                 continue;
@@ -175,19 +277,32 @@ public static class QuestMarkerDetector
             {
                 continue;
             }
-            // 排除右侧 4 人队伍栏及左侧元素爆发图标区域，防止八重神子/雷电将军等紫色大招图标误当成追踪标记
+            // 排除右侧 4 人队伍栏及左侧元素爆发图标区域，防止大招图标误当成追踪标记
             if (cx >= width * PartyHudLeftRatio
                 && cy >= height * PartyHudTopRatio && cy <= height * PartyHudBottomRatio)
             {
                 continue;
             }
-            // 排除屏幕中央角色本体区域，防止雷电将军等紫色服饰/雷环误当成正前方追踪标记；
+            // 排除屏幕中央角色本体区域，防止服饰/特效误当成正前方追踪标记；
             // 近距兜底（已要求下方 OCR 读到距离数字）允许关闭该屏蔽
             if (!ignoreCharacterBodyMask
                 && cx >= width * CharacterBodyLeftRatio && cx <= width * CharacterBodyRightRatio
                 && cy >= height * CharacterBodyTopRatio && cy <= height * CharacterBodyBottomRatio)
             {
                 continue;
+            }
+
+            // 金/蓝标记要求轮廓 ROI 内存在高光核心，抑制暖墙/水面/天空等低对比色块误检
+            if (minPeakValue > 0)
+            {
+                using var roiHsv = new Mat(hsv, rect);
+                using var roiMask = new Mat(mask, rect);
+                using var valueChannel = roiHsv.ExtractChannel(2);
+                Cv2.MinMaxLoc(valueChannel, out _, out var maxVal, out _, out _, roiMask);
+                if (maxVal < minPeakValue)
+                {
+                    continue;
+                }
             }
 
             if (area > bestArea)
@@ -197,6 +312,6 @@ public static class QuestMarkerDetector
             }
         }
 
-        return best;
+        return best is { } center ? (center, bestArea) : null;
     }
 }

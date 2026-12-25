@@ -657,16 +657,16 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         return new SmartToolResult(true, "enemy_visible", "行进中检测到敌人血条且已接近，交回自动战斗");
                     }
 
-                    var centerX = hasFreshLiveVision ? live!.MarkerCenterX : (ra != null ? FindBlueTrackPointCenterX(ra) : null);
+                    var centerX = hasFreshLiveVision ? live!.MarkerCenterX : (ra != null ? FindBlueTrackPointCenterX(ra, session.MarkerMode) : null);
                     var frameWidth = hasFreshLiveVision ? live!.FrameWidth : (ra?.Width ?? 1920);
 
-                    // 近距兜底：脚前 ≤10m 或精确踩点时，紫色菱形常落入屏幕中央角色屏蔽框；
-                    // 仅当下方 OCR 确实读到距离数字时才采纳，防止把角色紫色服饰误当成标记
+                    // 近距兜底：脚前 ≤10m 或精确踩点时，任务菱形标记常落入屏幕中央角色屏蔽框；
+                    // 仅当下方 OCR 确实读到距离数字时才采纳，防止把角色服饰误当成标记
                     if (centerX == null && (exactReach || lastDistance is <= 10.0))
                     {
                         using var ownProbeRa = ra == null ? runtime.CaptureToRectArea() : null;
                         var probeRa = ra ?? ownProbeRa!;
-                        if (QuestMarkerDetector.FindPixelCenter(probeRa, ignoreCharacterBodyMask: true) is { } fallbackCenter
+                        if (QuestMarkerDetector.FindPixelCenter(probeRa, ignoreCharacterBodyMask: true, mode: session.MarkerMode) is { } fallbackCenter
                             && TrackerReader.TryReadMarkerDistance(probeRa, fallbackCenter) != null)
                         {
                             centerX = fallbackCenter.X;
@@ -762,7 +762,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                 if (!scannedForMarker)
                                 {
                                     scannedForMarker = true;
-                                    var sweep = await SweepForMarkerAsync(runtime, stopOnF, lastDistance, ct).ConfigureAwait(false);
+                                    var sweep = await SweepForMarkerAsync(runtime, stopOnF, lastDistance, session.MarkerMode, ct).ConfigureAwait(false);
                                     if (sweep == SweepResult.Arrived)
                                     {
                                         return new SmartToolResult(true, "arrived", "环视寻找目标时已进入对话界面或检测到目标附近 F 交互提示，停止前进");
@@ -775,7 +775,8 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                     }
                                 }
 
-                                return new SmartToolResult(false, "lost_marker", $"累计 {lostCount} 次且环视一周后仍未找到紫色追踪标记，停止前进");
+                                var markerLabel = session.MarkerMode == QuestMarkerMode.CommissionPurple ? "紫色追踪标记" : "任务追踪标记";
+                                return new SmartToolResult(false, "lost_marker", $"累计 {lostCount} 次且环视一周后仍未找到{markerLabel}，停止前进");
                             }
                         }
                     }
@@ -1145,23 +1146,25 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     /// </summary>
     /// <param name="ra">整帧截图区域。</param>
     /// <returns>标记中心横坐标；未找到时返回 null。</returns>
-    private static double? FindBlueTrackPointCenterX(ImageRegion ra)
+    private static double? FindBlueTrackPointCenterX(ImageRegion ra, QuestMarkerMode mode = QuestMarkerMode.CommissionPurple)
     {
-        return QuestMarkerDetector.FindPixelCenter(ra)?.X;
+        return QuestMarkerDetector.FindPixelCenter(ra, ignoreCharacterBodyMask: false, mode: mode)?.X;
     }
 
     /// <summary>
-    /// 丢失追踪标记时水平旋转视角扫视一周，寻找视野外（如角色背后）的紫色追踪标记、对话界面或近距离 F 提示。
+    /// 丢失追踪标记时水平旋转视角扫视一周，寻找视野外（如角色背后）的任务追踪标记、对话界面或近距离 F 提示。
     /// </summary>
     /// <param name="runtime">运行环境。</param>
     /// <param name="stopOnF">是否允许因 F 提示提前结束。</param>
     /// <param name="lastDistance">最近读取到的追踪距离（米）。</param>
+    /// <param name="mode">标记颜色检测模式。</param>
     /// <param name="ct">取消令牌。</param>
     /// <returns>环视结果：命中对话或近距离 F 提示返回 Arrived，重新找到标记返回 MarkerFound，否则返回 NotFound。</returns>
     private static async Task<SweepResult> SweepForMarkerAsync(
         GameRuntime runtime,
         bool stopOnF,
         double? lastDistance,
+        QuestMarkerMode mode,
         CancellationToken ct)
     {
         for (var i = 0; i < ScanSweepSteps; i++)
@@ -1174,7 +1177,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             {
                 return SweepResult.Arrived;
             }
-            if (FindBlueTrackPointCenterX(scanRa) != null)
+            if (FindBlueTrackPointCenterX(scanRa, mode) != null)
             {
                 return SweepResult.MarkerFound;
             }

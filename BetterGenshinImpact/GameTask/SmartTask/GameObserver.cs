@@ -34,6 +34,11 @@ public sealed class GameObserver
     private readonly MiniMapSceneLocator _sceneLocator = new();
 
     /// <summary>
+    /// 实例级提瓦特导航匹配器（避免与 PathExecutor 使用的静态 Navigation 单例并发竞争）。
+    /// </summary>
+    private readonly NavigationInstance _navigation = new();
+
+    /// <summary>
     /// 本次运行使用的运行环境。
     /// </summary>
     private readonly GameRuntime _runtime;
@@ -106,13 +111,13 @@ public sealed class GameObserver
                              && live.IsOcrFresh(TimeSpan.FromMilliseconds(2500))
                              && live.Tracker != null;
 
-            observation.Tracker = useLiveOcr ? live!.Tracker : _tracker.Read(ra);
+            observation.Tracker = useLiveOcr ? live!.Tracker : _tracker.Read(ra, session.MarkerMode);
             observation.InteractionPromptVisible = Bv.FindF(ra);
             observation.TaskIntent = CommissionIntentClassifier.Classify(observation.Tracker?.Text);
 
             var playerCoord = useLiveOcr && live!.PlayerPosition != null
                 ? live.PlayerPosition
-                : TryLocatePlayer(ra, _config, _sceneLocator);
+                : TryLocatePlayer(ra, _config, _sceneLocator, _navigation);
             if (playerCoord != null)
             {
                 session.LastPlayerPosition = playerCoord;
@@ -183,6 +188,12 @@ public sealed class GameObserver
         CommissionKnowledgeBase knowledgeBase,
         string? trackerText)
     {
+        // 主线/世界任务/通用代理不套用每日委托知识库与重置逻辑，防止阶段文案变化反复清空传送坐标与复苏次数上限
+        if (session.MarkerMode != QuestMarkerMode.CommissionPurple)
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(trackerText))
         {
             return;
@@ -213,9 +224,13 @@ public sealed class GameObserver
     }
 
     /// <summary>
-    /// 尝试通过 BetterGI 小地图引擎实时匹配玩家提瓦特坐标；地图资源未就绪时静默返回 null。
+    /// 尝试通过 BetterGI 小地图引擎实时匹配玩家坐标；地图资源未就绪时静默返回 null。
     /// </summary>
-    internal static MapCoordinate? TryLocatePlayer(ImageRegion ra, AllConfig config, MiniMapSceneLocator? sceneLocator = null)
+    internal static MapCoordinate? TryLocatePlayer(
+        ImageRegion ra,
+        AllConfig config,
+        MiniMapSceneLocator? sceneLocator = null,
+        NavigationInstance? navigation = null)
     {
         try
         {
@@ -247,6 +262,32 @@ public sealed class GameObserver
                 {
                     // 分类模型或子地图资源缺失时无缝回落到提瓦特默认定位路径
                 }
+            }
+
+            // 传入实例级 NavigationInstance 时仅预热地图本身并独立定位，彻底避免与 PathExecutor 争夺静态 Navigation 单例
+            if (navigation != null)
+            {
+                lock (LocateLock)
+                {
+                    if (!string.Equals(_warmedUpMethod, method, StringComparison.Ordinal))
+                    {
+                        MapManager.GetMap(MapTypes.Teyvat, method).WarmUp();
+                        _warmedUpMethod = method;
+                    }
+                }
+
+                var localImgPos = navigation.GetPosition(ra, nameof(MapTypes.Teyvat), method);
+                if (localImgPos != default && (Math.Abs(localImgPos.X) > 0.01f || Math.Abs(localImgPos.Y) > 0.01f))
+                {
+                    var map = MapManager.GetMap(MapTypes.Teyvat, method);
+                    if (map.ConvertImageCoordinatesToGenshinMapCoordinates(localImgPos) is { } gamePos
+                        && (Math.Abs(gamePos.X) > 0.01f || Math.Abs(gamePos.Y) > 0.01f))
+                    {
+                        return new MapCoordinate(Math.Round(gamePos.X, 1), Math.Round(gamePos.Y, 1), nameof(MapTypes.Teyvat));
+                    }
+                }
+
+                return null;
             }
 
             lock (LocateLock)

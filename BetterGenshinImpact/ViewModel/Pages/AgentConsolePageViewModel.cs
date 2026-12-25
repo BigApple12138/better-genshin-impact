@@ -157,6 +157,13 @@ public partial class AgentConsolePageViewModel : ObservableObject, IViewModel, I
         StartSoloTaskAsync(SmartDailyCommissionTask.TaskId, "智能每日委托", null);
 
     /// <summary>
+    /// 一键启动智能主线/世界任务。
+    /// </summary>
+    [RelayCommand]
+    private Task QuickRunStoryQuestAsync() =>
+        StartSoloTaskAsync(SmartStoryQuestTask.TaskId, "智能主线/世界任务", null);
+
+    /// <summary>
     /// 一键启动智能酒馆挑战。
     /// </summary>
     [RelayCommand]

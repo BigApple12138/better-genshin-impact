@@ -96,7 +96,22 @@ public sealed class SmartSkillSession
     public int StatueRecoverCount { get; set; }
 
     /// <summary>
-    /// 后台常驻实时感知总线（“眼睛”）；运行时由 <c>SmartDailyCommissionTask</c> 启动并注入，供技能零阻塞读取。
+    /// 当前会话使用的任务追踪标记颜色模式（每日委托为紫色，主线/世界任务为金蓝，通用代理为三色全检）。
+    /// </summary>
+    public QuestMarkerMode MarkerMode { get; set; } = QuestMarkerMode.CommissionPurple;
+
+    /// <summary>
+    /// 传送前是否允许匹配每日委托预录路径脚本（主线/通用代理设为 false，避免误套每日委托路径）。
+    /// </summary>
+    public bool UseCommissionPathMatcher { get; set; } = true;
+
+    /// <summary>
+    /// 主线/世界任务最近一次观测到的左侧追踪阶段文本，用于判断剧情阶段是否已推进。
+    /// </summary>
+    public string ActiveStoryObjective { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 后台常驻实时感知总线（“眼睛”）；运行时由任务启动并注入，供技能零阻塞读取。
     /// </summary>
     public LivePerceptionBus? PerceptionBus { get; set; }
 

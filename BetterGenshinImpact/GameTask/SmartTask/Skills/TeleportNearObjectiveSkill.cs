@@ -107,11 +107,14 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 {
                     explicitCandidate = session.CandidateTeleports.FirstOrDefault(c => !c.Failed) ?? explicitCandidate;
                 }
+                var explicitMapName = !string.IsNullOrWhiteSpace(session.ObjectiveWorldPosition?.MapName)
+                    ? session.ObjectiveWorldPosition!.MapName
+                    : nameof(MapTypes.Teyvat);
                 var tpTaskDirect = new TpTask(runtime, config, ct);
                 enteredMapOrMenu = true;
-                TaskControl.Logger.LogInformation("智能委托：按指定候选序号 [{Index}] 传送至「{Name}」({X:0.#}, {Y:0.#})",
-                    candidateIndex, explicitCandidate.Name, explicitCandidate.X, explicitCandidate.Y);
-                await tpTaskDirect.Tp(explicitCandidate.X, explicitCandidate.Y, nameof(MapTypes.Teyvat)).ConfigureAwait(false);
+                TaskControl.Logger.LogInformation("智能任务：按指定候选序号 [{Index}] 传送至「{Name}」({X:0.#}, {Y:0.#})[{Map}]",
+                    candidateIndex, explicitCandidate.Name, explicitCandidate.X, explicitCandidate.Y, explicitMapName);
+                await tpTaskDirect.Tp(explicitCandidate.X, explicitCandidate.Y, explicitMapName).ConfigureAwait(false);
                 session.LastTeleportId = explicitCandidate.Id;
                 teleported = true;
                 return new SmartToolResult(true, "ok",
@@ -127,7 +130,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 var scale = questCapture.GetAssetScale();
                 var offsetX = (int)Math.Round(250 * scale);
                 var offsetY = (int)Math.Round(60 * scale);
-                var trackButton = questCapture.Derive(
+                using var trackButton = questCapture.Derive(
                     Math.Max(0, questCapture.Width - offsetX),
                     Math.Max(0, questCapture.Height - offsetY));
                 trackButton.Click();
@@ -137,18 +140,39 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
 
             await runtime.Delay(MapReadyDelayMs, ct);
 
-            // 3. 尝试读取大地图中心（即当前追踪目标）的真实提瓦特坐标（两次尝试，单次失败不弃整个路径层）
+            // 3. 尝试读取大地图中心（即当前追踪目标）的真实坐标：优先提瓦特，若玩家当前处于独立地图则补充尝试该地图
             var tpTask = new TpTask(runtime, config, ct);
-            Point2f? objectivePos = null;
-            for (var attempt = 0; attempt < 2 && objectivePos == null; attempt++)
+            var candidateMaps = new List<string> { nameof(MapTypes.Teyvat) };
+            if (!string.IsNullOrWhiteSpace(session.LastPlayerPosition?.MapName)
+                && !string.Equals(session.LastPlayerPosition.MapName, nameof(MapTypes.Teyvat), StringComparison.OrdinalIgnoreCase))
             {
-                try
+                candidateMaps.Insert(0, session.LastPlayerPosition.MapName);
+            }
+
+            Point2f? objectivePos = null;
+            var resolvedMapName = nameof(MapTypes.Teyvat);
+            foreach (var mapName in candidateMaps)
+            {
+                for (var attempt = 0; attempt < 2 && objectivePos == null; attempt++)
                 {
-                    objectivePos = tpTask.GetPositionFromBigMapNullable(nameof(MapTypes.Teyvat));
+                    try
+                    {
+                        var found = tpTask.GetPositionFromBigMapNullable(mapName);
+                        if (found is { } fp && (Math.Abs(fp.X) > 0.01f || Math.Abs(fp.Y) > 0.01f))
+                        {
+                            objectivePos = fp;
+                            resolvedMapName = mapName;
+                        }
+                    }
+                    catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+                    {
+                        TaskControl.Logger.LogDebug(e, "智能任务：大地图 {Map} 坐标识别失败（第 {Attempt} 次）", mapName, attempt + 1);
+                    }
                 }
-                catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+
+                if (objectivePos != null)
                 {
-                    TaskControl.Logger.LogDebug(e, "智能委托：大地图坐标识别失败（第 {Attempt} 次）", attempt + 1);
+                    break;
                 }
             }
 
@@ -157,11 +181,12 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 session.ObjectiveWorldPosition = new MapCoordinate(
                     Math.Round(objPos.X, 1),
                     Math.Round(objPos.Y, 1),
-                    nameof(MapTypes.Teyvat));
-                TaskControl.Logger.LogInformation("智能委托：识别到追踪目标提瓦特坐标 ({X:0.#}, {Y:0.#})", objPos.X, objPos.Y);
+                    resolvedMapName);
+                TaskControl.Logger.LogInformation("智能任务：识别到追踪目标坐标 ({X:0.#}, {Y:0.#})[{Map}]", objPos.X, objPos.Y, resolvedMapName);
 
-                // 3.1 第一层：匹配本地 User\AutoPathing 现成委托路径，命中则直接交由原生 PathExecutor 沿路跑图
-                if (usePathing && candidateIndex < 0)
+                // 3.1 第一层：仅每日委托模式匹配本地 User\AutoPathing 现成委托路径，主线/通用代理跳过以免误套委托路线
+                if (usePathing && session.UseCommissionPathMatcher && candidateIndex < 0
+                    && string.Equals(resolvedMapName, nameof(MapTypes.Teyvat), StringComparison.OrdinalIgnoreCase))
                 {
                     var pathRes = await TryRunMatchedPathAsync(runtime, config, session, initialTrackerText, objPos, ct)
                         .ConfigureAwait(false);
@@ -173,7 +198,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 }
 
                 // 3.2 第二层：计算目标附近 5 个候选传送点（优先大世界锚点与七天神像，过滤秘境点以免点到未解锁秘境报错）
-                var rawNearest = tpTask.GetNearestNTpPoints(objPos.X, objPos.Y, nameof(MapTypes.Teyvat), MaxCandidateTeleports * 3);
+                var rawNearest = tpTask.GetNearestNTpPoints(objPos.X, objPos.Y, resolvedMapName, MaxCandidateTeleports * 3);
                 var nearestPoints = FilterOverworldWaypoints(rawNearest, MaxCandidateTeleports);
                 if (nearestPoints.Count > 0)
                 {
@@ -184,13 +209,13 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                     var chosen = SelectCandidateTeleport(summaries, candidateIndex);
                     if (chosen != null)
                     {
-                        TaskControl.Logger.LogInformation("智能委托：精准传送至候选 [{Index}]「{Name}」（相对目标 {Dir}）",
-                            chosen.Index, chosen.Name, chosen.DirectionFromObjective);
-                        await tpTask.Tp(chosen.X, chosen.Y, nameof(MapTypes.Teyvat)).ConfigureAwait(false);
+                        TaskControl.Logger.LogInformation("智能任务：精准传送至候选 [{Index}]「{Name}」（相对目标 {Dir}）[{Map}]",
+                            chosen.Index, chosen.Name, chosen.DirectionFromObjective, resolvedMapName);
+                        await tpTask.Tp(chosen.X, chosen.Y, resolvedMapName).ConfigureAwait(false);
                         session.LastTeleportId = chosen.Id;
                         teleported = true;
                         return new SmartToolResult(true, "ok",
-                            $"已精准传送到 [{chosen.Index}] {chosen.Name}（目标坐标 ({objPos.X:0.#},{objPos.Y:0.#})，传送点位于目标{chosen.DirectionFromObjective}，共 {summaries.Count} 个候选点可切换）");
+                            $"已精准传送到 [{chosen.Index}] {chosen.Name}（目标坐标 ({objPos.X:0.#},{objPos.Y:0.#})[{resolvedMapName}]，传送点位于目标{chosen.DirectionFromObjective}，共 {summaries.Count} 个候选点可切换）");
                     }
                 }
             }
@@ -211,7 +236,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             if (fallbackCoord != null)
             {
                 var fallbackPos = new Point2f((float)fallbackCoord.X, (float)fallbackCoord.Y);
-                if (usePathing && candidateIndex < 0)
+                if (usePathing && session.UseCommissionPathMatcher && candidateIndex < 0)
                 {
                     TaskControl.Logger.LogInformation("智能委托：未从大地图读到目标坐标，改用近似坐标 ({X:0.#}, {Y:0.#}) 兜底匹配本地路径",
                         fallbackPos.X, fallbackPos.Y);
@@ -272,7 +297,8 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                     return new SmartToolResult(false, "teleport_failed", "地图上未找到可用的传送点图标");
                 }
 
-                mapCapture.Derive(nearest.Value).Click();
+                using var iconRa = mapCapture.Derive(nearest.Value);
+                iconRa.Click();
             }
 
             await runtime.Delay(WaypointPanelDelayMs, ct);
@@ -571,7 +597,8 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 {
                     var first = options[0];
                     var clickRect = new Rect(roi.X + first.X, roi.Y + first.Y, first.Width, first.Height);
-                    panelCapture.Derive(clickRect).Click();
+                    using var clickRa = panelCapture.Derive(clickRect);
+                    clickRa.Click();
                 }
             }
         }

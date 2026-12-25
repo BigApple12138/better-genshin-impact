@@ -95,6 +95,9 @@
                                    Command="{Binding ViewModel.QuickRunDailyCommissionCommand}"
                                    Content="智能每日委托" />
                         <ui:Button Margin="0,0,8,8"
+                                   Command="{Binding ViewModel.QuickRunStoryQuestCommand}"
+                                   Content="智能主线/剧情" />
+                        <ui:Button Margin="0,0,8,8"
                                    Command="{Binding ViewModel.QuickRunTavernChallengeCommand}"
                                    Content="智能酒馆挑战" />
                         <ui:Button Margin="0,0,8,8"

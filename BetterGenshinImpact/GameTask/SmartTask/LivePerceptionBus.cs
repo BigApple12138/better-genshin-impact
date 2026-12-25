@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
+using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.MapMask;
@@ -89,6 +90,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
     private readonly object _mergeLock = new();
     private readonly CameraAngleFilter _cameraAngleFilter = new();
     private readonly MiniMapSceneLocator _sceneLocator = new();
+    private readonly NavigationInstance _navigation = new();
     private CameraAngleReader? _cameraAngleReader;
     private volatile bool _stopping;
     private int _visionUnknownStreak;
@@ -207,7 +209,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                         {
                             _visionUnknownStreak = 0;
                             hasF = Bv.FindF(ra);
-                            var center = QuestMarkerDetector.FindPixelCenter(ra);
+                            var center = QuestMarkerDetector.FindPixelCenter(ra, ignoreCharacterBodyMask: false, mode: _session.MarkerMode);
                             markerX = center?.X;
                             markerY = center?.Y;
                             // 读取小地图镜头朝向（向右为 0°、顺时针为正，约 1.5ms/帧），供无紫标时罗盘精准转向
@@ -297,8 +299,8 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                 var frameTime = DateTimeOffset.UtcNow;
                 if (ra != null && Bv.IsInMainUi(ra))
                 {
-                    var trackerObs = _tracker.Read(ra);
-                    var playerCoord = GameObserver.TryLocatePlayer(ra, config, _sceneLocator);
+                    var trackerObs = _tracker.Read(ra, _session.MarkerMode);
+                    var playerCoord = GameObserver.TryLocatePlayer(ra, config, _sceneLocator, _navigation);
                     if (playerCoord != null)
                     {
                         _session.LastPlayerPosition = playerCoord;
@@ -438,15 +440,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
         }
         finally
         {
-            var allDone = (_visionTask == null || _visionTask.IsCompleted)
-                          && (_ocrTask == null || _ocrTask.IsCompleted);
-            if (allDone)
-            {
-                // 若 Start 从未启动或任务已全部结束，安全回收 reader 与 CTS；未结束时绝不提前释放 CTS
-                Interlocked.Exchange(ref _cameraAngleReader, null)?.Dispose();
-                _cts?.Dispose();
-                _cts = null;
-            }
+            ReleaseResourcesWhenStopped();
         }
     }
 
@@ -461,13 +455,34 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
         try { _cts?.Cancel(); } catch { }
         try { _visionTask?.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
         try { _ocrTask?.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
-        var allDone = (_visionTask == null || _visionTask.IsCompleted)
-                      && (_ocrTask == null || _ocrTask.IsCompleted);
-        if (allDone)
+        ReleaseResourcesWhenStopped();
+    }
+
+    /// <summary>
+    /// 在两个后台循环彻底退出后释放原生缓冲、CTS 与截屏门锁；若当前仍未退出，则挂接完成延续延后回收避免泄漏或并发释放。
+    /// </summary>
+    private void ReleaseResourcesWhenStopped()
+    {
+        var pending = new[] { _visionTask, _ocrTask }
+            .Where(t => t != null && !t.IsCompleted)
+            .Cast<Task>()
+            .ToArray();
+
+        if (pending.Length == 0)
         {
-            Interlocked.Exchange(ref _cameraAngleReader, null)?.Dispose();
-            _cts?.Dispose();
-            _cts = null;
+            DisposeNativeResources();
+            return;
         }
+
+        _logger?.LogWarning("实时感知总线：释放等待超时，尚有 {Count} 个后台环未退出，将在退出后自动回收 CTS 与门锁", pending.Length);
+        _ = Task.WhenAll(pending).ContinueWith(_ => DisposeNativeResources(), TaskScheduler.Default);
+    }
+
+    private void DisposeNativeResources()
+    {
+        Interlocked.Exchange(ref _cameraAngleReader, null)?.Dispose();
+        try { _cts?.Dispose(); } catch { }
+        _cts = null;
+        try { _captureGate.Dispose(); } catch { }
     }
 }

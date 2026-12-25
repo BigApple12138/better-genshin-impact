@@ -285,11 +285,27 @@ public sealed class AutoFightSkill : ISmartSkill
                 {
                     if (result.ReasonCode == SoloTaskReasons.StrategyNotFound)
                     {
+                        // 主线/世界任务/通用代理常见 5 人队或强制试用角色导致常规战斗策略无法匹配，自动降级为通用普攻+EQ轮替
+                        if (session.MarkerMode != QuestMarkerMode.CommissionPurple)
+                        {
+                            TaskControl.Logger.LogInformation("智能任务：常规战斗策略未匹配（可能为试用角色/5人队），启用剧情通用战斗兜底");
+                            var fallbackDuration = Math.Clamp(remainingSeconds, 8, 15);
+                            return await RunStoryFallbackCombatAsync(runtime, fallbackDuration, ct).ConfigureAwait(false);
+                        }
+
                         return new SmartToolResult(false, "strategy_missing", result.Message);
                     }
 
                     if (result.Kind is SoloTaskResultKind.Failed or SoloTaskResultKind.Skipped)
                     {
+                        if (session.MarkerMode != QuestMarkerMode.CommissionPurple
+                            && result.Message?.Contains("队伍", StringComparison.Ordinal) == true)
+                        {
+                            TaskControl.Logger.LogInformation("智能任务：常规队伍识别失败（{Msg}），启用剧情通用战斗兜底", result.Message);
+                            var fallbackDuration = Math.Clamp(remainingSeconds, 8, 15);
+                            return await RunStoryFallbackCombatAsync(runtime, fallbackDuration, ct).ConfigureAwait(false);
+                        }
+
                         return new SmartToolResult(false, "failed",
                             string.IsNullOrWhiteSpace(result.Message) ? "自动战斗失败" : result.Message);
                     }
@@ -525,6 +541,89 @@ public sealed class AutoFightSkill : ISmartSkill
 
         taskHint = $"每日委托战斗：{commissionTitle?.Trim()}（追踪：{trackerText?.Trim()}；涉及「{hit}」，请优先选择擅长应对该目标的队伍）";
         return true;
+    }
+
+    /// <summary>
+    /// 剧情试玩/5人队通用战斗兜底：不依赖 4 人头像与连招脚本，按短周期面向可见血条执行 E/Q + 普攻连段与轻闪避。
+    /// </summary>
+    private static async Task<SmartToolResult> RunStoryFallbackCombatAsync(
+        GameRuntime runtime,
+        int durationSeconds,
+        CancellationToken ct)
+    {
+        var dpi = runtime.SystemInfo.DpiScale;
+        var assetScale = runtime.SystemInfo.AssetScale;
+        var sw = Stopwatch.StartNew();
+        var cycle = 0;
+
+        try
+        {
+            while (sw.Elapsed.TotalSeconds < durationSeconds)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                // 轻度面向画面内最近的敌人血条，防止背对怪物空挥
+                using (var capture = runtime.CaptureToRectArea())
+                {
+                    if (Bv.IsInTalkUi(capture))
+                    {
+                        return new SmartToolResult(true, "progressed", "通用战斗期间已进入剧情对话，停止输出");
+                    }
+
+                    if (!Bv.IsInMainUi(capture))
+                    {
+                        break;
+                    }
+
+                    var bars = AvatarRecognition.FindBloodBars(runtime, capture, updateLegendaryTracker: false)
+                        .Where(b => b.x > (int)(200 * assetScale) && b.width >= 15 && b.width <= 260)
+                        .ToList();
+                    if (bars.Count > 0)
+                    {
+                        var centerX = capture.Width * 0.5;
+                        var best = bars.OrderBy(b => Math.Abs((b.x + b.width * 0.5) - centerX)).First();
+                        var offsetX = (best.x + best.width * 0.5) - centerX;
+                        if (Math.Abs(offsetX) > 45)
+                        {
+                            InputHub.Foreground.Mouse.MoveMouseBy((int)(offsetX * 0.45 * dpi), 0);
+                            await runtime.Delay(100, ct).ConfigureAwait(false);
+                        }
+                    }
+                }
+
+                // 依次尝试战技 E、爆发 Q（偶发轮次），其余时间打普攻连段
+                InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
+                await runtime.Delay(250, ct).ConfigureAwait(false);
+                if (cycle % 2 == 0)
+                {
+                    InputHub.Foreground.SimulateAction(GIActions.ElementalBurst);
+                    await runtime.Delay(250, ct).ConfigureAwait(false);
+                }
+
+                for (var hit = 0; hit < 4 && sw.Elapsed.TotalSeconds < durationSeconds; hit++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+                    await runtime.Delay(320, ct).ConfigureAwait(false);
+                }
+
+                if (cycle % 3 == 2)
+                {
+                    InputHub.Foreground.SimulateAction(GIActions.SprintKeyboard);
+                    await runtime.Delay(180, ct).ConfigureAwait(false);
+                }
+
+                cycle++;
+            }
+
+            return new SmartToolResult(true, "progressed",
+                $"已执行剧情通用试玩战斗兜底（{sw.Elapsed.TotalSeconds:0.#} 秒），请结合左侧追踪栏或截图确认敌情");
+        }
+        catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+        {
+            TaskControl.Logger.LogWarning(e, "智能任务：剧情通用战斗兜底异常");
+            return new SmartToolResult(false, "exception", $"剧情通用战斗兜底异常：{e.Message}");
+        }
     }
 
     /// <summary>
@@ -764,7 +863,7 @@ public sealed class AutoFightSkill : ISmartSkill
                     return true;
                 }
             }
-            catch (Exception e) when (e is not OperationCanceledException)
+            catch (Exception e) when (e is not OperationCanceledException and not NormalEndException)
             {
                 // 截图失败视为暂不在主界面，下一轮重试
             }

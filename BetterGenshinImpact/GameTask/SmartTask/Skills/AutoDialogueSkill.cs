@@ -26,9 +26,9 @@ public sealed class AutoDialogueSkill : ISmartSkill
     private const int MinSeconds = 1;
 
     /// <summary>
-    /// 允许的最长对话秒数（上限 60 秒）。
+    /// 允许的最长对话秒数（上限 120 秒，覆盖主线长对话）。
     /// </summary>
-    private const int MaxSeconds = 60;
+    private const int MaxSeconds = 120;
 
     /// <summary>
     /// 未提供 seconds 参数时的默认秒数。
@@ -49,7 +49,7 @@ public sealed class AutoDialogueSkill : ISmartSkill
     public string Name => "auto_dialogue";
 
     /// <inheritdoc />
-    public string Description => "在对话界面驱动自动剧情（跳过对话、选择选项、关闭弹出页）直到对话结束；参数 seconds 为最长持续秒数（1~60，默认 30）。结果码：ended / timeout / not_in_dialogue。";
+    public string Description => "在对话界面驱动自动剧情（跳过对话、选择选项、关闭弹出页）直到对话结束；参数 seconds 为最长持续秒数（1~120，默认 30）。结果码：ended / timeout / not_in_dialogue。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
@@ -123,6 +123,7 @@ public sealed class AutoDialogueSkill : ISmartSkill
         {
             // 无论成功、超时还是异常/取消都关闭触发器，释放其占用的资源与后台等待
             trigger?.OnDisabled();
+            (trigger as IDisposable)?.Dispose();
         }
     }
 

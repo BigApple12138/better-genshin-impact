@@ -45,6 +45,11 @@ public sealed class TrackerReader
     private Point _lastMarkerDistancePoint;
 
     /// <summary>
+    /// 最近一次执行标记距离 OCR 时对应的左侧追踪栏文本（任务阶段切换时立即失效缓存）。
+    /// </summary>
+    private string _lastMarkerDistanceTrackerText = string.Empty;
+
+    /// <summary>
     /// 最近一次标记距离 OCR 的解析结果（可能是 null）。
     /// </summary>
     private double? _lastMarkerDistance;
@@ -179,8 +184,9 @@ public sealed class TrackerReader
     /// 读取当前截图中的任务追踪信息。
     /// </summary>
     /// <param name="ra">整帧截图区域（1080P 归一化帧），不持有所有权。</param>
+    /// <param name="markerMode">任务追踪标记颜色模式（默认紫色委托标记，保持向后兼容）。</param>
     /// <returns>追踪观察结果；文本与追踪标记均未找到时返回 null。</returns>
-    public TrackerObservation? Read(ImageRegion ra)
+    public TrackerObservation? Read(ImageRegion ra, QuestMarkerMode markerMode = QuestMarkerMode.CommissionPurple)
     {
         ArgumentNullException.ThrowIfNull(ra);
 
@@ -208,10 +214,11 @@ public sealed class TrackerReader
 
         var distance = ParseDistance(text);
 
-        // 3. 定位追踪目标标记（紫色菱形任务标记）并归一化其中心坐标（以整帧宽高为基准）
+        // 3. 定位追踪目标标记（按模式识别紫色委托 / 金蓝主线世界任务标记）并归一化其中心坐标
         double? markerX = null;
         double? markerY = null;
-        if (ra.Width > 0 && ra.Height > 0 && QuestMarkerDetector.FindPixelCenter(ra) is { } markerCenter)
+        if (ra.Width > 0 && ra.Height > 0
+            && QuestMarkerDetector.FindPixelCenter(ra, ignoreCharacterBodyMask: false, mode: markerMode) is { } markerCenter)
         {
             markerX = markerCenter.X / (double)ra.Width;
             markerY = markerCenter.Y / (double)ra.Height;
@@ -224,12 +231,14 @@ public sealed class TrackerReader
                 var moveTolerance = ra.Width * MarkerDistanceMoveToleranceRatio;
                 var needRead = (now - _lastMarkerDistanceReadUtc).TotalMilliseconds >= MarkerDistanceReadIntervalMs
                                || Math.Abs(markerCenter.X - _lastMarkerDistancePoint.X) > moveTolerance
-                               || Math.Abs(markerCenter.Y - _lastMarkerDistancePoint.Y) > moveTolerance;
+                               || Math.Abs(markerCenter.Y - _lastMarkerDistancePoint.Y) > moveTolerance
+                               || !string.Equals(text, _lastMarkerDistanceTrackerText, StringComparison.Ordinal);
                 if (needRead)
                 {
                     _lastMarkerDistance = TryReadMarkerDistance(ra, markerCenter);
                     _lastMarkerDistanceReadUtc = now;
                     _lastMarkerDistancePoint = markerCenter;
+                    _lastMarkerDistanceTrackerText = text;
                 }
 
                 distance = _lastMarkerDistance;

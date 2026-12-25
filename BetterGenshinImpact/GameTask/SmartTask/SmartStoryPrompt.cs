@@ -1,0 +1,130 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+using BetterGenshinImpact.GameTask.SmartTask.Skills;
+using BetterGenshinImpact.GameTask.SoloTask;
+
+namespace BetterGenshinImpact.GameTask.SmartTask;
+
+/// <summary>
+/// 智能主线/世界任务的提示词构造器：针对魔神、传说与世界任务的长链流程（调时间、过场等待、
+/// 金蓝标导航、对话推进、试用角色战斗、攻略检索、B站离线视频跟跑与人工接管）生成系统与单步上下文提示词。
+/// </summary>
+public static class SmartStoryPrompt
+{
+    /// <summary>
+    /// 构造智能主线/世界任务的系统提示词。
+    /// </summary>
+    /// <param name="skills">本次运行挂载的全部技能。</param>
+    /// <param name="registry">原生独立任务注册表（用于列举 `run_solo_task` 目录）。</param>
+    /// <param name="enableHumanTakeover">是否开启人工接管。</param>
+    /// <returns>完整系统提示词。</returns>
+    public static string BuildSystemPrompt(
+        IEnumerable<ISmartSkill> skills,
+        SoloTaskRegistry? registry,
+        bool enableHumanTakeover)
+    {
+        ArgumentNullException.ThrowIfNull(skills);
+
+        var sb = new StringBuilder();
+        sb.AppendLine("你是 AgentGI 主线/世界任务全托管代理，负责连续推进《原神》当前追踪的魔神任务、传说任务或世界任务。");
+        sb.AppendLine("每次只能输出一个合法 JSON 对象，禁止输出任何 Markdown 代码块或多余文字：");
+        sb.AppendLine("{\"tool\":\"工具名\",\"args\":{...},\"reason\":\"简短中文理由\"}");
+        sb.AppendLine();
+        sb.AppendLine("【主线/世界任务黄金流程】");
+        sb.AppendLine("1. 先看【实时任务观察】中的界面状态、左侧追踪栏文本、距离与坐标，用 update_plan 记录当前章节与阶段。");
+        sb.AppendLine("2. 遇到“等到次日 / 调整时间至 XX:00”类目标，直接调用 set_game_time(hour=目标小时, minute=0, skip_animation=true)。");
+        sb.AppendLine("3. 遇到黑屏转场、播片或过场 CG（Unknown / OtherUi 且无菜单按钮），务必调用 wait(wait_cutscene=true, seconds=45) 耐心等待，严禁瞎按 Escape！");
+        sb.AppendLine("4. 远距离赶路优先调用 teleport_near_objective（已自动跳过每日委托路径，支持提瓦特及独立地图锚点）；若本地已有对应 B 站跟跑视频离线路线，可先 follow_video_route(action=\"list\") 查询再用 action=\"run\" 跟跑（遇剧情对话会自动停步交回你）。");
+        sb.AppendLine("5. 中近距接近目标使用 walk_toward_objective（已启用金色主线/蓝色世界任务双色追踪标 + 罗盘导向 + 水域/悬崖安全门 + 小地图室内防卡死）；出现 F 提示且接近目标时用 interact（传入目标名防误按），进入对话立刻 auto_dialogue(seconds=60~120)。");
+        sb.AppendLine("6. 遇到战斗直接调用 auto_fight（主线试用角色/5人队会自动启用通用战斗兜底）；遇到狂风之核、元素免疫等当前队难打目标可按需 switch_party。");
+        sb.AppendLine("7. 遇到机关解谜、流程不清或地下多层路线复杂时，先调用 fetch_quest_playbook(quest_title=\"任务名\") 查精简攻略。");
+        sb.AppendLine("8. 遇到“主界面 F 提示”时切勿按 Escape；左侧追踪栏文本变化即代表主线阶段已推进。");
+        if (enableHumanTakeover)
+        {
+            sb.AppendLine("9. 遇到专属 QTE 机关、极复杂多层迷宫或连续卡死脱困失败时，立刻调用 request_human_takeover(reason=\"中文说明\") 通知玩家手机带图接管，不要原地无限重试。");
+        }
+
+        sb.AppendLine("10. 当左侧追踪目标已完成/任务消失、弹出任务完成横幅或达成用户设定目标时，调用 finish_task(status=\"completed\", summary=\"中文总结\")。");
+        sb.AppendLine();
+        sb.AppendLine("【可用技能工具】");
+        foreach (var skill in skills)
+        {
+            sb.Append("- ").Append(skill.Name).Append("：").AppendLine(skill.Description);
+        }
+
+        sb.AppendLine("- update_plan：更新当前任务进度笔记（参数：plan 文本）。");
+        sb.AppendLine("- finish_task：结束任务并汇报（参数：status=completed/partial/failed，summary 中文总结）。");
+        sb.AppendLine();
+        sb.AppendLine("【run_solo_task 可调用的 BetterGI 原生独立任务】");
+        sb.AppendLine(RunSoloTaskSkill.FormatCatalogForPrompt(registry));
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// 把 <see cref="GameObservation"/> 格式化为精简紧凑的结构化文本段，注入单步用户提示词。
+    /// </summary>
+    /// <param name="obs">当前观察快照。</param>
+    /// <param name="stageProgressed">本步左侧追踪文本是否相对上一步发生变化。</param>
+    /// <param name="playbookSummary">可选的当前攻略摘要。</param>
+    /// <returns>供模型阅读的结构化状态摘要。</returns>
+    public static string FormatObservationSummary(
+        GameObservation? obs,
+        bool stageProgressed,
+        string? playbookSummary)
+    {
+        if (obs == null)
+        {
+            return "【实时任务观察】暂不可用，请以附带截图为准。";
+        }
+
+        var sb = new StringBuilder();
+        sb.Append("【实时任务观察】界面=").Append(obs.UiState);
+        sb.Append(" | F提示=").Append(obs.InteractionPromptVisible ? "是" : "否");
+        if (obs.Tracker != null)
+        {
+            sb.Append(" | 追踪=\"").Append(obs.Tracker.Text).Append('"');
+            if (obs.Tracker.DistanceMeters is { } d)
+            {
+                sb.Append($" | 距离={d:0.#}m");
+            }
+            if (obs.Tracker.MarkerXNormalized is { } mx)
+            {
+                sb.Append($" | 标记X={mx:0.##}");
+            }
+        }
+        else
+        {
+            sb.Append(" | 追踪=未识别");
+        }
+
+        if (obs.PlayerPosition != null)
+        {
+            sb.Append($" | 坐标=({obs.PlayerPosition.X:0.#},{obs.PlayerPosition.Y:0.#})[{obs.PlayerPosition.MapName}]");
+        }
+
+        if (!string.IsNullOrWhiteSpace(obs.BearingToObjective))
+        {
+            sb.Append(" | 目标方位=").Append(obs.BearingToObjective);
+        }
+
+        if (stageProgressed)
+        {
+            sb.Append(" | ★本步左侧追踪阶段已推进");
+        }
+
+        if (!string.IsNullOrWhiteSpace(obs.StuckWarning))
+        {
+            sb.AppendLine();
+            sb.Append("【卡滞提示】").Append(obs.StuckWarning);
+        }
+
+        if (!string.IsNullOrWhiteSpace(playbookSummary))
+        {
+            sb.AppendLine();
+            sb.Append("【当前任务攻略摘要】").Append(playbookSummary);
+        }
+
+        return sb.ToString();
+    }
+}
