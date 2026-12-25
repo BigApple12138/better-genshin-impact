@@ -112,16 +112,51 @@ public partial class AutoPickTrigger : ITaskTrigger
         Interlocked.Increment(ref _listVersion);
     }
 
+    /// <summary>
+    /// 极速拾取最小按 F 间隔（毫秒），防止高频连点误触或重置长交互。
+    /// </summary>
+    private const long FastPickMinIntervalMs = 120;
+
+    /// <summary>
+    /// 白名单滚轮翻找最小间隔（毫秒）。
+    /// </summary>
+    private const double WhitelistScrollIntervalMs = 180;
+
+    /// <summary>
+    /// 同一轮连续滚轮冷却重置窗口（毫秒）：超过该间隔无触发后重新允许有限翻找，避免永久卡死。
+    /// </summary>
+    private const double WhitelistScrollResetWindowMs = 900;
+
+    /// <summary>
+    /// 上一次白名单未命中时执行滚轮翻找的 UTC 时间，用于防抖限速。
+    /// </summary>
+    private DateTime _lastWhitelistScrollUtc = DateTime.MinValue;
+
+    /// <summary>
+    /// 上一次执行安全极速拾取的时间戳（TickCount64）。
+    /// </summary>
+    private long _lastFastPickTick;
+
+    /// <summary>
+    /// 当前交互窗口内已连续执行的滚轮翻找次数。
+    /// </summary>
+    private int _whitelistScrollStreak;
+
     public void OnEnabled(object? options)
     {
         _externalConfig = options as AutoPickExternalConfig;
         _lastText = string.Empty;
         _prevClickFrameIndex = -1;
+        _lastWhitelistScrollUtc = DateTime.MinValue;
+        _lastFastPickTick = 0;
+        _whitelistScrollStreak = 0;
     }
 
     public void OnDisabled()
     {
         _externalConfig = null;
+        _lastFastPickTick = 0;
+        _whitelistScrollStreak = 0;
     }
 
     /// <summary>
@@ -324,6 +359,7 @@ public partial class AutoPickTrigger : ITaskTrigger
 
         if (foundRectArea.IsEmpty())
         {
+            _whitelistScrollStreak = 0;
             // 没有识别到F键，先判断是否有滚轮图标信息
             if (HasScrollIcon(content.CaptureRectArea))
             {
@@ -396,6 +432,29 @@ public partial class AutoPickTrigger : ITaskTrigger
             return;
         }
 
+        // 仅在采集任务显式传入 FastPickNonExcluded 租约时启用安全极速拾取（已排除聊天/设置图标）；
+        // 遇到多行滚动列表时让位给 OCR + 白名单滚轮兜底，避免无脑连点第一行杂物
+        var hasScrollIcon = HasScrollIcon(content.CaptureRectArea);
+        if (_externalConfig is { FastPickNonExcluded: true } && !isExcludeIcon && !hasScrollIcon)
+        {
+            var nowTick = Environment.TickCount64;
+            if (nowTick - _lastFastPickTick < FastPickMinIntervalMs)
+            {
+                return;
+            }
+
+            _lastFastPickTick = nowTick;
+            _whitelistScrollStreak = 0;
+            var logName = string.IsNullOrWhiteSpace(_externalConfig.FastPickLogName)
+                ? "极速拾取"
+                : _externalConfig.FastPickLogName;
+            LogPick(content, logName);
+            InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
+            speedTimer.Record("极速拾取");
+            speedTimer.DebugPrint();
+            return;
+        }
+
         //if (config.FastModeEnabled && !isExcludeIcon)
         //{
         //    _fastModePickCount++;
@@ -430,7 +489,7 @@ public partial class AutoPickTrigger : ITaskTrigger
         }
 
         string text;
-        if (config.OcrEngine == nameof(PickOcrEngineEnum.Yap))
+        if (config.OcrEngine == nameof(PickOcrEngineEnum.Yap) || _externalConfig is { PreferYapOcr: true })
         {
             using var textMat = new Mat(content.CaptureRectArea.CacheGreyMat, textRect);
             text = TextInferenceFactory.Pick.Value.Inference(textMat);
@@ -492,6 +551,7 @@ public partial class AutoPickTrigger : ITaskTrigger
             {
                 if (_whitelistModeFinalPickList.Contains(text))
                 {
+                    _whitelistScrollStreak = 0;
                     LogPick(content, text);
                     InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
                 }
@@ -499,8 +559,13 @@ public partial class AutoPickTrigger : ITaskTrigger
                          && !_whitelistModeDoNotPickList.Contains(text))
                 {
                     // 精确未命中时才尝试模糊匹配；OCR 原文命中不拾取列表时以用户排除为准
+                    _whitelistScrollStreak = 0;
                     LogFuzzyPick(content, fuzzyRule, text);
                     InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
+                }
+                else if (hasScrollIcon)
+                {
+                    TryWhitelistScrollDown();
                 }
 
                 return;
@@ -539,8 +604,35 @@ public partial class AutoPickTrigger : ITaskTrigger
             LogPick(content, text);
             InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
         }
+        else if (config.Mode == AutoPickMode.Whitelist && hasScrollIcon)
+        {
+            // OCR 暂空时（如毫秒级掠过晶蝶）仍允许有限翻滚多行列表兜底
+            TryWhitelistScrollDown();
+        }
 
         speedTimer.DebugPrint();
+    }
+
+    /// <summary>
+    /// 在多行交互列表场景下执行带时间窗与冷却保护的有限向下滚轮翻找，防止永久卡死或疯狂死滚。
+    /// </summary>
+    private void TryWhitelistScrollDown()
+    {
+        var now = DateTime.UtcNow;
+        var elapsedMs = (now - _lastWhitelistScrollUtc).TotalMilliseconds;
+        if (elapsedMs >= WhitelistScrollResetWindowMs)
+        {
+            _whitelistScrollStreak = 0;
+        }
+
+        if (_whitelistScrollStreak >= 2 || elapsedMs < WhitelistScrollIntervalMs)
+        {
+            return;
+        }
+
+        _whitelistScrollStreak++;
+        _lastWhitelistScrollUtc = now;
+        InputHub.Foreground.Mouse.VerticalScroll(-1);
     }
 
     private bool DoNotPick(string text)
@@ -605,14 +697,29 @@ public partial class AutoPickTrigger : ITaskTrigger
 
     private bool HasScrollIcon(ImageRegion captureRectArea)
     {
-        // 固定区域颜色判断
-        // (1062,537)  (255,233,44) 黄色
-        // (1062,524)  (255,255,255) 白色
-        // (1062,583)  (255,255,255) 白色
+        // 1080P 基准坐标：(1062,537) 黄色 (255,233,44)，(1062,524)/(1062,554) 白色 (255,255,255)
         var mat = captureRectArea.SrcMat;
-        var color1 = mat.At<Vec3b>(537, 1062);
-        var color2 = mat.At<Vec3b>(524, 1062);
-        var color3 = mat.At<Vec3b>(554, 1062);
+        if (mat == null || mat.Empty())
+        {
+            return false;
+        }
+
+        var scale = captureRectArea.GetAssetScale();
+        var col = (int)Math.Round(1062 * scale);
+        var row1 = (int)Math.Round(537 * scale);
+        var row2 = (int)Math.Round(524 * scale);
+        var row3 = (int)Math.Round(554 * scale);
+        if (col < 0 || col >= mat.Cols
+            || row1 < 0 || row1 >= mat.Rows
+            || row2 < 0 || row2 >= mat.Rows
+            || row3 < 0 || row3 >= mat.Rows)
+        {
+            return false;
+        }
+
+        var color1 = mat.At<Vec3b>(row1, col);
+        var color2 = mat.At<Vec3b>(row2, col);
+        var color3 = mat.At<Vec3b>(row3, col);
         // BGR 的格式
         if (color1.Item2 == 255 && color1.Item1 == 233 && color1.Item0 == 44
             && color2.Item2 == 255 && color2.Item1 == 255 && color2.Item0 == 255

@@ -1,0 +1,203 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using BetterGenshinImpact.Core.Config;
+
+namespace BetterGenshinImpact.GameTask.AutoCrystalFly;
+
+/// <summary>
+/// 自动采晶蝶路线发现、稳定性优先排序与库存门控纯逻辑规划器。
+/// </summary>
+public static class CrystalFlyRoutePlanner
+{
+    /// <summary>
+    /// 背包库存检测目标物品名。
+    /// </summary>
+    public const string CrystalCoreItemName = "晶核";
+
+    /// <summary>
+    /// 默认晶蝶专用路线目录。
+    /// </summary>
+    public static string DefaultRouteDirectory =>
+        Global.Absolute(Path.Combine("User", "AutoPathing", "CrystalFly"));
+
+    /// <summary>
+    /// 默认地图追踪路线根目录。
+    /// </summary>
+    public static string DefaultAutoPathingRoot =>
+        Global.Absolute(Path.Combine("User", "AutoPathing"));
+
+    /// <summary>
+    /// 枫丹水下固定不惊飞晶蝶路线关键词（最高优先级）。
+    /// </summary>
+    private static readonly string[] UnderwaterKeywords =
+    [
+        "水下", "海底", "水底", "塔拉塔", "枫丹", "苍晶", "白露", "海露"
+    ];
+
+    /// <summary>
+    /// 洞穴/封闭区域晶蝶路线关键词（次高优先级）。
+    /// </summary>
+    private static readonly string[] CaveKeywords =
+    [
+        "洞", "矿洞", "层岩", "须弥"
+    ];
+
+    /// <summary>
+    /// 在通用 AutoPathing 目录中识别晶蝶/晶核路线的关键词。
+    /// </summary>
+    private static readonly string[] RouteNameKeywords =
+    [
+        "晶蝶", "晶核", "CrystalFly"
+    ];
+
+    /// <summary>
+    /// 判断是否已达到安全库存并应跳过本次采集（OCR 识别失败值 -2 或 null 均不跳过，避免漏采）。
+    /// </summary>
+    /// <param name="checkInventory">是否启用库存门控。</param>
+    /// <param name="targetCount">安全下限数量；非正数表示每次强制采集。</param>
+    /// <param name="observedCount">背包识别到的晶核数量。</param>
+    /// <returns>应跳过本次采集返回 true。</returns>
+    public static bool ShouldSkipForSufficientStock(bool checkInventory, int targetCount, int? observedCount)
+    {
+        if (!checkInventory || targetCount <= 0)
+        {
+            return false;
+        }
+
+        return observedCount is >= 0 && observedCount.Value >= targetCount;
+    }
+
+    /// <summary>
+    /// 发现并按稳定性优先排序待执行的晶蝶路线 JSON 列表。
+    /// </summary>
+    /// <param name="customDirectory">可选自定义目录；指定且存在时优先只扫该目录。</param>
+    /// <param name="autoPathingRoot">可选 AutoPathing 根目录；为空时使用默认目录。</param>
+    /// <param name="preferUnderwater">是否优先排布枫丹水下不惊飞路线。</param>
+    /// <param name="maxRoutes">最多返回的路线条数。</param>
+    /// <returns>去重并排序后的路线文件完整路径列表。</returns>
+    public static IReadOnlyList<string> DiscoverRoutes(
+        string? customDirectory,
+        string? autoPathingRoot,
+        bool preferUnderwater,
+        int maxRoutes)
+    {
+        var limit = Math.Max(1, maxRoutes);
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (!string.IsNullOrWhiteSpace(customDirectory))
+        {
+            CollectJsonFiles(customDirectory, includeAll: true, found);
+        }
+        else
+        {
+            // 优先扫描专用目录 User\AutoPathing\CrystalFly
+            CollectJsonFiles(DefaultRouteDirectory, includeAll: true, found);
+
+            // 若专用目录不足或为空，补充扫描 AutoPathing 下非 Commissions 的晶蝶/晶核路线
+            var root = string.IsNullOrWhiteSpace(autoPathingRoot) ? DefaultAutoPathingRoot : autoPathingRoot;
+            CollectJsonFiles(root, includeAll: false, found);
+        }
+
+        return found
+            .OrderByDescending(path => ScoreRoute(path, preferUnderwater))
+            .ThenBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+            .Take(limit)
+            .ToArray();
+    }
+
+    /// <summary>
+    /// 为候选路线计算稳定性优先级分数（水下不惊飞 > 洞穴封闭区域 > 普通陆地）。
+    /// </summary>
+    /// <param name="filePath">路线完整路径。</param>
+    /// <param name="preferUnderwater">是否开启水下路线优先。</param>
+    /// <returns>优先级分数。</returns>
+    public static int ScoreRoute(string filePath, bool preferUnderwater)
+    {
+        if (!preferUnderwater || string.IsNullOrWhiteSpace(filePath))
+        {
+            return 0;
+        }
+
+        if (UnderwaterKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
+        {
+            return 100;
+        }
+
+        if (CaveKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
+        {
+            return 40;
+        }
+
+        return 0;
+    }
+
+    private static void CollectJsonFiles(string directory, bool includeAll, HashSet<string> target)
+    {
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+        {
+            return;
+        }
+
+        IEnumerable<string> files;
+        try
+        {
+            var normalizedDir = Path.GetFullPath(directory);
+            files = Directory.EnumerateFiles(
+                normalizedDir,
+                "*.json",
+                new EnumerationOptions
+                {
+                    RecurseSubdirectories = true,
+                    IgnoreInaccessible = true,
+                    MaxRecursionDepth = 3
+                });
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        const int maxDiscoveredFiles = 200;
+        var count = 0;
+        foreach (var file in files)
+        {
+            if (count >= maxDiscoveredFiles)
+            {
+                break;
+            }
+
+            // 排除每日委托目录（Commissions），避免误把委托战斗路径当晶蝶路线
+            if (IsInsideCommissionsDirectory(file))
+            {
+                continue;
+            }
+
+            if (includeAll)
+            {
+                if (target.Add(file))
+                {
+                    count++;
+                }
+                continue;
+            }
+
+            var fileName = Path.GetFileName(file);
+            if (RouteNameKeywords.Any(k => file.Contains(k, StringComparison.OrdinalIgnoreCase)
+                                           || fileName.Contains(k, StringComparison.OrdinalIgnoreCase)))
+            {
+                if (target.Add(file))
+                {
+                    count++;
+                }
+            }
+        }
+    }
+
+    private static bool IsInsideCommissionsDirectory(string filePath)
+    {
+        var segments = filePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return segments.Any(s => string.Equals(s, "Commissions", StringComparison.OrdinalIgnoreCase));
+    }
+}

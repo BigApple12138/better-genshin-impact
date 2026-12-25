@@ -9,6 +9,7 @@ using System.Windows.Media;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.GameTask;
+using BetterGenshinImpact.GameTask.AutoCrystalFly;
 using BetterGenshinImpact.GameTask.AutoDomain;
 using BetterGenshinImpact.GameTask.AutoBoss;
 using BetterGenshinImpact.GameTask.AutoLeyLineOutcrop;
@@ -38,6 +39,7 @@ public partial class OneDragonTaskItem : ObservableObject
         "自动首领讨伐",
         "自动幽境危战",
         "自动地脉花",
+        "自动采晶蝶",
         "领取每日奖励",
         "领取尘歌壶奖励",
     ];
@@ -314,6 +316,19 @@ public partial class OneDragonTaskItem : ObservableObject
                     param.SetAutoStygianOnslaughtConfig(allConfig.AutoStygianOnslaughtConfig);
                     param.CombatScriptBagPath = path;
                     LogIfFailed(Name, await new AutoStygianOnslaughtTask(runtime, allConfig).RunAsync(param, ct));
+                };
+                break;
+            case "自动采晶蝶":
+                Action = async (runtime, ct) =>
+                {
+                    try
+                    {
+                        LogIfFailed(Name, await new AutoCrystalFlyTask(runtime, allConfig).RunAsync(new AutoCrystalFlyParam(), ct));
+                    }
+                    catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+                    {
+                        TaskControl.Logger.LogError("自动采晶蝶执行异常：" + e.Message);
+                    }
                 };
                 break;
             case "领取每日奖励":

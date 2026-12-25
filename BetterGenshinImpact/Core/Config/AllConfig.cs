@@ -1,4 +1,5 @@
 using BetterGenshinImpact.GameTask;
+using BetterGenshinImpact.GameTask.AutoCrystalFly;
 using BetterGenshinImpact.GameTask.AutoDomain;
 using BetterGenshinImpact.GameTask.AutoBoss;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
@@ -142,6 +143,11 @@ public partial class AllConfig : ObservableObject
     ///     自动剧情配置
     /// </summary>
     public AutoSkipConfig AutoSkipConfig { get; set; } = new();
+
+    /// <summary>
+    /// 自动采晶蝶配置（库存门控、路线优先排序与安全极速拾取）。
+    /// </summary>
+    public AutoCrystalFlyConfig AutoCrystalFlyConfig { get; set; } = new();
 
     /// <summary>
     ///     自动钓鱼配置
