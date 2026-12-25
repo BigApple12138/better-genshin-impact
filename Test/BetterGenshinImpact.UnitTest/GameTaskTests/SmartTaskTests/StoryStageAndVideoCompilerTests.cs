@@ -1,0 +1,170 @@
+using System.IO;
+using BetterGenshinImpact.GameTask.AutoPathing.Model;
+using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
+using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
+using BetterGenshinImpact.GameTask.SmartTask;
+using BetterGenshinImpact.GuideRoute.Files;
+
+namespace BetterGenshinImpact.UnitTest.GameTaskTests.SmartTaskTests;
+
+/// <summary>
+/// 主线阶段语义解析、确定性快反射及离线视频固化资产编译器的单元测试。
+/// </summary>
+public sealed class StoryStageAndVideoCompilerTests
+{
+    [Fact]
+    public void StoryStageAnalyzer_ParsesTimeTalkCombatPuzzleAndCompleted()
+    {
+        var t1 = StoryStageAnalyzer.Analyze("等到次日 08:00~12:00");
+        Assert.Equal(StoryStageKind.AdjustTime, t1.Kind);
+        Assert.Equal(8, t1.TargetHour);
+        Assert.Equal(0, t1.TargetMinute);
+
+        var t2 = StoryStageAnalyzer.Analyze("等到夜晚");
+        Assert.Equal(StoryStageKind.AdjustTime, t2.Kind);
+        Assert.Equal(20, t2.TargetHour);
+
+        var t3 = StoryStageAnalyzer.Analyze("等到次日");
+        Assert.Equal(StoryStageKind.AdjustTime, t3.Kind);
+        Assert.Equal(8, t3.TargetHour);
+
+        var talk1 = StoryStageAnalyzer.Analyze("与纳西妲对话");
+        Assert.Equal(StoryStageKind.Talk, talk1.Kind);
+        Assert.Equal("纳西妲", talk1.TargetName);
+
+        var talk2 = StoryStageAnalyzer.Analyze("向凯瑟琳回报");
+        Assert.Equal(StoryStageKind.Talk, talk2.Kind);
+        Assert.Equal("凯瑟琳", talk2.TargetName);
+
+        Assert.Equal(StoryStageKind.Combat, StoryStageAnalyzer.Analyze("消灭所有魔物 2/5").Kind);
+        Assert.Equal(StoryStageKind.InvestigateOrPuzzle, StoryStageAnalyzer.Analyze("调查发光的机关").Kind);
+        Assert.Equal(StoryStageKind.Completed, StoryStageAnalyzer.Analyze("任务完成").Kind);
+    }
+
+    [Fact]
+    public void TryBuildReflexDecision_HandlesTalkCutsceneTimeInteractAndFailureFallback()
+    {
+        var talkObs = new GameObservation { UiState = SmartUiState.Talk };
+        Assert.True(SmartStoryQuestTask.TryBuildReflexDecision(
+            talkObs, StoryStageAnalyzer.Analyze(null), null, false, 0, out var d1, out _));
+        Assert.Equal("auto_dialogue", d1!.Tool);
+
+        // 过场黑屏最多连续等待 3 次
+        var unknownObs = new GameObservation { UiState = SmartUiState.Unknown };
+        Assert.True(SmartStoryQuestTask.TryBuildReflexDecision(
+            unknownObs, StoryStageAnalyzer.Analyze(null), null, false, 2, out var d2, out _));
+        Assert.Equal("wait", d2!.Tool);
+        Assert.False(SmartStoryQuestTask.TryBuildReflexDecision(
+            unknownObs, StoryStageAnalyzer.Analyze(null), null, false, 3, out _, out _));
+
+        // 调时间同一文本仅快反射触发一次
+        var timeObs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Tracker = new TrackerObservation("等到次日 08:00", null, null, null)
+        };
+        var timeStage = StoryStageAnalyzer.Analyze(timeObs.Tracker.Text);
+        Assert.True(SmartStoryQuestTask.TryBuildReflexDecision(
+            timeObs, timeStage, null, false, 0, out var d3, out _));
+        Assert.Equal("set_game_time", d3!.Tool);
+        Assert.Equal(8, d3.Args.Value<int>("hour"));
+        Assert.False(SmartStoryQuestTask.TryBuildReflexDecision(
+            timeObs, timeStage, "等到次日 08:00", false, 0, out _, out _));
+
+        // 近距对话 NPC 出现 F 提示
+        var npcObs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            InteractionPromptVisible = true,
+            Tracker = new TrackerObservation("与派蒙对话 3m", 3.0, 0.5, 0.5)
+        };
+        var npcStage = StoryStageAnalyzer.Analyze(npcObs.Tracker.Text);
+        Assert.True(SmartStoryQuestTask.TryBuildReflexDecision(
+            npcObs, npcStage, null, false, 0, out var d4, out _));
+        Assert.Equal("interact", d4!.Tool);
+        Assert.Equal("派蒙", d4.Args.Value<string>("target_name"));
+
+        // 上步失败立即交回强规划 LLM
+        Assert.False(SmartStoryQuestTask.TryBuildReflexDecision(
+            talkObs, StoryStageAnalyzer.Analyze(null), null, lastToolFailed: true, 0, out _, out _));
+    }
+
+    [Fact]
+    public void VideoRouteAssetCompiler_SmoothsJitter_SnapsAnchors_AndSavesLoadableAsset()
+    {
+        var route = new VideoRouteFile
+        {
+            FormatVersion = VideoRouteFile.CurrentFormatVersion,
+            GeneratorVersion = VideoRouteFile.CurrentGeneratorVersion,
+            Video = new VideoRouteFileVideo { Bvid = "BV1comp", Page = 1, Title = "水仙十字测试", Author = "UP" },
+            Route = new VideoRouteFileRoute
+            {
+                Segments =
+                [
+                    new VideoRouteFileSegment
+                    {
+                        Map = "Teyvat",
+                        Points =
+                        [
+                            new VideoRouteFilePoint { Time = 0, X = 100, Y = 100 },
+                            new VideoRouteFilePoint { Time = 1, X = 120, Y = 100.5 },             // 直线微抖，应抽稀
+                            new VideoRouteFilePoint { Time = 2, X = 140, Y = 99.8 },              // 直线微抖，应抽稀
+                            new VideoRouteFilePoint { Time = 3, X = 160, Y = 100 },               // 明显拐点起点
+                            new VideoRouteFilePoint { Time = 4, X = 160, Y = 140, EndTime = 8 },  // 停留 4s，必须保留为 target
+                            new VideoRouteFilePoint { Time = 9, X = 200, Y = 140 }                // 末点
+                        ]
+                    }
+                ]
+            }
+        };
+
+        // 1. 距首点 35 单位的近邻官方锚点应自动插入首位
+        var nearAnchor = new GiTpPosition
+        {
+            Id = "tp_1",
+            Name = "测试锚点",
+            Type = "TeleportWaypoint",
+            Position = [100, 0, 65] // Y=100, X=65
+        };
+        var (taskWithAnchor, snappedName) = VideoRouteAssetCompiler.BuildSmoothedPathingTask(
+            route, 0, snapAnchorAtStart: true, anchorsOverride: [nearAnchor]);
+        Assert.Equal("测试锚点", snappedName);
+        Assert.Equal(WaypointType.Teleport.Code, taskWithAnchor.Positions[0].Type);
+        Assert.Equal(65, taskWithAnchor.Positions[0].X);
+        Assert.Equal(100, taskWithAnchor.Positions[0].Y);
+        // 抽稀后点数应少于原始 6 点 + 1 锚点 = 7 点
+        Assert.True(taskWithAnchor.Positions.Count < 7);
+        Assert.Contains(taskWithAnchor.Positions, p => p.X == 160 && p.Y == 140 && p.Type == WaypointType.Target.Code);
+
+        // 2. 距首点 500 单位超阈值时不误插入 Teleport
+        var farAnchor = new GiTpPosition
+        {
+            Id = "tp_far",
+            Name = "遥远锚点",
+            Type = "TeleportWaypoint",
+            Position = [600, 0, 100]
+        };
+        var (taskNoAnchor, farName) = VideoRouteAssetCompiler.BuildSmoothedPathingTask(
+            route, 0, snapAnchorAtStart: true, anchorsOverride: [farAnchor]);
+        Assert.Null(farName);
+        Assert.Equal(WaypointType.Path.Code, taskNoAnchor.Positions[0].Type);
+
+        // 3. 落盘并回读验证与 PathingTask.BuildFromFilePath 完全互通
+        var tempDir = Path.Combine(Path.GetTempPath(), $"bgi_video_asset_{Guid.NewGuid():N}");
+        try
+        {
+            var assets = VideoRouteAssetCompiler.CompileAndSaveAssets(route, tempDir, [nearAnchor]);
+            Assert.Single(assets);
+            Assert.True(File.Exists(assets[0].FilePath));
+
+            var reloaded = PathingTask.BuildFromFilePath(assets[0].FilePath);
+            Assert.NotNull(reloaded);
+            Assert.Equal(assets[0].PointCount, reloaded!.Positions.Count);
+            Assert.Equal(65, reloaded.Positions[0].X);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+}

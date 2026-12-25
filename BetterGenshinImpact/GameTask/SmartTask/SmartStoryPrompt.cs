@@ -35,7 +35,7 @@ public static class SmartStoryPrompt
         sb.AppendLine("1. 先看【实时任务观察】中的界面状态、左侧追踪栏文本、距离与坐标，用 update_plan 记录当前章节与阶段。");
         sb.AppendLine("2. 遇到“等到次日 / 调整时间至 XX:00”类目标，直接调用 set_game_time(hour=目标小时, minute=0, skip_animation=true)。");
         sb.AppendLine("3. 遇到黑屏转场、播片或过场 CG（Unknown / OtherUi 且无菜单按钮），务必调用 wait(wait_cutscene=true, seconds=45) 耐心等待，严禁瞎按 Escape！");
-        sb.AppendLine("4. 远距离赶路优先调用 teleport_near_objective（已自动跳过每日委托路径，支持提瓦特及独立地图锚点）；若本地已有对应 B 站跟跑视频离线路线，可先 follow_video_route(action=\"list\") 查询再用 action=\"run\" 跟跑（遇剧情对话会自动停步交回你）。");
+        sb.AppendLine("4. 远距离赶路优先调用 teleport_near_objective（已自动跳过每日委托路径，支持提瓦特及独立地图锚点）；若本地已有对应 B 站跟跑视频离线路线，可先 follow_video_route(action=\"list\") 查询再用 action=\"run\" 跟跑（遇剧情对话会自动停步交回你），也可用 action=\"compile\" 将其固化为永久标准地图追踪资产。");
         sb.AppendLine("5. 中近距接近目标使用 walk_toward_objective（已启用金色主线/蓝色世界任务双色追踪标 + 罗盘导向 + 水域/悬崖安全门 + 小地图室内防卡死）；出现 F 提示且接近目标时用 interact（传入目标名防误按），进入对话立刻 auto_dialogue(seconds=60~120)。");
         sb.AppendLine("6. 遇到战斗直接调用 auto_fight（主线试用角色/5人队会自动启用通用战斗兜底）；遇到狂风之核、元素免疫等当前队难打目标可按需 switch_party。");
         sb.AppendLine("7. 遇到机关解谜、流程不清或地下多层路线复杂时，先调用 fetch_quest_playbook(quest_title=\"任务名\") 查精简攻略。");
@@ -67,11 +67,13 @@ public static class SmartStoryPrompt
     /// <param name="obs">当前观察快照。</param>
     /// <param name="stageProgressed">本步左侧追踪文本是否相对上一步发生变化。</param>
     /// <param name="playbookSummary">可选的当前攻略摘要。</param>
+    /// <param name="stageAnalysis">可选的左侧追踪阶段语义解析结果。</param>
     /// <returns>供模型阅读的结构化状态摘要。</returns>
     public static string FormatObservationSummary(
         GameObservation? obs,
         bool stageProgressed,
-        string? playbookSummary)
+        string? playbookSummary,
+        StoryStageAnalysis? stageAnalysis = null)
     {
         if (obs == null)
         {
@@ -111,6 +113,21 @@ public static class SmartStoryPrompt
         if (stageProgressed)
         {
             sb.Append(" | ★本步左侧追踪阶段已推进");
+        }
+
+        if (stageAnalysis != null && stageAnalysis.Kind != StoryStageKind.Unknown)
+        {
+            sb.Append($" | 阶段类型={stageAnalysis.Kind}");
+            if (!string.IsNullOrWhiteSpace(stageAnalysis.TargetName))
+            {
+                sb.Append($"(目标:{stageAnalysis.TargetName})");
+            }
+            else if (stageAnalysis.TargetHour is { } hh)
+            {
+                sb.Append($"(目标时间:{hh:00}:{stageAnalysis.TargetMinute ?? 0:00})");
+            }
+
+            sb.Append(" | 建议=").Append(stageAnalysis.Advice);
         }
 
         if (!string.IsNullOrWhiteSpace(obs.StuckWarning))

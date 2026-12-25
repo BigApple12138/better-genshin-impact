@@ -14,6 +14,7 @@ using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.Service.Notification;
 using BetterGenshinImpact.Service.Notification.Model.Enum;
 using Microsoft.Extensions.Logging;
+using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.GameTask.SmartTask;
 
@@ -185,6 +186,10 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
 
             var startedAt = DateTime.Now;
             var llmCalls = 0;
+            var consecutiveCutsceneWaits = 0;
+            var consecutiveDialogueReflexes = 0;
+            var consecutiveInteractReflexes = 0;
+            string? lastReflexAdjustedKey = null;
             var recentActions = new List<string>();
             var lastTier = SmartModelTier.Planner;
             SmartToolResult? lastToolResult = null;
@@ -204,9 +209,10 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
                     skillSession.CurrentStep = step + 1;
                     lastTier = tier;
 
-                    // 观察当前游戏状态并检测左侧追踪阶段是否推进
+                    // 观察当前游戏状态、解析阶段语义并检测左侧追踪阶段是否推进
                     GameObservation? obs = null;
                     var stageProgressed = false;
+                    StoryStageAnalysis stageAnalysis = new(StoryStageKind.Unknown, null, null, null, string.Empty);
                     try
                     {
                         obs = observer.Observe(skillSession, lastToolResult, step, llmCalls, startedAt, token);
@@ -220,11 +226,62 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
                             }
 
                             skillSession.ActiveStoryObjective = currentText;
+                            stageAnalysis = StoryStageAnalyzer.Analyze(currentText);
                         }
                     }
                     catch (Exception ex) when (ex is not NormalEndException and not OperationCanceledException)
                     {
                         TaskControl.Logger.LogDebug(ex, "智能主线：单步观察失败，继续以截图决策");
+                    }
+
+                    // 仅在界面状态离开对应状态时重置连续快反射计数器，避免让出给 LLM 后下一步立刻归零造成假上限
+                    if (obs?.UiState != SmartUiState.Unknown)
+                    {
+                        consecutiveCutsceneWaits = 0;
+                    }
+                    if (obs?.UiState != SmartUiState.Talk)
+                    {
+                        consecutiveDialogueReflexes = 0;
+                    }
+                    if (stageProgressed)
+                    {
+                        consecutiveInteractReflexes = 0;
+                    }
+
+                    // 确定性快反射：对话/过场黑屏/调时间/近距对话 F 提示直接执行，省掉冗余 LLM 调用与延迟
+                    if (TryBuildReflexDecision(
+                            obs,
+                            stageAnalysis,
+                            lastReflexAdjustedKey,
+                            lastToolResult is { Success: false },
+                            consecutiveCutsceneWaits,
+                            out var reflexDecision,
+                            out var reflexReason,
+                            consecutiveDialogueReflexes,
+                            consecutiveInteractReflexes)
+                        && reflexDecision != null)
+                    {
+                        if (string.Equals(reflexDecision.Tool, "wait", StringComparison.Ordinal))
+                        {
+                            consecutiveCutsceneWaits++;
+                        }
+                        else if (string.Equals(reflexDecision.Tool, "auto_dialogue", StringComparison.Ordinal))
+                        {
+                            consecutiveDialogueReflexes++;
+                        }
+                        else if (string.Equals(reflexDecision.Tool, "interact", StringComparison.Ordinal))
+                        {
+                            consecutiveInteractReflexes++;
+                        }
+                        else if (string.Equals(reflexDecision.Tool, "set_game_time", StringComparison.Ordinal))
+                        {
+                            lastReflexAdjustedKey = NormalizeTimeReflexKey(obs?.Tracker?.Text);
+                        }
+
+                        lastTier = SmartModelTier.Planner;
+                        plannerSession.RecordSystemEvent($"第 {step + 1} 步（快反射 0 LLM）{reflexDecision.Tool}({reflexDecision.Args})：{reflexReason}");
+                        TaskControl.Logger.LogInformation("智能主线：命中快反射 {Tool}（{Reason}）", reflexDecision.Tool, reflexReason);
+                        return (reflexDecision, $"[REFLEX] {reflexReason}", null);
                     }
 
                     byte[]? jpeg = null;
@@ -240,7 +297,7 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
 
                     var enrichedPrompt = new StringBuilder(prompt)
                         .AppendLine()
-                        .AppendLine(SmartStoryPrompt.FormatObservationSummary(obs, stageProgressed, skillSession.ActivePlaybookSummary));
+                        .AppendLine(SmartStoryPrompt.FormatObservationSummary(obs, stageProgressed, skillSession.ActivePlaybookSummary, stageAnalysis));
 
                     SmartLlmResult llmResult;
                     if (tier == SmartModelTier.FastExecutor && profile.EnableDualModelRouting)
@@ -334,6 +391,11 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
                     var toolResult = await skill.ExecuteAsync(_runtime, _config, skillSession, decision.Args, token)
                         .ConfigureAwait(false);
                     lastToolResult = toolResult;
+                    // 若 LLM 自身成功调过时间，同样标记当前阶段已调时间，避免快反射下一步重复覆盖
+                    if (toolResult.Success && string.Equals(decision.Tool, "set_game_time", StringComparison.Ordinal))
+                    {
+                        lastReflexAdjustedKey = NormalizeTimeReflexKey(skillSession.ActiveStoryObjective);
+                    }
                     recentActions.Add($"#{skillSession.CurrentStep} {decision.Tool} => {(toolResult.Success ? "OK" : "FAIL")}:{toolResult.Code}");
                     if (lastTier == SmartModelTier.FastExecutor && profile.EnableDualModelRouting)
                     {
@@ -365,15 +427,121 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
         }
         finally
         {
-            plannerSession?.Dispose();
-            autoEatLease?.Dispose();
-            autoPickLease?.Dispose();
-            skillSession.PerceptionBus = null;
             if (perceptionBus != null)
             {
-                await perceptionBus.DisposeAsync().ConfigureAwait(false);
+                try { await perceptionBus.DisposeAsync().ConfigureAwait(false); }
+                catch (Exception ex) { TaskControl.Logger.LogDebug(ex, "智能主线：释放感知总线异常"); }
             }
-            runLogger?.Dispose();
+            skillSession.PerceptionBus = null;
+            TryDispose(plannerSession, "LLM 会话");
+            TryDispose(autoEatLease, "自动吃药租约");
+            TryDispose(autoPickLease, "自动拾取租约");
+            TryDispose(runLogger, "日志记录器");
         }
+    }
+
+    private static void TryDispose(IDisposable? disposable, string label)
+    {
+        if (disposable == null)
+        {
+            return;
+        }
+
+        try
+        {
+            disposable.Dispose();
+        }
+        catch (Exception ex)
+        {
+            TaskControl.Logger.LogDebug(ex, "智能主线：释放 {Label} 异常", label);
+        }
+    }
+
+    /// <summary>
+    /// 归一化调时间阶段的追踪栏文本（去除数字与空白），防止距离数值变化导致快反射反复调时间。
+    /// </summary>
+    internal static string NormalizeTimeReflexKey(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return string.Empty;
+        }
+
+        return new string(text.Where(c => !char.IsDigit(c) && !char.IsWhiteSpace(c) && c != '.' && c != '/' && c != 'm' && c != 'M').ToArray());
+    }
+
+    /// <summary>
+    /// 确定性快反射决策：上步成功时直接处理高确定性的对话、过场等待、调时间与近距 NPC 对话交互，减少冗余 LLM 调用。
+    /// </summary>
+    internal static bool TryBuildReflexDecision(
+        GameObservation? obs,
+        StoryStageAnalysis stage,
+        string? lastReflexAdjustedTrackerText,
+        bool lastToolFailed,
+        int consecutiveCutsceneWaits,
+        out SmartDecision? decision,
+        out string reason,
+        int consecutiveDialogueReflexes = 0,
+        int consecutiveInteractReflexes = 0)
+    {
+        decision = null;
+        reason = string.Empty;
+
+        // 上步失败立即交回强规划 LLM 纠偏，杜绝反射死循环
+        if (obs == null || lastToolFailed)
+        {
+            return false;
+        }
+
+        // 1. 对话界面：最多连续快反射推进 3 次
+        if (obs.UiState == SmartUiState.Talk && consecutiveDialogueReflexes < 3)
+        {
+            var seconds = consecutiveDialogueReflexes == 0 ? 90 : 45;
+            decision = new SmartDecision("auto_dialogue", new JObject { ["seconds"] = seconds }, "处于对话界面，快反射自动推进剧情");
+            reason = "处于对话界面，自动推进剧情";
+            return true;
+        }
+
+        // 2. 过场/黑屏转场：最多连续耐心等待 3 次
+        if (obs.UiState == SmartUiState.Unknown && consecutiveCutsceneWaits < 3)
+        {
+            decision = new SmartDecision("wait", new JObject { ["wait_cutscene"] = true, ["seconds"] = 35 }, "疑似过场或黑屏转场，耐心等待恢复");
+            reason = $"疑似过场或黑屏转场（第 {consecutiveCutsceneWaits + 1}/3 次）";
+            return true;
+        }
+
+        // 3. 主界面显式调时间阶段（规范化判重，同一阶段只自动触发一次）
+        var currentKey = NormalizeTimeReflexKey(obs.Tracker?.Text);
+        var lastKey = NormalizeTimeReflexKey(lastReflexAdjustedTrackerText);
+        if (obs.UiState == SmartUiState.MainUi
+            && stage.Kind == StoryStageKind.AdjustTime
+            && stage.TargetHour is { } hour
+            && !string.IsNullOrEmpty(currentKey)
+            && !string.Equals(currentKey, lastKey, StringComparison.Ordinal))
+        {
+            var minute = stage.TargetMinute ?? 0;
+            decision = new SmartDecision(
+                "set_game_time",
+                new JObject { ["hour"] = hour, ["minute"] = minute, ["skip_animation"] = true },
+                $"追踪要求调整时间至 {hour:00}:{minute:00}");
+            reason = $"自动调整时间至 {hour:00}:{minute:00}";
+            return true;
+        }
+
+        // 4. 主界面近距对话目标出现 F 提示（要求明确 NPC 名防误按路边交互物，最多连续 3 次）
+        if (obs.UiState == SmartUiState.MainUi
+            && obs.InteractionPromptVisible
+            && stage.Kind == StoryStageKind.Talk
+            && !string.IsNullOrWhiteSpace(stage.TargetName)
+            && consecutiveInteractReflexes < 3
+            && obs.Tracker?.DistanceMeters is <= 6.0)
+        {
+            var args = new JObject { ["target_name"] = stage.TargetName };
+            decision = new SmartDecision("interact", args, "近距对话目标已出现 F 提示");
+            reason = $"与「{stage.TargetName}」交互";
+            return true;
+        }
+
+        return false;
     }
 }
