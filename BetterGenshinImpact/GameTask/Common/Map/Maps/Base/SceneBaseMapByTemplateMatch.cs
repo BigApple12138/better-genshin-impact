@@ -16,6 +16,7 @@ using static MiniMapMatchConfig;
 public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
 {
     private readonly MiniMapPreprocessor _miniMapPreprocessor = new();
+    private readonly object _miniMapMatchLock = new();
     
     private List<BaseMapLayerByTemplateMatch> _layers = [];
     private readonly object _layersLock = new();
@@ -83,13 +84,16 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
     /// <summary>全图匹配，同时返回命中的层。</summary>
     private Point2f GetMiniMapPosition(Mat colorMiniMapMat, out BaseMapLayerByTemplateMatch? layer)
     {
-        var result = new MatchResult();
-        var (miniMap, mask) = _miniMapPreprocessor.GetMiniMapAndMask(colorMiniMapMat);
-        using (miniMap)
-        using (mask)
+        lock (_miniMapMatchLock)
         {
-            GlobalMatch(miniMap, mask, ref result);
-            return UpdateResult(result, 2, out layer);
+            var result = new MatchResult();
+            var (miniMap, mask) = _miniMapPreprocessor.GetMiniMapAndMask(colorMiniMapMat);
+            using (miniMap)
+            using (mask)
+            {
+                GlobalMatch(miniMap, mask, ref result);
+                return UpdateResult(result, 2, out layer);
+            }
         }
     }
 
@@ -117,13 +121,16 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
         {
             return GetMiniMapPosition(colorMiniMapMat, out layer);
         }
-        var curResult = new MatchResult();
-        var (miniMap, mask) = _miniMapPreprocessor.GetMiniMapAndMask(colorMiniMapMat);
-        using (miniMap)
-        using (mask)
+        lock (_miniMapMatchLock)
         {
-            LocalMatch(miniMap, mask, ConvertImageCoordinatesToGenshinMapCoordinates(new Point2f(prevX, prevY))!.Value, ref curResult);
-            return UpdateResult(curResult, rank, out layer);
+            var curResult = new MatchResult();
+            var (miniMap, mask) = _miniMapPreprocessor.GetMiniMapAndMask(colorMiniMapMat);
+            using (miniMap)
+            using (mask)
+            {
+                LocalMatch(miniMap, mask, ConvertImageCoordinatesToGenshinMapCoordinates(new Point2f(prevX, prevY))!.Value, ref curResult);
+                return UpdateResult(curResult, rank, out layer);
+            }
         }
     }
     
@@ -131,13 +138,16 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
     internal Point2f? MatchLoadedMiniMap(Mat colorMiniMap, Point2f searchCenter)
     {
         if (_layers.Count == 0) return null;
-        var result = new MatchResult();
-        var (miniMap, mask) = _miniMapPreprocessor.GetMiniMapAndMask(colorMiniMap);
-        using (miniMap)
-        using (mask)
+        lock (_miniMapMatchLock)
         {
-            LocalMatch(miniMap, mask, searchCenter, ref result);
-            return result.Layer != null && result.IsSuccess(0) && result.MapPos != default ? result.MapPos : null;
+            var result = new MatchResult();
+            var (miniMap, mask) = _miniMapPreprocessor.GetMiniMapAndMask(colorMiniMap);
+            using (miniMap)
+            using (mask)
+            {
+                LocalMatch(miniMap, mask, searchCenter, ref result);
+                return result.Layer != null && result.IsSuccess(0) && result.MapPos != default ? result.MapPos : null;
+            }
         }
     }
 

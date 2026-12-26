@@ -2993,12 +2993,12 @@ public class TpTask : ITpTask
 
     private static string NormalizeSwitchAreaCandidateText(string text)
     {
-        return StringUtils.RemoveAllSpace(text)
-            .Replace("\"", "")
-            .Replace("“", "")
-            .Replace("”", "")
-            .Replace("「", "")
-            .Replace("」", "");
+        if (string.IsNullOrEmpty(text))
+        {
+            return string.Empty;
+        }
+
+        return string.Concat(text.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant));
     }
 
     private static string FormatSwitchAreaCandidateTexts(List<Region> candidates)

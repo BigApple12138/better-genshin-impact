@@ -24,6 +24,15 @@ public class SwitchAreaTests
     [InlineData("Court of Fontaine", "Fontaine", "枫丹", false)]
     [InlineData("层岩巨渊·地下矿区", "层岩巨渊", "层岩巨渊", true)]
     [InlineData("地图", "", "", false)]
+    [InlineData("　枫丹　", "Fontaine", "枫丹", true)]
+    [InlineData("枫丹·", "Fontaine", "枫丹", true)]
+    [InlineData(" Nod-Krai", "Nod-Krai", "挪德卡莱", true)]
+    [InlineData("Nod Krai", "Nod-Krai", "挪德卡莱", true)]
+    [InlineData("Nod–Krai", "Nod-Krai", "挪德卡莱", true)]
+    [InlineData("須彌", "須彌", "须弥", true)]
+    [InlineData("塵歌壺", "塵歌壺", "尘歌壶", true)]
+    [InlineData("每日委托：須彌", "須彌", "须弥", false)]
+    [InlineData("Court of Fontaine", "Fontaine", "枫丹", false)]
     public void MatchesAreaDisplayName(string text, string localized, string area, bool expected)
     {
         Assert.Equal(expected, TpTask.IsSwitchAreaCandidateMatch(text, localized, area));

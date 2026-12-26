@@ -95,20 +95,72 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
         if (movement.FacingOnly) Logger.LogInformation("标记导航 原地朝向 {Point}", destination);
         else Logger.LogInformation("标记导航 前往 {Point}，移动模式 {Mode}", destination, movement.MoveMode);
         _completed = null;
-        var tracked = await TrackBullAsync(movement, destination, ct);
-        var result = await new MarkerWalker(runtime).RunAsync(ct,
-            movement with { FacingCorrection = tracked.Choice.FacingCorrection }, endJudgment);
-        ct.ThrowIfCancellationRequested();
-        if (!result.Arrived)
-            throw new InvalidOperationException($"标记导航未{(movement.FacingOnly ? "朝向" : "到达")} {destination}，{result.State}。");
-        var grid = tracked.Grid;
-        _completed = (movement, destination, grid.Unproject(tracked.Choice.Pixel), tracked.Zoom);
+        try
+        {
+            var tracked = await TrackBullAsync(movement, destination, ct);
+            var grid = tracked.Grid;
+            _completed = (movement, destination, grid.Unproject(tracked.Choice.Pixel), tracked.Zoom);
+            var result = await new MarkerWalker(runtime).RunAsync(ct,
+                movement with { FacingCorrection = tracked.Choice.FacingCorrection }, endJudgment);
+            ct.ThrowIfCancellationRequested();
+            if (!result.Arrived)
+                throw new InvalidOperationException($"标记导航未{(movement.FacingOnly ? "朝向" : "到达")} {destination}，{result.State}。");
+        }
+        catch (Exception ex)
+        {
+            bool cancelled = ex is OperationCanceledException || ct.IsCancellationRequested;
+            await TryRecoverAsync(movement, destination, tryStopTracking: !cancelled);
+            throw;
+        }
         if (movement.FacingOnly) Logger.LogInformation("标记导航 已朝向 {Point}", destination);
         else Logger.LogInformation("标记导航 已到达 {Point}", destination);
     }
 
+    private async Task TryRecoverAsync(MarkerMovement movement, Point2d destination, bool tryStopTracking)
+    {
+        if (tryStopTracking && _completed is not null)
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                await StopTrackingAsync(movement, destination, cts.Token);
+            }
+            catch (Exception ex)
+            {
+                Logger.LogDebug(ex, "标记导航失败后尝试停止追踪未完成");
+            }
+        }
+        _completed = null;
+        try
+        {
+            using var frame = CaptureFrame(runtime, CancellationToken.None);
+            if (Bv.IsInBigMapUi(frame))
+            {
+                InputHub.Foreground.Keyboard.KeyPress(Vanara.PInvoke.User32.VK.VK_ESCAPE);
+                await runtime.Delay(400, CancellationToken.None);
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogDebug(ex, "标记导航失败后尝试关闭大地图未完成");
+        }
+    }
+
     // 仅查看刚完成的目标详情。与建点分开，不执行保存、清理或开始追踪。
     public async Task StopTrackingAsync(MarkerMovement movement, Point2d destination, CancellationToken ct)
+    {
+        try
+        {
+            await StopTrackingCoreAsync(movement, destination, ct);
+        }
+        catch (Exception)
+        {
+            await TryRecoverAsync(movement, destination, tryStopTracking: false);
+            throw;
+        }
+    }
+
+    private async Task StopTrackingCoreAsync(MarkerMovement movement, Point2d destination, CancellationToken ct)
     {
         CheckBinding(runtime, ct);
         if (_completed is not { } completed || completed.Leg != movement || completed.Destination != destination)
@@ -457,9 +509,7 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
                 }
             var choice = MarkerPlacement.Decide(destination, movement, grid, targets, width, height,
                 bullsBeforeCreation, sawLightBull);
-            var view = new MarkerView(choice, projected, zoom, grid, world);
-            if (choice.Step != MarkerStep.CheckOverlap) return view;
-            return null;
+            return new MarkerView(choice, projected, zoom, grid, world);
         }
 
         async Task<MarkerView?> ReadAndClickAsync()
@@ -489,7 +539,7 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
                     continue;
                 }
 
-                // 新建和复用共用本帧判断，唯一且精度合格即点击。保存后未加载时只重读。
+                if (plan.Choice.Step == MarkerStep.CheckOverlap) return plan;
                 if (plan.TryClickBull(beforeCreation ?? [], width, Click)) return plan;
                 if (created != null) continue;
 
@@ -500,7 +550,7 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
                 }
 
                 if (plan.Choice.Step == MarkerStep.Create) beforeCreation = observedBulls;
-                if (plan.Choice.Step is MarkerStep.Create or MarkerStep.CheckOverlap)
+                if (plan.Choice.Step == MarkerStep.Create)
                     Click(plan.Choice.Pixel);
                 return plan;
 

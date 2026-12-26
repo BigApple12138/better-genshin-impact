@@ -210,6 +210,7 @@ public partial class PathExecutor
         {
             var segmentCompleted = false;
             string? segmentError = null;
+            var abortSegments = false;
             CurWaypoints = (waypointsList.FindIndex(wps => wps == waypoints), waypoints);
             for (var i = 0; i < RetryTimes; i++)
             {
@@ -256,7 +257,17 @@ public partial class PathExecutor
                             if (waypoint.UseMapMarker)
                             {
                                 var previous = CurWaypoint.Item1 > 0 ? waypoints[CurWaypoint.Item1 - 1] : null;
-                                await MoveByMapMarker(waypoint, previous, ReferenceEquals(waypoint, lastMarker));
+                                try
+                                {
+                                    await MoveByMapMarker(waypoint, previous, ReferenceEquals(waypoint, lastMarker));
+                                }
+                                catch (InvalidOperationException ex)
+                                {
+                                    segmentError = $"标记导航未完成：{ex.Message}";
+                                    abortSegments = true;
+                                    Logger.LogWarning("{SegmentError}", segmentError);
+                                    break;
+                                }
                             }
                             else if (waypoint.Type == WaypointType.Orientation.Code)
                             {
@@ -350,6 +361,7 @@ public partial class PathExecutor
             allSegmentsCompleted &= segmentCompleted;
             if (!segmentCompleted)
                 firstFailure ??= segmentError ?? "重试耗尽，当前路径段未完整执行。";
+            if (abortSegments) break;
         }
         var isSuccess = allSegmentsCompleted && waypointsList.Count > 0 && !ct.IsCancellationRequested;
         return new PathingResult(isSuccess, _successFightCount, isSuccess ? null
