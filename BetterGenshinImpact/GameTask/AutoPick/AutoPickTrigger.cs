@@ -118,51 +118,29 @@ public partial class AutoPickTrigger : ITaskTrigger
     private const long FastPickMinIntervalMs = 120;
 
     /// <summary>
-    /// 白名单滚轮翻找最小间隔（毫秒）。
-    /// </summary>
-    private const double WhitelistScrollIntervalMs = 180;
-
-    /// <summary>
-    /// 同一轮连续滚轮冷却重置窗口（毫秒）：超过该间隔无触发后重新允许有限翻找，避免永久卡死。
-    /// </summary>
-    private const double WhitelistScrollResetWindowMs = 900;
-
-    /// <summary>
-    /// 上一次白名单未命中时执行滚轮翻找的 UTC 时间，用于防抖限速。
-    /// </summary>
-    private DateTime _lastWhitelistScrollUtc = DateTime.MinValue;
-
-    /// <summary>
     /// 上一次执行安全极速拾取的时间戳（TickCount64）。
     /// </summary>
     private long _lastFastPickTick;
-
-    /// <summary>
-    /// 当前交互窗口内已连续执行的滚轮翻找次数。
-    /// </summary>
-    private int _whitelistScrollStreak;
 
     public void OnEnabled(object? options)
     {
         _externalConfig = options as AutoPickExternalConfig;
         _lastText = string.Empty;
         _prevClickFrameIndex = -1;
-        _lastWhitelistScrollUtc = DateTime.MinValue;
         _lastFastPickTick = 0;
-        _whitelistScrollStreak = 0;
+        _scrollPickState.Reset();
     }
 
     public void OnDisabled()
     {
         _externalConfig = null;
         _lastFastPickTick = 0;
-        _whitelistScrollStreak = 0;
     }
 
     /// <summary>
     /// 拾取模式、名单开关或名单文件变化时重读名单，否则直接使用缓存
     /// </summary>
-    private void EnsureLists(AutoPickConfig config)
+    internal void EnsureLists(AutoPickConfig config)
     {
         var key = (config.Mode, config.BlacklistModePickEnabled, config.WhitelistModeDoNotPickEnabled, Volatile.Read(ref _listVersion));
         if (_loadedListKey == key)
@@ -354,14 +332,28 @@ public partial class AutoPickTrigger : ITaskTrigger
         _pickRo = _autoPickAssets.PickRo;
 
         var speedTimer = new SpeedTimer();
+        var scale = _runtime.SystemInfo.AssetScale;
+
+        // 滚轮拾取需要跨帧推进，每帧先更新时间
+        var isScrollPickActive = IsScrollPickActive;
+        var now = Environment.TickCount64;
+        if (isScrollPickActive)
+        {
+            _scrollPickState.BeginFrame(now);
+        }
 
         using var foundRectArea = content.CaptureRectArea.Find(_pickRo);
 
         if (foundRectArea.IsEmpty())
         {
-            _whitelistScrollStreak = 0;
+            // 滚轮拾取的过程中F键可能短暂消失，本帧不做处理，避免抵消刚发出的滚动
+            if (isScrollPickActive && _scrollPickState.OnPickKeyLost())
+            {
+                return;
+            }
+
             // 没有识别到F键，先判断是否有滚轮图标信息
-            if (HasScrollIcon(content.CaptureRectArea))
+            if (HasScrollIcon(content.CaptureRectArea, scale))
             {
                 // 滚轮下
                 InputHub.Foreground.Mouse.VerticalScroll(2);
@@ -380,7 +372,6 @@ public partial class AutoPickTrigger : ITaskTrigger
             return;
         }
 
-        var scale = _runtime.SystemInfo.AssetScale;
         var config = _config.AutoPickConfig;
         EnsureLists(config);
 
@@ -391,32 +382,44 @@ public partial class AutoPickTrigger : ITaskTrigger
             return;
         }
 
-        // 识别到拾取键，开始识别物品图标
-        var isExcludeIcon = false;
-        var iconRoi = new Rect(
-            foundRectArea.X + (int)(config.ItemIconLeftOffset * scale), foundRectArea.Y,
-            (int)((config.ItemTextLeftOffset - config.ItemIconLeftOffset) * scale), foundRectArea.Height);
-        var chatIconRo = RecognitionAssets.Get("AutoSkip", "ChatIcon", content.CaptureRectArea).Clone();
-        chatIconRo.RegionOfInterest = iconRoi;
-        using var chatIconRa = content.CaptureRectArea.Find(chatIconRo);
-        speedTimer.Record("识别聊天图标");
-        if (!chatIconRa.IsEmpty())
+        var pickRect = foundRectArea.ToRect();
+        // 仅在采集任务显式传入 FastPickNonExcluded 租约时启用安全极速拾取（已排除聊天/设置图标）；
+        // 遇到多行滚动列表时让位给 ScrollPick / OCR 流程，避免无脑连点第一行杂物
+        if (_externalConfig is { FastPickNonExcluded: true } && !HasScrollIcon(content.CaptureRectArea, scale))
         {
-            // 物品图标是聊天气泡，一般是NPC对话，文字不在白名单不拾取
-            isExcludeIcon = true;
-        }
-        else
-        {
-            var settingsIconRo = RecognitionAssets.Get("AutoPick", "SettingsIcon", content.CaptureRectArea).Clone();
-            settingsIconRo.RegionOfInterest = iconRoi;
-            using var settingsIconRa = content.CaptureRectArea.Find(settingsIconRo);
-            speedTimer.Record("识别设置图标");
-            if (!settingsIconRa.IsEmpty())
+            if (!IsExcludeIcon(content.CaptureRectArea, pickRect, scale))
             {
-                // 物品图标是设置图标，一般是解谜、活动、电梯等
-                isExcludeIcon = true;
+                if (now - _lastFastPickTick < FastPickMinIntervalMs)
+                {
+                    return;
+                }
+
+                _lastFastPickTick = now;
+                var logName = string.IsNullOrWhiteSpace(_externalConfig.FastPickLogName)
+                    ? "极速拾取"
+                    : _externalConfig.FastPickLogName;
+                LogPick(content, logName);
+                InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
+                if (isScrollPickActive)
+                {
+                    _scrollPickState.OnPicked();
+                }
+
+                speedTimer.Record("极速拾取");
+                speedTimer.DebugPrint();
+                return;
             }
         }
+
+        if (isScrollPickActive)
+        {
+            ScrollPick(content, pickRect, scale, now);
+            return;
+        }
+
+        // 识别到拾取键，开始识别物品图标
+        var isExcludeIcon = IsExcludeIcon(content.CaptureRectArea, pickRect, scale);
+        speedTimer.Record("识别聊天、设置图标");
 
         if (config.Mode == AutoPickMode.Whitelist)
         {
@@ -432,29 +435,6 @@ public partial class AutoPickTrigger : ITaskTrigger
             return;
         }
 
-        // 仅在采集任务显式传入 FastPickNonExcluded 租约时启用安全极速拾取（已排除聊天/设置图标）；
-        // 遇到多行滚动列表时让位给 OCR + 白名单滚轮兜底，避免无脑连点第一行杂物
-        var hasScrollIcon = HasScrollIcon(content.CaptureRectArea);
-        if (_externalConfig is { FastPickNonExcluded: true } && !isExcludeIcon && !hasScrollIcon)
-        {
-            var nowTick = Environment.TickCount64;
-            if (nowTick - _lastFastPickTick < FastPickMinIntervalMs)
-            {
-                return;
-            }
-
-            _lastFastPickTick = nowTick;
-            _whitelistScrollStreak = 0;
-            var logName = string.IsNullOrWhiteSpace(_externalConfig.FastPickLogName)
-                ? "极速拾取"
-                : _externalConfig.FastPickLogName;
-            LogPick(content, logName);
-            InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
-            speedTimer.Record("极速拾取");
-            speedTimer.DebugPrint();
-            return;
-        }
-
         //if (config.FastModeEnabled && !isExcludeIcon)
         //{
         //    _fastModePickCount++;
@@ -467,107 +447,23 @@ public partial class AutoPickTrigger : ITaskTrigger
         //    return;
         //}
 
-        // 这类文字识别比较特殊，都是针对某个场景的文字识别，所以暂时未抽象到识别对象中
-        // 计算出文字区域
-        var textRect = new Rect(foundRectArea.X + (int)(config.ItemTextLeftOffset * scale), foundRectArea.Y,
-            (int)((config.ItemTextRightOffset - config.ItemTextLeftOffset) * scale), foundRectArea.Height);
-        if (textRect.X + textRect.Width > content.CaptureRectArea.CacheGreyMat.Width
-            || textRect.Y + textRect.Height > content.CaptureRectArea.CacheGreyMat.Height)
-        {
-            Debug.WriteLine("AutoPickTrigger: 文字区域 out of range");
-            return;
-        }
-
-        using var gradMat = new Mat(content.CaptureRectArea.CacheGreyMat,
-            new Rect(textRect.X, textRect.Y, textRect.Width, Math.Min(textRect.Height, 3)));
-        using var sobelMat = gradMat.Sobel(MatType.CV_32F, 1, 0);
-        var avgGrad = sobelMat.Mean().Val0;
-        if (avgGrad < -3)
-        {
-            Debug.WriteLine($"AutoPickTrigger: 已在拾取中，跳过本次拾取 {avgGrad}");
-            return;
-        }
-
-        string text;
-        if (config.OcrEngine == nameof(PickOcrEngineEnum.Yap) || _externalConfig is { PreferYapOcr: true })
-        {
-            using var textMat = new Mat(content.CaptureRectArea.CacheGreyMat, textRect);
-            text = TextInferenceFactory.Pick.Value.Inference(textMat);
-        }
-        else
-        {
-            using var textMat = new Mat(content.CaptureRectArea.SrcMat, textRect);
-            var boundingRect = TextRectExtractor.GetTextBoundingRect(textMat);
-            // var boundingRect = new Rect(); // 不使用自己写的文字区域提取
-            // 如果找到有效区域
-            if (boundingRect.X < 20 && boundingRect.Width > 5 && boundingRect.Height > 5)
-            {
-                // 截取只包含文字的区域
-                using var textOnlyMat = new Mat(textMat, new Rect(0, 0,
-                    boundingRect.Right + 5 < textMat.Width ? boundingRect.Right + 5 : textMat.Width, textMat.Height));
-                text = OcrFactory.Paddle.OcrWithoutDetector(textOnlyMat);
-
-                // if (RuntimeHelper.IsDebug)
-                // {
-                //     // 如果不等于正确文字，则保存图片
-                //     if (text != "烹饪")
-                //     {
-                //         var path = Global.Absolute("log/pick");
-                //         Directory.CreateDirectory(path);
-                //         var str = $"{DateTime.Now:yyyyMMddHHmmssfff}";
-                //         // textMat.SaveImage(Path.Combine(path, $"pick_ocr_ori_{str}.png"));
-                //         // 画上 boundingRect
-                //         Cv2.Rectangle(textMat, boundingRect, new Scalar(0, 0, 255), 1);
-                //         textMat.SaveImage(Path.Combine(path, $"pick_ocr_rect_{str}.png"));
-                //         bin.SaveImage(Path.Combine(path, $"bin_{str}.png"));
-                //     }
-                // }
-            }
-            else
-            {
-                Debug.WriteLine("-- 无法识别到有效文字区域，尝试直接OCR DET");
-                text = OcrFactory.Paddle.Ocr(textMat);
-            }
-        }
-
+        var usePaddle = config.OcrEngine != nameof(PickOcrEngineEnum.Yap) && _externalConfig is not { PreferYapOcr: true };
+        var text = RecognizeRowText(content.CaptureRectArea, pickRect, scale, usePaddle);
         speedTimer.Record("文字识别");
         if (!string.IsNullOrEmpty(text))
         {
-            // 处理OCR识别结果，清理无效字符并确保引号配对
-            text = ProcessOcrText(text);
-
-            if (DoNotPick(text))
-            {
-                return;
-            }
-
-            // 单个字符不拾取，盐、糖除外
-            if (text.Length <= 1 && text != "盐" && text != "糖")
-            {
-                return;
-            }
-
             if (config.Mode == AutoPickMode.Whitelist)
             {
-                if (_whitelistModeFinalPickList.Contains(text))
+                if (TryMatchWhitelist(text, out var fuzzyRule))
                 {
-                    _whitelistScrollStreak = 0;
-                    LogPick(content, text);
-                    InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
-                }
-                else if (_whitelistFuzzyMatcher.TryMatch(text, out var fuzzyRule)
-                         && !_whitelistModeDoNotPickList.Contains(text))
-                {
-                    // 精确未命中时才尝试模糊匹配；OCR 原文命中不拾取列表时以用户排除为准
-                    _whitelistScrollStreak = 0;
-                    LogFuzzyPick(content, fuzzyRule, text);
-                    InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
-                }
-                else if (hasScrollIcon)
-                {
-                    TryWhitelistScrollDown();
+                    PickWhitelistText(content, text, fuzzyRule);
                 }
 
+                return;
+            }
+
+            if (IsNeverPickText(text))
+            {
                 return;
             }
 
@@ -604,35 +500,194 @@ public partial class AutoPickTrigger : ITaskTrigger
             LogPick(content, text);
             InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
         }
-        else if (config.Mode == AutoPickMode.Whitelist && hasScrollIcon)
-        {
-            // OCR 暂空时（如毫秒级掠过晶蝶）仍允许有限翻滚多行列表兜底
-            TryWhitelistScrollDown();
-        }
 
         speedTimer.DebugPrint();
     }
 
     /// <summary>
-    /// 在多行交互列表场景下执行带时间窗与冷却保护的有限向下滚轮翻找，防止永久卡死或疯狂死滚。
+    /// 判断一行选项的图标是否为对话或设置图标，这类选项默认不拾取
     /// </summary>
-    private void TryWhitelistScrollDown()
+    /// <param name="region">截图区域</param>
+    /// <param name="pickRect">选中这一行时拾取键的位置</param>
+    /// <param name="scale">画面相对 1080p 的缩放比例</param>
+    private bool IsExcludeIcon(ImageRegion region, Rect pickRect, double scale)
     {
-        var now = DateTime.UtcNow;
-        var elapsedMs = (now - _lastWhitelistScrollUtc).TotalMilliseconds;
-        if (elapsedMs >= WhitelistScrollResetWindowMs)
+        var config = _config.AutoPickConfig;
+        var iconRoi = new Rect(
+            pickRect.X + (int)(config.ItemIconLeftOffset * scale), pickRect.Y,
+            (int)((config.ItemTextLeftOffset - config.ItemIconLeftOffset) * scale), pickRect.Height);
+
+        // 物品图标是聊天气泡，一般是NPC对话，文字不在白名单不拾取
+        var chatIconRo = RecognitionAssets.Get("AutoSkip", "ChatIcon", region).Clone();
+        chatIconRo.RegionOfInterest = iconRoi;
+        using var chatIconRa = region.Find(chatIconRo);
+        if (!chatIconRa.IsEmpty())
         {
-            _whitelistScrollStreak = 0;
+            return true;
         }
 
-        if (_whitelistScrollStreak >= 2 || elapsedMs < WhitelistScrollIntervalMs)
+        // 物品图标是设置图标，一般是解谜、活动、电梯等
+        var settingsIconRo = RecognitionAssets.Get("AutoPick", "SettingsIcon", region).Clone();
+        settingsIconRo.RegionOfInterest = iconRoi;
+        using var settingsIconRa = region.Find(settingsIconRo);
+        return !settingsIconRa.IsEmpty();
+    }
+
+    /// <summary>
+    /// 计算一行选项的文字区域
+    /// </summary>
+    /// <param name="pickRect">选中这一行时拾取键的位置</param>
+    /// <param name="scale">画面相对 1080p 的缩放比例</param>
+    private Rect GetTextRect(Rect pickRect, double scale)
+    {
+        var config = _config.AutoPickConfig;
+        return new Rect(pickRect.X + (int)(config.ItemTextLeftOffset * scale), pickRect.Y,
+            (int)((config.ItemTextRightOffset - config.ItemTextLeftOffset) * scale), pickRect.Height);
+    }
+
+    /// <summary>
+    /// 判断区域是否完整位于截图内
+    /// </summary>
+    private static bool IsInside(ImageRegion region, Rect rect)
+    {
+        return rect.X >= 0 && rect.Y >= 0 && rect.Right <= region.SrcMat.Width && rect.Bottom <= region.SrcMat.Height;
+    }
+
+    /// <summary>
+    /// 截取只包含文字的区域，由调用方释放
+    /// </summary>
+    /// <param name="textMat">一行选项的文字区域</param>
+    /// <returns>没有找到有效文字时返回 null</returns>
+    private static Mat? CropText(Mat textMat)
+    {
+        var boundingRect = TextRectExtractor.GetTextBoundingRect(textMat);
+        // var boundingRect = new Rect(); // 不使用自己写的文字区域提取
+        // 如果找到有效区域
+        if (boundingRect.X < 20 && boundingRect.Width > 5 && boundingRect.Height > 5)
         {
-            return;
+            return new Mat(textMat, new Rect(0, 0,
+                boundingRect.Right + 5 < textMat.Width ? boundingRect.Right + 5 : textMat.Width, textMat.Height));
         }
 
-        _whitelistScrollStreak++;
-        _lastWhitelistScrollUtc = now;
-        InputHub.Foreground.Mouse.VerticalScroll(-1);
+        return null;
+    }
+
+    /// <summary>
+    /// 识别当前选中行的文字，并清理无效字符
+    /// </summary>
+    /// <param name="region">截图区域</param>
+    /// <param name="pickRect">拾取键的位置</param>
+    /// <param name="scale">画面相对 1080p 的缩放比例</param>
+    /// <param name="usePaddle">是否使用 Paddle，否则使用 Yap</param>
+    /// <returns>文字区域超出画面，或者正在播放拾取动画时返回 null</returns>
+    private string? RecognizeRowText(ImageRegion region, Rect pickRect, double scale, bool usePaddle)
+    {
+        // 这类文字识别比较特殊，都是针对某个场景的文字识别，所以暂时未抽象到识别对象中
+        // 计算出文字区域
+        var textRect = GetTextRect(pickRect, scale);
+        if (!IsInside(region, textRect))
+        {
+            Debug.WriteLine("AutoPickTrigger: 文字区域 out of range");
+            return null;
+        }
+
+        using var gradMat = new Mat(region.CacheGreyMat,
+            new Rect(textRect.X, textRect.Y, textRect.Width, Math.Min(textRect.Height, 3)));
+        using var sobelMat = gradMat.Sobel(MatType.CV_32F, 1, 0);
+        var avgGrad = sobelMat.Mean().Val0;
+        if (avgGrad < -3)
+        {
+            Debug.WriteLine($"AutoPickTrigger: 已在拾取中，跳过本次拾取 {avgGrad}");
+            return null;
+        }
+
+        string text;
+        if (!usePaddle)
+        {
+            using var textMat = new Mat(region.CacheGreyMat, textRect);
+            text = TextInferenceFactory.Pick.Value.Inference(textMat);
+        }
+        else
+        {
+            using var textMat = new Mat(region.SrcMat, textRect);
+            // 截取只包含文字的区域
+            using var textOnlyMat = CropText(textMat);
+            if (textOnlyMat is not null)
+            {
+                text = OcrFactory.Paddle.OcrWithoutDetector(textOnlyMat);
+
+                // if (RuntimeHelper.IsDebug)
+                // {
+                //     // 如果不等于正确文字，则保存图片
+                //     if (text != "烹饪")
+                //     {
+                //         var path = Global.Absolute("log/pick");
+                //         Directory.CreateDirectory(path);
+                //         var str = $"{DateTime.Now:yyyyMMddHHmmssfff}";
+                //         // textMat.SaveImage(Path.Combine(path, $"pick_ocr_ori_{str}.png"));
+                //         // 画上 boundingRect
+                //         Cv2.Rectangle(textMat, boundingRect, new Scalar(0, 0, 255), 1);
+                //         textMat.SaveImage(Path.Combine(path, $"pick_ocr_rect_{str}.png"));
+                //         bin.SaveImage(Path.Combine(path, $"bin_{str}.png"));
+                //     }
+                // }
+            }
+            else
+            {
+                Debug.WriteLine("-- 无法识别到有效文字区域，尝试直接OCR DET");
+                text = OcrFactory.Paddle.Ocr(textMat);
+            }
+        }
+
+        // 处理OCR识别结果，清理无效字符并确保引号配对
+        return ProcessOcrText(text);
+    }
+
+    /// <summary>
+    /// 判断文字是否在任何模式下都不拾取
+    /// </summary>
+    private bool IsNeverPickText(string text)
+    {
+        // 单个字符不拾取，盐、糖除外
+        return DoNotPick(text) || (text.Length <= 1 && text != "盐" && text != "糖");
+    }
+
+    /// <summary>
+    /// 按白名单模式的规则判断文字是否需要拾取
+    /// </summary>
+    /// <param name="text">清理后的 OCR 文字</param>
+    /// <param name="fuzzyRule">由模糊匹配命中时为对应的规则，精确命中时为 null</param>
+    private bool TryMatchWhitelist(string text, out AutoPickFuzzyRule? fuzzyRule)
+    {
+        fuzzyRule = null;
+        if (IsNeverPickText(text))
+        {
+            return false;
+        }
+
+        // 精确未命中时才尝试模糊匹配；OCR 原文命中不拾取列表时以用户排除为准
+        return _whitelistModeFinalPickList.Contains(text)
+               || (_whitelistFuzzyMatcher.TryMatch(text, out fuzzyRule) && !_whitelistModeDoNotPickList.Contains(text));
+    }
+
+    /// <summary>
+    /// 拾取命中白名单的当前行
+    /// </summary>
+    /// <param name="content">截图内容</param>
+    /// <param name="text">清理后的 OCR 文字</param>
+    /// <param name="fuzzyRule">由模糊匹配命中时为对应的规则，精确命中时为 null</param>
+    private void PickWhitelistText(CaptureContent content, string text, AutoPickFuzzyRule? fuzzyRule)
+    {
+        if (fuzzyRule is null)
+        {
+            LogPick(content, text);
+        }
+        else
+        {
+            LogFuzzyPick(content, fuzzyRule, text);
+        }
+
+        InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
     }
 
     private bool DoNotPick(string text)
@@ -695,40 +750,41 @@ public partial class AutoPickTrigger : ITaskTrigger
     }
 
 
-    private bool HasScrollIcon(ImageRegion captureRectArea)
+    /// <summary>
+    /// 判断是否有滚轮图标，有多个选项时才会出现
+    /// </summary>
+    /// <param name="captureRectArea">截图区域</param>
+    /// <param name="scale">画面相对 1080p 的缩放比例</param>
+    internal static bool HasScrollIcon(ImageRegion captureRectArea, double scale)
     {
-        // 1080P 基准坐标：(1062,537) 黄色 (255,233,44)，(1062,524)/(1062,554) 白色 (255,255,255)
-        var mat = captureRectArea.SrcMat;
-        if (mat == null || mat.Empty())
-        {
-            return false;
-        }
+        // 固定区域颜色判断
+        // (1062,537)  (255,233,44) 黄色
+        // (1062,524)  (255,255,255) 白色
+        // (1062,554)  (255,255,255) 白色
+        return IsColorAt(537, 255, 233, 44) && IsColorAt(524, 255, 255, 255) && IsColorAt(554, 255, 255, 255);
 
-        var scale = captureRectArea.GetAssetScale();
-        var col = (int)Math.Round(1062 * scale);
-        var row1 = (int)Math.Round(537 * scale);
-        var row2 = (int)Math.Round(524 * scale);
-        var row3 = (int)Math.Round(554 * scale);
-        if (col < 0 || col >= mat.Cols
-            || row1 < 0 || row1 >= mat.Rows
-            || row2 < 0 || row2 >= mat.Rows
-            || row3 < 0 || row3 >= mat.Rows)
+        // 判断 1080p 坐标 (1062, y) 处的颜色，缩放后的画面有轻微色差，允许少量误差
+        bool IsColorAt(int y, int r, int g, int b)
         {
-            return false;
-        }
+            const int tolerance = 10;
+            var mat = captureRectArea.SrcMat;
+            if (mat == null || mat.Empty())
+            {
+                return false;
+            }
 
-        var color1 = mat.At<Vec3b>(row1, col);
-        var color2 = mat.At<Vec3b>(row2, col);
-        var color3 = mat.At<Vec3b>(row3, col);
-        // BGR 的格式
-        if (color1.Item2 == 255 && color1.Item1 == 233 && color1.Item0 == 44
-            && color2.Item2 == 255 && color2.Item1 == 255 && color2.Item0 == 255
-            && color3.Item2 == 255 && color3.Item1 == 255 && color3.Item0 == 255)
-        {
-            return true;
-        }
+            var row = (int)(y * scale);
+            var column = (int)(1062 * scale);
+            if (row < 0 || column < 0 || row >= mat.Rows || column >= mat.Cols)
+            {
+                return false;
+            }
 
-        return false;
+            // BGR 的格式
+            var color = mat.At<Vec3b>(row, column);
+            return Math.Abs(color.Item2 - r) <= tolerance && Math.Abs(color.Item1 - g) <= tolerance &&
+                   Math.Abs(color.Item0 - b) <= tolerance;
+        }
     }
 
 

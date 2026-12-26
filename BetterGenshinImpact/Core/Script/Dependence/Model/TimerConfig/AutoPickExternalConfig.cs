@@ -23,4 +23,9 @@ public class AutoPickExternalConfig
     /// 极速拾取时写入日志的物品名占位（兼容 LogParse 的 `交互或拾取："(.+?)"` 统计约定）。
     /// </summary>
     public string FastPickLogName { get; set; } = "极速拾取";
+
+    /// <summary>
+    /// 当前行不该拾取时，用滚轮选中列表里的白名单物品再拾取。只在白名单模式下生效
+    /// </summary>
+    public bool ScrollPick { get; set; } = false;
 }
