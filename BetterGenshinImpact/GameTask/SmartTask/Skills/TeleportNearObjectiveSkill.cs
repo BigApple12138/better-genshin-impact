@@ -332,93 +332,21 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 }
             }
 
-            // 4. 兜底回退：无法识别大地图坐标时（如未解锁黑雾区），优先筛选已解锁蓝色传送锚点，并优先选离金色/蓝色任务标最近的蓝锚点；
-            //    当前视野内未找到蓝锚点时，先校验仍在大地图界面、移光标到地图中心并逐格缩小一次再重扫
-            for (var zoomAttempt = 0; zoomAttempt < 2; zoomAttempt++)
+            // 4. 兜底回退：无法识别大地图坐标时（如未解锁黑雾区），优先筛选已解锁蓝色传送锚点（模板+纯色双检），
+            //    并优先选离金色/蓝色任务标最近的蓝锚点；当前视野无蓝锚点时先移鼠标至中心逐格缩小一次再重扫
+            var clickedBlueOrFallback = await TryClickVisibleBlueOrFallbackWaypointAsync(
+                runtime, session.MarkerMode, allowNonBlueFallback: true, ct, preferredAnchor: null).ConfigureAwait(false);
+            if (!clickedBlueOrFallback.Clicked)
             {
-                ct.ThrowIfCancellationRequested();
-                bool shouldZoomOut;
-                using (var mapCapture = runtime.CaptureToRectArea())
-                {
-                    if (!Bv.IsInBigMapUi(mapCapture))
-                    {
-                        return new SmartToolResult(false, "teleport_failed", "已不在大地图界面，取消黑雾区蓝锚点兜底传送");
-                    }
-
-                    var icons = MatchTemplateHelper.MatchMultiPicForOnePic(
-                        mapCapture.CacheGreyMat,
-                        QuickTeleportAssets.Get(mapCapture).MapChooseIconGreyMatList);
-                    var blueIcons = FilterUnlockedBlueWaypoints(mapCapture.SrcMat, icons);
-                    shouldZoomOut = blueIcons.Count == 0 && zoomAttempt == 0;
-                    if (!shouldZoomOut)
-                    {
-                        var candidateIcons = blueIcons.Count > 0 ? blueIcons : icons;
-                        var markerAnchor = QuestMarkerDetector.DetectPixelCenter(
-                            mapCapture.SrcMat,
-                            ignoreCharacterBodyMask: true,
-                            mode: session.MarkerMode);
-                        var nearest = SelectNearestIcon(candidateIcons, mapCapture.Width, mapCapture.Height, markerAnchor);
-                        if (nearest == null)
-                        {
-                            return new SmartToolResult(false, "teleport_failed", "地图上未找到可用的传送点图标");
-                        }
-
-                        if (blueIcons.Count > 0)
-                        {
-                            TaskControl.Logger.LogInformation(
-                                "智能任务：黑雾区兜底识别到 {BlueCount}/{TotalCount} 个已解锁蓝锚点，已按任务标/中心优先选择最近锚点",
-                                blueIcons.Count,
-                                icons.Count);
-                        }
-
-                        using var iconRa = mapCapture.Derive(nearest.Value);
-                        iconRa.Click();
-                        break;
-                    }
-                }
-
-                // 已释放截图后移鼠标至画面中心并逐格缩小视野，再等动画完成重扫
-                runtime.GameRegionMove((rect, _) => (rect.Width / 2.0, rect.Height / 2.0));
-                for (var notch = 0; notch < 4; notch++)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    InputHub.Foreground.Mouse.VerticalScroll(-1);
-                    await runtime.Delay(60, ct).ConfigureAwait(false);
-                }
-
-                await runtime.Delay(400, ct).ConfigureAwait(false);
+                return new SmartToolResult(false, "teleport_failed", clickedBlueOrFallback.FailReason ?? "地图上未找到可用的传送点图标");
             }
 
-            await runtime.Delay(WaypointPanelDelayMs, ct);
-            await TryConfirmTeleportPanelAsync(runtime, ct);
-            await runtime.Delay(TeleportCompleteDelayMs, ct);
-
-            using (var afterTeleport = runtime.CaptureToRectArea())
-            {
-                if (Bv.IsInBigMapUi(afterTeleport))
+            return await ConfirmAndWaitMainUiAfterMapClickAsync(runtime, ct,
+                onConfirmed: () =>
                 {
-                    return new SmartToolResult(false, "teleport_failed", "点击传送点后仍在大地图界面，传送失败");
-                }
-            }
-
-            var stopwatch = Stopwatch.StartNew();
-            while (stopwatch.ElapsedMilliseconds < MainUiWaitTimeoutMs)
-            {
-                ct.ThrowIfCancellationRequested();
-                using (var current = runtime.CaptureToRectArea())
-                {
-                    if (GameObserver.IsPlayableMainUi(current))
-                    {
-                        teleported = true;
-                        TaskControl.Logger.LogInformation("智能委托：已通过屏幕兜底传送到追踪目标附近");
-                        return new SmartToolResult(true, "ok", "已传送到追踪目标附近的传送点");
-                    }
-                }
-
-                await runtime.Delay(MainUiPollIntervalMs, ct);
-            }
-
-            return new SmartToolResult(false, "teleport_failed", "传送后等待进入主界面超时（10 秒）");
+                    teleported = true;
+                    TaskControl.Logger.LogInformation("智能委托：已通过屏幕兜底传送到追踪目标附近");
+                }).ConfigureAwait(false);
         }
         catch (NormalEndException)
         {
@@ -872,7 +800,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         }
     }
 
-    private static async Task TryConfirmTeleportPanelAsync(GameRuntime runtime, CancellationToken ct)
+    internal static async Task TryConfirmTeleportPanelAsync(GameRuntime runtime, CancellationToken ct)
     {
         using (var panelCapture = runtime.CaptureToRectArea())
         {
@@ -903,10 +831,20 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         }
 
         await runtime.Delay(WaypointPanelDelayMs, ct).ConfigureAwait(false);
-        using var confirmCapture = runtime.CaptureToRectArea();
-        if (Bv.IsInBigMapUi(confirmCapture))
+        using (var confirmCapture = runtime.CaptureToRectArea())
         {
-            TryClickTeleportButton(confirmCapture);
+            if (!Bv.IsInBigMapUi(confirmCapture) || TryClickTeleportButton(confirmCapture))
+            {
+                return;
+            }
+        }
+
+        // 面板滑入动画偶尔略慢，再等 250ms 补查一次「传送」按钮
+        await runtime.Delay(250, ct).ConfigureAwait(false);
+        using var retryCapture = runtime.CaptureToRectArea();
+        if (Bv.IsInBigMapUi(retryCapture))
+        {
+            TryClickTeleportButton(retryCapture);
         }
     }
 
@@ -925,6 +863,313 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
     /// <summary>
     /// 从匹配到的传送点图标中选出中心离画面中心最近的一个（兜底策略）。
     /// </summary>
+    /// <summary>
+    /// 在大地图界面下直接查找并点击可见的已解锁蓝色锚点完成传送（供黑雾区自动开图与兜底传送复用）。
+    /// </summary>
+    internal static async Task<bool> TryTeleportViaVisibleBlueWaypointAsync(
+        GameRuntime runtime,
+        QuestMarkerMode markerMode,
+        CancellationToken ct,
+        Point? preferredAnchor = null,
+        int blueWaypointRankIndex = 0)
+    {
+        var clickRes = await TryClickVisibleBlueOrFallbackWaypointAsync(
+            runtime, markerMode, allowNonBlueFallback: false, ct, preferredAnchor, blueWaypointRankIndex)
+            .ConfigureAwait(false);
+        if (!clickRes.Clicked)
+        {
+            return false;
+        }
+
+        var confirmRes = await ConfirmAndWaitMainUiAfterMapClickAsync(runtime, ct, onConfirmed: null)
+            .ConfigureAwait(false);
+        return confirmRes.Success;
+    }
+
+    private static async Task<(bool Clicked, string? FailReason)> TryClickVisibleBlueOrFallbackWaypointAsync(
+        GameRuntime runtime,
+        QuestMarkerMode markerMode,
+        bool allowNonBlueFallback,
+        CancellationToken ct,
+        Point? preferredAnchor,
+        int blueWaypointRankIndex = 0)
+    {
+        for (var zoomAttempt = 0; zoomAttempt < 2; zoomAttempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            bool shouldZoomOut;
+            using (var mapCapture = runtime.CaptureToRectArea())
+            {
+                if (!Bv.IsInBigMapUi(mapCapture))
+                {
+                    return (false, "已不在大地图界面，取消黑雾区蓝锚点兜底传送");
+                }
+
+                var (blueIcons, allIcons, usedColorFallback) = FindUnlockedBlueWaypointsWithStats(mapCapture);
+                shouldZoomOut = blueIcons.Count == 0 && zoomAttempt == 0;
+                if (!shouldZoomOut)
+                {
+                    var candidateIcons = blueIcons.Count > 0
+                        ? blueIcons
+                        : (allowNonBlueFallback ? allIcons : []);
+                    var markerAnchor = preferredAnchor ?? QuestMarkerDetector.DetectPixelCenter(
+                        mapCapture.SrcMat,
+                        ignoreCharacterBodyMask: true,
+                        mode: markerMode);
+                    Rect? nearest;
+                    if (blueIcons.Count > 1 && blueWaypointRankIndex > 0)
+                    {
+                        var ax = markerAnchor?.X ?? (mapCapture.Width / 2.0);
+                        var ay = markerAnchor?.Y ?? (mapCapture.Height / 2.0);
+                        var ordered = blueIcons
+                            .OrderBy(r =>
+                            {
+                                var dx = r.X + r.Width / 2.0 - ax;
+                                var dy = r.Y + r.Height / 2.0 - ay;
+                                return dx * dx + dy * dy;
+                            })
+                            .ToList();
+                        var safeIdx = ((blueWaypointRankIndex % ordered.Count) + ordered.Count) % ordered.Count;
+                        nearest = ordered[safeIdx];
+                    }
+                    else
+                    {
+                        nearest = SelectNearestIcon(candidateIcons, mapCapture.Width, mapCapture.Height, markerAnchor);
+                    }
+
+                    if (nearest == null)
+                    {
+                        return (false, allowNonBlueFallback ? "地图上未找到可用的传送点图标" : "黑雾区视野内未找到已解锁蓝色锚点");
+                    }
+
+                    if (blueIcons.Count > 0)
+                    {
+                        TaskControl.Logger.LogInformation(
+                            "智能任务：黑雾区识别到 {BlueCount} 个已解锁蓝锚点（{Method}），点击 ({X}, {Y})",
+                            blueIcons.Count,
+                            usedColorFallback ? "纯色+白边检测" : "模板+蓝芯校验",
+                            nearest.Value.X + nearest.Value.Width / 2,
+                            nearest.Value.Y + nearest.Value.Height / 2);
+                    }
+
+                    using var iconRa = mapCapture.Derive(nearest.Value);
+                    iconRa.Click();
+                    return (true, null);
+                }
+            }
+
+            // 已释放截图后移鼠标至画面中心并逐格缩小视野，再等动画完成重扫
+            runtime.GameRegionMove((rect, _) => (rect.Width / 2.0, rect.Height / 2.0));
+            for (var notch = 0; notch < 4; notch++)
+            {
+                ct.ThrowIfCancellationRequested();
+                InputHub.Foreground.Mouse.VerticalScroll(-1);
+                await runtime.Delay(60, ct).ConfigureAwait(false);
+            }
+
+            await runtime.Delay(400, ct).ConfigureAwait(false);
+        }
+
+        return (false, "地图上未找到可用的传送点图标");
+    }
+
+    private static async Task<SmartToolResult> ConfirmAndWaitMainUiAfterMapClickAsync(
+        GameRuntime runtime,
+        CancellationToken ct,
+        Action? onConfirmed)
+    {
+        await runtime.Delay(WaypointPanelDelayMs, ct).ConfigureAwait(false);
+        await TryConfirmTeleportPanelAsync(runtime, ct).ConfigureAwait(false);
+        await runtime.Delay(TeleportCompleteDelayMs, ct).ConfigureAwait(false);
+
+        using (var afterTeleport = runtime.CaptureToRectArea())
+        {
+            if (Bv.IsInBigMapUi(afterTeleport))
+            {
+                return new SmartToolResult(false, "teleport_failed", "点击传送点后仍在大地图界面，传送失败");
+            }
+        }
+
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.ElapsedMilliseconds < MainUiWaitTimeoutMs)
+        {
+            ct.ThrowIfCancellationRequested();
+            using (var current = runtime.CaptureToRectArea())
+            {
+                if (GameObserver.IsPlayableMainUi(current))
+                {
+                    onConfirmed?.Invoke();
+                    return new SmartToolResult(true, "ok", "已传送到追踪目标附近的传送点");
+                }
+            }
+
+            await runtime.Delay(MainUiPollIntervalMs, ct).ConfigureAwait(false);
+        }
+
+        return new SmartToolResult(false, "teleport_failed", "传送后等待进入主界面超时（10 秒）");
+    }
+
+    /// <summary>
+    /// 在大地图截图中查找已解锁的蓝色锚点/神像：优先走模板匹配 + 蓝芯校验，未命中时回退到纯色 + 白边检测（适配黑雾与任意缩放）。
+    /// </summary>
+    internal static List<Rect> FindUnlockedBlueWaypoints(ImageRegion mapCapture)
+    {
+        return FindUnlockedBlueWaypointsWithStats(mapCapture).BlueIcons;
+    }
+
+    private static (List<Rect> BlueIcons, List<Rect> AllIcons, bool UsedColorFallback) FindUnlockedBlueWaypointsWithStats(ImageRegion mapCapture)
+    {
+        var icons = MatchTemplateHelper.MatchMultiPicForOnePic(
+            mapCapture.CacheGreyMat,
+            QuickTeleportAssets.Get(mapCapture).MapChooseIconGreyMatList);
+        var blueIcons = FilterUnlockedBlueWaypoints(mapCapture.SrcMat, icons);
+        if (blueIcons.Count > 0)
+        {
+            return (blueIcons, icons, false);
+        }
+
+        var colorIcons = DetectUnlockedBlueWaypointsByColor(mapCapture.SrcMat);
+        return (colorIcons, icons, colorIcons.Count > 0);
+    }
+
+    /// <summary>
+    /// 快速判断当前大地图中央 60% 区域是否大面积为未解锁暗色黑雾（用于首座神像跳过 30s 特征点空转重试）。
+    /// </summary>
+    /// <param name="bgr">大地图 BGR 截图。</param>
+    /// <returns>暗色低亮度像素占比 &gt;= 60% 时返回 true。</returns>
+    internal static bool IsBigMapMostlyFogOfWar(Mat bgr)
+    {
+        if (bgr == null || bgr.Empty() || bgr.Rows < 100 || bgr.Cols < 100)
+        {
+            return false;
+        }
+
+        var roi = new Rect(
+            (int)(bgr.Cols * 0.20),
+            (int)(bgr.Rows * 0.20),
+            (int)(bgr.Cols * 0.60),
+            (int)(bgr.Rows * 0.60));
+        if (roi.Width <= 0 || roi.Height <= 0)
+        {
+            return false;
+        }
+
+        using var centerBgr = new Mat(bgr, roi);
+        using var centerHsv = new Mat();
+        using var vCh = new Mat();
+        using var darkMask = new Mat();
+        Cv2.CvtColor(centerBgr, centerHsv, ColorConversionCodes.BGR2HSV);
+        Cv2.ExtractChannel(centerHsv, vCh, 2);
+        Cv2.Threshold(vCh, darkMask, 74, 255, ThresholdTypes.BinaryInv);
+
+        var darkRatio = Cv2.CountNonZero(darkMask) / (double)(roi.Width * roi.Height);
+        return darkRatio >= 0.60;
+    }
+
+    /// <summary>
+    /// 不依赖模板匹配的纯色 + 白边已解锁蓝锚点检测器（专为黑雾大地图与不同缩放比例设计）。
+    /// 屏蔽四周固定 HUD 后提取蓝芯轮廓，校验白边外框与蓝色占比以排除灰色未激活点及大面积水域。
+    /// </summary>
+    internal static List<Rect> DetectUnlockedBlueWaypointsByColor(Mat bgr)
+    {
+        var result = new List<Rect>();
+        if (bgr == null || bgr.Empty() || bgr.Rows < 100 || bgr.Cols < 100)
+        {
+            return result;
+        }
+
+        var w = bgr.Cols;
+        var h = bgr.Rows;
+        var scale = h / 1080.0;
+
+        using var hsv = new Mat();
+        using var hsvBlue = new Mat();
+        using var bCh = new Mat();
+        using var rCh = new Mat();
+        using var bMinusR = new Mat();
+        using var brMask = new Mat();
+        using var blueMask = new Mat();
+        using var kernel = Cv2.GetStructuringElement(MorphShapes.Rect, new Size(5, 5));
+
+        Cv2.CvtColor(bgr, hsv, ColorConversionCodes.BGR2HSV);
+        Cv2.InRange(hsv, new Scalar(88, 65, 120), new Scalar(122, 255, 255), hsvBlue);
+
+        // 要求 B - R >= 25，彻底分离灰/白像素与黑雾底色
+        Cv2.ExtractChannel(bgr, bCh, 0);
+        Cv2.ExtractChannel(bgr, rCh, 2);
+        Cv2.Subtract(bCh, rCh, bMinusR);
+        Cv2.Threshold(bMinusR, brMask, 24, 255, ThresholdTypes.Binary);
+        Cv2.BitwiseAnd(hsvBlue, brMask, blueMask);
+
+        // 屏蔽大地图四周固定 HUD（顶部状态栏与玩家箭头、左上横幅、左侧缩放条、左下齿轮、右下罗盘/UID）
+        Cv2.Rectangle(blueMask, new Rect(0, 0, w, (int)(h * 0.18)), Scalar.Black, -1);
+        Cv2.Rectangle(blueMask, new Rect(0, 0, (int)(w * 0.24), (int)(h * 0.28)), Scalar.Black, -1);
+        Cv2.Rectangle(blueMask, new Rect(0, 0, (int)(w * 0.055), h), Scalar.Black, -1);
+        Cv2.Rectangle(blueMask, new Rect(0, (int)(h * 0.86), (int)(w * 0.08), h - (int)(h * 0.86)), Scalar.Black, -1);
+        Cv2.Rectangle(blueMask, new Rect((int)(w * 0.85), (int)(h * 0.84), w - (int)(w * 0.85), h - (int)(h * 0.84)), Scalar.Black, -1);
+
+        Cv2.MorphologyEx(blueMask, blueMask, MorphTypes.Close, kernel);
+        Cv2.FindContours(blueMask, out var contours, out _, RetrievalModes.External, ContourApproximationModes.ApproxSimple);
+
+        var minW = 6 * scale;
+        var maxW = 42 * scale;
+        var minH = 6 * scale;
+        var maxH = 52 * scale;
+        var minBluePixels = Math.Max(18, (int)Math.Round(20 * scale * scale));
+        var minWhitePixels = Math.Max(12, (int)Math.Round(16 * scale * scale));
+        var outerPad = Math.Max(6, (int)Math.Round(10 * scale));
+        var clickPad = Math.Max(4, (int)Math.Round(8 * scale));
+
+        using var whiteMask = new Mat();
+        Cv2.InRange(hsv, new Scalar(0, 0, 150), new Scalar(180, 75, 255), whiteMask);
+
+        foreach (var contour in contours)
+        {
+            var rect = Cv2.BoundingRect(contour);
+            if (rect.Width < minW || rect.Width > maxW || rect.Height < minH || rect.Height > maxH)
+            {
+                continue;
+            }
+
+            // 仅在蓝芯外接框内统计真实蓝像素
+            using var coreBlue = new Mat(blueMask, rect);
+            var bluePixels = Cv2.CountNonZero(coreBlue);
+            if (bluePixels < minBluePixels)
+            {
+                continue;
+            }
+
+            // 校验白边外框并排除大面积蓝色水域
+            var ox = Math.Max(0, rect.X - outerPad);
+            var oy = Math.Max(0, rect.Y - outerPad);
+            var oright = Math.Min(w, rect.Right + outerPad);
+            var obottom = Math.Min(h, rect.Bottom + outerPad);
+            var outerRect = new Rect(ox, oy, oright - ox, obottom - oy);
+            var outerArea = outerRect.Width * outerRect.Height;
+            if (outerArea <= 0)
+            {
+                continue;
+            }
+
+            using var outerWhite = new Mat(whiteMask, outerRect);
+            using var outerBlue = new Mat(blueMask, outerRect);
+            var whitePixels = Cv2.CountNonZero(outerWhite);
+            var outerBluePixels = Cv2.CountNonZero(outerBlue);
+            if (whitePixels < minWhitePixels || outerBluePixels / (double)outerArea > 0.45)
+            {
+                continue;
+            }
+
+            var cx = Math.Max(0, rect.X - clickPad);
+            var cy = Math.Max(0, rect.Y - clickPad);
+            var cright = Math.Min(w, rect.Right + clickPad);
+            var cbottom = Math.Min(h, rect.Bottom + clickPad);
+            result.Add(new Rect(cx, cy, cright - cx, cbottom - cy));
+        }
+
+        return result;
+    }
+
     /// <summary>
     /// 判断大地图上的传送点图标是否为已解锁的蓝色锚点/神像（排除灰色未激活点）。
     /// </summary>

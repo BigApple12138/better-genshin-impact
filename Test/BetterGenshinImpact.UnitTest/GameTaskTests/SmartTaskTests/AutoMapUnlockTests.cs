@@ -42,6 +42,42 @@ public sealed class AutoMapUnlockTests
     }
 
     [Fact]
+    public void DetectUnlockedBlueWaypointsByColor_FindsWhiteBorderedBlueAndIgnoresGreyAndWater()
+    {
+        using var map = new Mat(new Size(1920, 1080), MatType.CV_8UC3, new Scalar(25, 22, 18));
+
+        // 模拟黑雾中的白边蓝芯已解锁锚点（186, 554）
+        Cv2.Ellipse(map, new Point(186, 554), new Size(14, 18), 0, 0, 360, new Scalar(220, 220, 220), -1);
+        Cv2.Ellipse(map, new Point(186, 554), new Size(7, 10), 0, 0, 360, new Scalar(235, 195, 65), -1);
+
+        // 模拟灰色未激活神像（1350, 289）
+        Cv2.Ellipse(map, new Point(1350, 289), new Size(16, 20), 0, 0, 360, new Scalar(155, 155, 155), -1);
+
+        // 模拟大面积蓝色水域（不应被误判为锚点）
+        Cv2.Rectangle(map, new Rect(700, 400, 260, 200), new Scalar(210, 170, 50), -1);
+
+        // 模拟顶部玩家箭头 HUD（应被 HUD 屏蔽带过滤）
+        Cv2.Ellipse(map, new Point(1760, 120), new Size(14, 18), 0, 0, 360, new Scalar(220, 220, 220), -1);
+        Cv2.Ellipse(map, new Point(1760, 120), new Size(7, 10), 0, 0, 360, new Scalar(235, 195, 65), -1);
+
+        var detected = TeleportNearObjectiveSkill.DetectUnlockedBlueWaypointsByColor(map);
+        Assert.Single(detected);
+        var center = new Point(detected[0].X + detected[0].Width / 2, detected[0].Y + detected[0].Height / 2);
+        Assert.InRange(center.X, 170, 202);
+        Assert.InRange(center.Y, 536, 572);
+    }
+
+    [Fact]
+    public void IsBigMapMostlyFogOfWar_DistinguishesBlackFogFromUnlockedMap()
+    {
+        using var fogMap = new Mat(new Size(640, 360), MatType.CV_8UC3, new Scalar(32, 26, 20));
+        Assert.True(TeleportNearObjectiveSkill.IsBigMapMostlyFogOfWar(fogMap));
+
+        using var brightMap = new Mat(new Size(640, 360), MatType.CV_8UC3, new Scalar(120, 160, 130));
+        Assert.False(TeleportNearObjectiveSkill.IsBigMapMostlyFogOfWar(brightMap));
+    }
+
+    [Fact]
     public void MapUnlockPlanner_PrioritizesStatuesThenNearestNeighbor_AndSkipsCompleted()
     {
         var points = new[]

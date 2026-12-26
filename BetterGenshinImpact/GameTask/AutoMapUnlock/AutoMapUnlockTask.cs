@@ -5,6 +5,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Script.Dependence.Model.TimerConfig;
 using BetterGenshinImpact.GameTask.AutoCrystalFly;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
@@ -13,6 +14,7 @@ using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Exceptions;
+using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SmartTask;
@@ -146,6 +148,8 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
         var unlockedCount = 0;
         var skippedCount = 0;
         var stoppedForFocus = false;
+        var regionInFogOfWar = false;
+        var fogBluePickIndex = 0;
         var unactivatedAnchorIds = new HashSet<string>(StringComparer.Ordinal);
 
         try
@@ -193,9 +197,14 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                     "自动开图：[{Index}/{Total}] 前往{Kind}「{Name}」({X:0.#}, {Y:0.#})",
                     idx + 1, targets.Count, target.IsStatue ? "七天神像" : "传送锚点", target.Name, target.X, target.Y);
 
-                // 先尝试传送到离目标最近的已解锁锚点（自动跳过未激活点与跨区切换失败，全失败则尝试跨区边界锚点或原地出发）
-                var teleportedNear = await TryTeleportNearTargetAsync(teyvatScene.Points, target, unactivatedAnchorIds, ct)
+                // 先尝试传送到离目标最近的已解锁锚点；若遇黑雾区大地图范围识别失败，立刻改走可见蓝锚点直传不再空转
+                var (teleportedNear, detectedFog) = await TryTeleportNearTargetAsync(
+                    teyvatScene.Points, target, unactivatedAnchorIds, regionInFogOfWar, unlockedCount == 0, fogBluePickIndex, ct)
                     .ConfigureAwait(false);
+                if (detectedFog)
+                {
+                    regionInFogOfWar = true;
+                }
                 // 立即清空旧坐标残留（含感知总线快照），防止黑雾区定位失败时沿用传送前旧地图坐标
                 skillSession.LastPlayerPosition = null;
                 perceptionBus.ResetPlayerPosition();
@@ -294,6 +303,11 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                             sb.AppendLine($"【当前位置】({obs.PlayerPosition.X:0.#}, {obs.PlayerPosition.Y:0.#})[{obs.PlayerPosition.MapName}]，距目标约 {dist:0.#}m");
                         }
 
+                        else
+                        {
+                            sb.AppendLine("【黑雾区无坐标提示】当前小地图处于黑雾区暂无法读取坐标，请勿调用 walk_to_coordinate！请直接观察左上角小地图里的灰色神像/锚点图标方向，并结合 3D 画面里冲天的红色光柱，用 move_character 转向并直奔红光柱点亮。");
+                        }
+
                         if (!string.IsNullOrWhiteSpace(obs?.RelativeDirectionToObjective))
                         {
                             sb.AppendLine($"【目标相对镜头方向】{obs.RelativeDirectionToObjective}");
@@ -343,6 +357,11 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                 if (runResult.Success)
                 {
                     unlockedCount++;
+                    if (target.IsStatue)
+                    {
+                        // 成功点亮七天神像后该片区黑雾已解开，后续点位恢复常规精准传送
+                        regionInFogOfWar = false;
+                    }
                     MapUnlockProgressStore.MarkUnlocked(target.Id, logger: TaskControl.Logger);
                     TaskControl.Logger.LogInformation("自动开图：已完成「{Name}」（累计成功 {Unlocked}，跳过 {Skipped}）",
                         target.Name, unlockedCount, skippedCount);
@@ -350,6 +369,10 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                 else
                 {
                     skippedCount++;
+                    if (regionInFogOfWar)
+                    {
+                        fogBluePickIndex++;
+                    }
                     TaskControl.Logger.LogWarning("自动开图：跳过「{Name}」：{Reason}", target.Name, runResult.Message);
                 }
             }
@@ -398,49 +421,168 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
             : SoloTaskResult.Partial("map_unlock_partial", unlockSummary);
     }
 
-    private async Task<bool> TryTeleportNearTargetAsync(
+    private static bool IsBigMapLocationFailure(Exception ex)
+    {
+        for (var cur = ex; cur != null; cur = cur.InnerException)
+        {
+            if (cur.GetType().Name.Contains("TeleportLocationException", StringComparison.Ordinal)
+                || cur.Message.Contains("大地图范围识别失败", StringComparison.Ordinal)
+                || cur.Message.Contains("识别地图中心失败", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private async Task<(bool Teleported, bool DetectedFogOfWar)> TryTeleportNearTargetAsync(
         IReadOnlyList<AutoTrackPath.Model.GiTpPosition> allTeyvatPoints,
         MapUnlockTarget target,
         HashSet<string> unactivatedAnchorIds,
+        bool regionInFogOfWar,
+        bool isFirstUnlockProbe,
+        int fogBluePickIndex,
         CancellationToken ct)
     {
+        var detectedFog = regionInFogOfWar;
         try
         {
             var tpTask = new TpTask(_runtime, _config, ct);
-            var nearest = tpTask.GetNearestNTpPoints(target.X, target.Y, nameof(MapTypes.Teyvat), 12)
-                .Where(p => !string.Equals(p.Id, target.Id, StringComparison.Ordinal)
-                            && !unactivatedAnchorIds.Contains(p.Id)
-                            && (p.Type == "Goddess" || p.Type == "TeleportWaypoint"))
-                .Take(MaxAnchorFailoverAttempts)
-                .ToList();
-
             var regionSwitchFailed = false;
-            foreach (var anchor in nearest)
+
+            // 首座神像先用 ~2.6s 切到目标大区做 50ms 黑雾快判，命中黑雾立刻省掉 TpTask.Tp 的 30s 无效重试
+            if (!regionInFogOfWar && target.IsStatue && isFirstUnlockProbe && !string.IsNullOrWhiteSpace(target.Country))
             {
-                ct.ThrowIfCancellationRequested();
+                var openedBigMap = false;
+                using (var cap0 = _runtime.CaptureToRectArea())
+                {
+                    openedBigMap = Bv.IsInBigMapUi(cap0);
+                }
+
+                if (!openedBigMap)
+                {
+                    InputHub.Foreground.Keyboard.KeyPress(Vanara.PInvoke.User32.VK.VK_M);
+                    await _runtime.Delay(700, ct).ConfigureAwait(false);
+                }
+
                 try
                 {
-                    await tpTask.Tp(anchor.X, anchor.Y, nameof(MapTypes.Teyvat)).ConfigureAwait(false);
-                    return true;
-                }
-                catch (TpPointNotActivate)
-                {
-                    unactivatedAnchorIds.Add(anchor.Id);
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex) when (ex is not NormalEndException)
-                {
-                    if (CrystalFlyRoutePlanner.TryExtractFailedSwitchRegion(ex.Message, ex) != null)
+                    await tpTask.SwitchArea(target.Country).ConfigureAwait(false);
+                    await _runtime.Delay(300, ct).ConfigureAwait(false);
+                    using var fogCap = _runtime.CaptureToRectArea();
+                    if (Bv.IsInBigMapUi(fogCap) && TeleportNearObjectiveSkill.IsBigMapMostlyFogOfWar(fogCap.SrcMat))
                     {
-                        regionSwitchFailed = true;
-                        TaskControl.Logger.LogWarning("自动开图：目标大区「{Country}」暂未出现在区域列表，尝试边界跨区锚点", anchor.Country);
-                        break;
+                        detectedFog = true;
+                        TaskControl.Logger.LogInformation(
+                            "自动开图：检测到区域「{Country}」大地图中央大面积为未解锁黑雾，直接秒切「已解锁蓝锚点」直点传送",
+                            target.Country);
                     }
+                }
+                catch (Exception switchEx) when (switchEx is not NormalEndException and not OperationCanceledException)
+                {
+                    regionSwitchFailed = true;
+                    TaskControl.Logger.LogDebug(switchEx, "自动开图：黑雾预检切换区域「{Country}」失败", target.Country);
+                }
+            }
 
-                    TaskControl.Logger.LogDebug(ex, "自动开图：候选锚点 {Name} 传送失败，尝试下一个", anchor.Name);
+            if (!detectedFog && !regionSwitchFailed)
+            {
+                var nearest = tpTask.GetNearestNTpPoints(target.X, target.Y, nameof(MapTypes.Teyvat), 12)
+                    .Where(p => !string.Equals(p.Id, target.Id, StringComparison.Ordinal)
+                                && !unactivatedAnchorIds.Contains(p.Id)
+                                && (p.Type == "Goddess" || p.Type == "TeleportWaypoint"))
+                    .Take(MaxAnchorFailoverAttempts)
+                    .ToList();
+
+                foreach (var anchor in nearest)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        await tpTask.Tp(anchor.X, anchor.Y, nameof(MapTypes.Teyvat)).ConfigureAwait(false);
+                        return (true, false);
+                    }
+                    catch (TpPointNotActivate)
+                    {
+                        unactivatedAnchorIds.Add(anchor.Id);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex) when (ex is not NormalEndException)
+                    {
+                        if (IsBigMapLocationFailure(ex))
+                        {
+                            detectedFog = true;
+                            TaskControl.Logger.LogWarning(
+                                "自动开图：大地图处于黑雾区无法特征点定位，立即切换为「已解锁蓝锚点」直点传送（不再空转重试）");
+                            break;
+                        }
+
+                        if (CrystalFlyRoutePlanner.TryExtractFailedSwitchRegion(ex.Message, ex) != null)
+                        {
+                            regionSwitchFailed = true;
+                            TaskControl.Logger.LogWarning("自动开图：目标大区「{Country}」暂未出现在区域列表，尝试边界跨区锚点", anchor.Country);
+                            break;
+                        }
+
+                        TaskControl.Logger.LogDebug(ex, "自动开图：候选锚点 {Name} 传送失败，尝试下一个", anchor.Name);
+                    }
+                }
+            }
+
+            // 黑雾区快路径：仅在确认已切入目标大区大地图时，直接识别并点击可见的已解锁蓝锚点
+            if (detectedFog && !regionSwitchFailed)
+            {
+                var onBigMap = false;
+                using (var cap = _runtime.CaptureToRectArea())
+                {
+                    onBigMap = Bv.IsInBigMapUi(cap);
+                }
+
+                var areaReady = true;
+                if (!onBigMap)
+                {
+                    InputHub.Foreground.Keyboard.KeyPress(Vanara.PInvoke.User32.VK.VK_M);
+                    await _runtime.Delay(700, ct).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(target.Country))
+                    {
+                        try
+                        {
+                            await tpTask.SwitchArea(target.Country).ConfigureAwait(false);
+                        }
+                        catch (Exception switchEx) when (switchEx is not NormalEndException and not OperationCanceledException)
+                        {
+                            regionSwitchFailed = true;
+                            areaReady = false;
+                            TaskControl.Logger.LogDebug(switchEx, "自动开图：黑雾区切换区域「{Country}」失败，放弃在旧区点击蓝锚点", target.Country);
+                        }
+                    }
+                }
+
+                if (areaReady)
+                {
+                    var blueTeleported = await TeleportNearObjectiveSkill
+                        .TryTeleportViaVisibleBlueWaypointAsync(
+                            _runtime,
+                            QuestMarkerMode.StoryGoldAndBlue,
+                            ct,
+                            preferredAnchor: null,
+                            blueWaypointRankIndex: fogBluePickIndex)
+                        .ConfigureAwait(false);
+                    if (blueTeleported)
+                    {
+                        return (true, true);
+                    }
+                }
+
+                // 未点击成功时安全退出大地图回到主界面，避免影响后续动作
+                try { await new ReturnMainUiTask(_runtime).Start(ct).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is not NormalEndException and not OperationCanceledException)
+                {
+                    TaskControl.Logger.LogDebug(ex, "自动开图：黑雾区蓝锚点未命中后返回主界面异常");
                 }
             }
 
@@ -463,7 +605,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                     try
                     {
                         await tpTask.Tp(border.X, border.Y, nameof(MapTypes.Teyvat)).ConfigureAwait(false);
-                        return true;
+                        return (true, detectedFog);
                     }
                     catch (TpPointNotActivate)
                     {
@@ -489,6 +631,6 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
             TaskControl.Logger.LogDebug(e, "自动开图：传送至目标附近失败，改从当前位置出发");
         }
 
-        return false;
+        return (false, detectedFog);
     }
 }
