@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -129,8 +130,10 @@ public sealed class AutoCrystalFlyTask : ISoloTask<AutoCrystalFlyParam, NoData>
         }
 
         // 2. 智能发现与稳定性排序晶蝶路线（优先枫丹水下固定不惊飞路线）；
+        //    读取完整候选池以便跳过切换失败/未解锁区域时自动向后回填其它大区路线；
         //    未指定自定义目录且本地为空时，自动从本地社区脚本仓库静默检出官方「晶蝶」路线（开箱即用）
-        var routes = CrystalFlyRoutePlanner.DiscoverRoutes(routeDir, null, preferUnderwater, maxRoutes);
+        const int CandidatePoolLimit = 500;
+        var routes = CrystalFlyRoutePlanner.DiscoverRoutes(routeDir, null, preferUnderwater, CandidatePoolLimit);
         var checkedOut = false;
         if (routes.Count == 0 && string.IsNullOrWhiteSpace(routeDir))
         {
@@ -144,12 +147,13 @@ public sealed class AutoCrystalFlyTask : ISoloTask<AutoCrystalFlyParam, NoData>
                     .ConfigureAwait(false);
                 if (checkedOut)
                 {
-                    routes = CrystalFlyRoutePlanner.DiscoverRoutes(routeDir, null, preferUnderwater, maxRoutes);
+                    routes = CrystalFlyRoutePlanner.DiscoverRoutes(routeDir, null, preferUnderwater, CandidatePoolLimit);
                     if (routes.Count > 0)
                     {
                         TaskControl.Logger.LogInformation(
-                            "自动采晶蝶：已从社区仓库自动检出并规划 {Count} 条晶蝶路线",
-                            routes.Count);
+                            "自动采晶蝶：已从社区仓库自动检出并规划 {Count} 条候选晶蝶路线（本轮最多执行 {Max} 条）",
+                            routes.Count,
+                            Math.Min(maxRoutes, routes.Count));
                     }
                     else
                     {
@@ -205,10 +209,44 @@ public sealed class AutoCrystalFlyTask : ISoloTask<AutoCrystalFlyParam, NoData>
         }
 
         // 4. 挂载强化自动拾取（安全极速拾取 + Yap 优先 + 多行白名单滚轮）与自动吃药租约
+        const int RegionSwitchFailureThreshold = 2;
         IDisposable? autoPickLease = null;
         IDisposable? autoEatLease = null;
+        var plannedCount = Math.Min(maxRoutes, routes.Count);
+        var attempted = 0;
+        var skippedByRegion = 0;
         var succeeded = 0;
         var failed = 0;
+        var regionSwitchFailures = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var failedRegions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void RecordRegionSwitchFailure(string? errorMessage, Exception? ex = null)
+        {
+            var failedRegion = CrystalFlyRoutePlanner.TryExtractFailedSwitchRegion(errorMessage, ex);
+            if (failedRegion == null)
+            {
+                return;
+            }
+
+            regionSwitchFailures.TryGetValue(failedRegion, out var count);
+            count++;
+            regionSwitchFailures[failedRegion] = count;
+            if (count >= RegionSwitchFailureThreshold && failedRegions.Add(failedRegion))
+            {
+                TaskControl.Logger.LogWarning(
+                    "自动采晶蝶：区域「{Region}」连续 {Count} 次切换失败（可能尚未解锁），本轮将自动跳过该区域剩余路线",
+                    failedRegion,
+                    count);
+            }
+            else if (!failedRegions.Contains(failedRegion))
+            {
+                TaskControl.Logger.LogWarning(
+                    "自动采晶蝶：区域「{Region}」切换失败（第 {Count}/{Threshold} 次），继续尝试以区分瞬态故障与未解锁区域",
+                    failedRegion,
+                    count,
+                    RegionSwitchFailureThreshold);
+            }
+        }
 
         try
         {
@@ -250,13 +288,46 @@ public sealed class AutoCrystalFlyTask : ISoloTask<AutoCrystalFlyParam, NoData>
                 }
             }
 
-            // 5. 逐条执行已排序的晶蝶路线
+            // 5. 逐条执行已排序的晶蝶路线（本轮切换失败的大区自动跳过同区域剩余路线并向后回填）
             for (var i = 0; i < routes.Count; i++)
             {
+                if (attempted >= maxRoutes)
+                {
+                    break;
+                }
+
                 ct.ThrowIfCancellationRequested();
                 var routePath = routes[i];
                 var routeName = Path.GetFileNameWithoutExtension(routePath);
-                TaskControl.Logger.LogInformation("自动采晶蝶：执行第 {Index}/{Total} 条路线「{Name}」", i + 1, routes.Count, routeName);
+                var matchedFailedRegion = CrystalFlyRoutePlanner.FindMatchedFailedRegion(routePath, failedRegions);
+                if (matchedFailedRegion != null)
+                {
+                    skippedByRegion++;
+                    TaskControl.Logger.LogInformation(
+                        "自动采晶蝶：跳过同区域路线「{Name}」（区域「{Region}」本轮已多次切换失败，可能尚未解锁）",
+                        routeName,
+                        matchedFailedRegion);
+                    continue;
+                }
+
+                attempted++;
+                if (skippedByRegion > 0)
+                {
+                    TaskControl.Logger.LogInformation(
+                        "自动采晶蝶：执行第 {Index}/{Total} 条路线（已跳过 {Skipped} 条）：「{Name}」",
+                        attempted,
+                        plannedCount,
+                        skippedByRegion,
+                        routeName);
+                }
+                else
+                {
+                    TaskControl.Logger.LogInformation(
+                        "自动采晶蝶：执行第 {Index}/{Total} 条路线「{Name}」",
+                        attempted,
+                        plannedCount,
+                        routeName);
+                }
 
                 try
                 {
@@ -277,6 +348,7 @@ public sealed class AutoCrystalFlyTask : ISoloTask<AutoCrystalFlyParam, NoData>
                     {
                         failed++;
                         TaskControl.Logger.LogWarning("自动采晶蝶：路线「{Name}」未完全走完：{Error}", routeName, pathResult.ErrorMessage);
+                        RecordRegionSwitchFailure(pathResult.ErrorMessage);
                     }
                 }
                 catch (NormalEndException) when (!ct.IsCancellationRequested)
@@ -292,6 +364,7 @@ public sealed class AutoCrystalFlyTask : ISoloTask<AutoCrystalFlyParam, NoData>
                 {
                     failed++;
                     TaskControl.Logger.LogWarning(e, "自动采晶蝶：执行路线「{Name}」异常", routeName);
+                    RecordRegionSwitchFailure(e.Message, e);
                 }
             }
         }
@@ -299,14 +372,24 @@ public sealed class AutoCrystalFlyTask : ISoloTask<AutoCrystalFlyParam, NoData>
         {
             autoEatLease?.Dispose();
             autoPickLease?.Dispose();
-            TaskControl.Logger.LogInformation("自动采晶蝶：本次执行统计 成功 {Succeeded}/{Total}，失败 {Failed}",
-                succeeded, routes.Count, failed);
+            if (skippedByRegion > 0)
+            {
+                TaskControl.Logger.LogInformation(
+                    "自动采晶蝶：本次执行统计 成功 {Succeeded}/{Attempted}，失败 {Failed}，跳过失败区域 {Skipped}",
+                    succeeded, attempted, failed, skippedByRegion);
+            }
+            else
+            {
+                TaskControl.Logger.LogInformation("自动采晶蝶：本次执行统计 成功 {Succeeded}/{Attempted}，失败 {Failed}",
+                    succeeded, attempted, failed);
+            }
         }
 
-        var summary = $"自动采晶蝶结束：成功 {succeeded}/{routes.Count} 条路线（失败 {failed} 条）。";
-        TaskControl.Logger.LogInformation("自动采晶蝶：{Summary}", summary);
+        var summary = skippedByRegion > 0
+            ? $"自动采晶蝶结束：成功 {succeeded}/{attempted} 条路线（失败 {failed} 条，因区域多次切换失败跳过 {skippedByRegion} 条）。"
+            : $"自动采晶蝶结束：成功 {succeeded}/{attempted} 条路线（失败 {failed} 条）。";
 
-        if (succeeded == routes.Count)
+        if (succeeded > 0 && failed == 0)
         {
             return SoloTaskResult.Success(summary);
         }

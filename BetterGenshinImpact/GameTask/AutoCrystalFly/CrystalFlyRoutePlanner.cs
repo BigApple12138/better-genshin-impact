@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using BetterGenshinImpact.Core.Config;
 
 namespace BetterGenshinImpact.GameTask.AutoCrystalFly;
@@ -51,6 +52,29 @@ public static class CrystalFlyRoutePlanner
     [
         "洞", "矿洞", "层岩", "须弥"
     ];
+
+    /// <summary>
+    /// 常规已解锁经典大区关键词（20 分，低于洞穴 40 分，高于新区域如纳塔/挪德卡莱 0 分）。
+    /// </summary>
+    private static readonly string[] ClassicLandKeywords =
+    [
+        "蒙德", "璃月", "稻妻"
+    ];
+
+    /// <summary>
+    /// 用于从路线名或路径中提取大区名的已知关键词（按长词优先排列，避免子串误命中）。
+    /// </summary>
+    private static readonly string[] KnownRegionKeywords =
+    [
+        "层岩巨渊", "旧日之海", "挪德卡莱", "渊下宫",
+        "蒙德", "璃月", "稻妻", "须弥", "枫丹", "纳塔"
+    ];
+
+    /// <summary>
+    /// 匹配 `TpTask.SwitchArea` 抛出的区域切换失败消息。
+    /// </summary>
+    private static readonly Regex FailedSwitchRegionRegex =
+        new(@"切换区域\[([^\[\]]+)\]失败", RegexOptions.Compiled);
 
     /// <summary>
     /// 在通用 AutoPathing 目录中识别晶蝶/晶核路线的关键词。
@@ -116,7 +140,7 @@ public static class CrystalFlyRoutePlanner
     }
 
     /// <summary>
-    /// 为候选路线计算稳定性优先级分数（明确水下 120 &gt; 枫丹区域 100 &gt; 洞穴 40 &gt; 普通陆地 0）。
+    /// 为候选路线计算稳定性优先级分数（明确水下 120 &gt; 枫丹区域 100 &gt; 洞穴/须弥 40 &gt; 经典大区 20 &gt; 其余/新区域 0）。
     /// </summary>
     /// <param name="filePath">路线完整路径。</param>
     /// <param name="preferUnderwater">是否开启水下路线优先。</param>
@@ -143,7 +167,109 @@ public static class CrystalFlyRoutePlanner
             return 40;
         }
 
+        if (ClassicLandKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
+        {
+            return 20;
+        }
+
         return 0;
+    }
+
+    /// <summary>
+    /// 从路线文件路径或文件名中识别所属大区名（长词优先，未识别返回 null）。
+    /// </summary>
+    /// <param name="filePath">路线文件路径或文件名。</param>
+    /// <returns>匹配到的区域名；无法识别时返回 null。</returns>
+    public static string? TryExtractRegion(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return null;
+        }
+
+        var fileName = Path.GetFileName(filePath);
+        foreach (var region in KnownRegionKeywords)
+        {
+            if (fileName.Contains(region, StringComparison.OrdinalIgnoreCase))
+            {
+                return region;
+            }
+        }
+
+        foreach (var region in KnownRegionKeywords)
+        {
+            if (filePath.Contains(region, StringComparison.OrdinalIgnoreCase))
+            {
+                return region;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 从错误消息或异常链中提取 `切换区域[区域名]失败` 的区域名；非区域切换失败返回 null。
+    /// </summary>
+    /// <param name="errorMessage">路线执行返回的可读错误信息。</param>
+    /// <param name="exception">可选的异常对象，会遍历其完整 InnerException 链。</param>
+    /// <returns>切换失败的区域名；未命中时返回 null。</returns>
+    public static string? TryExtractFailedSwitchRegion(string? errorMessage, Exception? exception = null)
+    {
+        if (!string.IsNullOrWhiteSpace(errorMessage))
+        {
+            var match = FailedSwitchRegionRegex.Match(errorMessage);
+            if (match.Success)
+            {
+                return match.Groups[1].Value.Trim();
+            }
+        }
+
+        for (var current = exception; current != null; current = current.InnerException)
+        {
+            if (string.IsNullOrWhiteSpace(current.Message))
+            {
+                continue;
+            }
+
+            var match = FailedSwitchRegionRegex.Match(current.Message);
+            if (match.Success)
+            {
+                return match.Groups[1].Value.Trim();
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 按层级包含语义检查路线是否命中本轮已失败区域集合（例如失败区域「璃月」同时命中「晶蝶-璃月-层岩巨渊.json」）。
+    /// </summary>
+    /// <param name="filePath">路线文件路径或文件名。</param>
+    /// <param name="failedRegions">本轮已判定跳过的大区/子地图名集合。</param>
+    /// <returns>命中的失败区域名；未命中时返回 null。</returns>
+    public static string? FindMatchedFailedRegion(string? filePath, IReadOnlyCollection<string>? failedRegions)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || failedRegions == null || failedRegions.Count == 0)
+        {
+            return null;
+        }
+
+        var fileName = Path.GetFileName(filePath);
+        foreach (var region in failedRegions)
+        {
+            if (string.IsNullOrWhiteSpace(region))
+            {
+                continue;
+            }
+
+            if (fileName.Contains(region, StringComparison.OrdinalIgnoreCase)
+                || filePath.Contains(region, StringComparison.OrdinalIgnoreCase))
+            {
+                return region;
+            }
+        }
+
+        return null;
     }
 
     private static void CollectJsonFiles(string directory, bool includeAll, HashSet<string> target)
@@ -166,7 +292,7 @@ public static class CrystalFlyRoutePlanner
                     MaxRecursionDepth = 3
                 });
 
-            const int maxDiscoveredFiles = 200;
+            const int maxDiscoveredFiles = 2000;
             var count = 0;
             foreach (var file in files)
             {

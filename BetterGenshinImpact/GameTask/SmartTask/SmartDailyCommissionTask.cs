@@ -110,6 +110,7 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
         var fastModelName = enableDualModel
             ? SmartLlmClient.ResolveModelName(_config, SmartModelTier.FastExecutor)
             : modelName;
+        var fastBreaker = new SmartFastModelCircuitBreaker();
         var enableAutoEat = smartConfig.EnableAutoEatInSmartTask;
         var sendScreenshots = smartConfig.SendScreenshots;
         var planOnly = smartConfig.PlanOnly;
@@ -262,7 +263,7 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
                 SmartLlmResult llmResult;
                 SmartDecision? decision = null;
 
-                if (tier == SmartModelTier.FastExecutor)
+                if (tier == SmartModelTier.FastExecutor && !fastBreaker.IsOpen)
                 {
                     // 快模型为无状态单轮请求，附加最近 4 条轨迹帮助衔接上下文
                     var fastPrompt = AppendRecentActionsForFastModel(userPrompt, session.RecentActions);
@@ -276,15 +277,27 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
 
                     if (decision != null)
                     {
+                        fastBreaker.RecordSuccess();
                         stepsSinceLastPlanner++;
                         lastDecisionTier = SmartModelTier.FastExecutor;
                         llmSession.RecordSystemEvent($"第 {observation.StepsUsed + 1} 步（快模型）{decision.Tool}({decision.Args})");
                         return (decision, Truncate(llmResult.Reply, MaxLoggedReplyLength));
                     }
 
-                    // 快模型失败或输出非法 JSON 时，立刻升级强规划模型兜底，不直接浪费机会
-                    TaskControl.Logger.LogInformation("智能每日委托：快模型本轮未产出有效决策（{Error}），升级强模型兜底",
-                        llmResult.Error ?? "parse_failed");
+                    // 快模型失败或输出非法 JSON 时记录熔断，并立刻升级强规划模型兜底，不直接浪费机会
+                    var failureReason = llmResult.Error ?? "parse_failed";
+                    if (fastBreaker.RecordFailure(failureReason))
+                    {
+                        TaskControl.Logger.LogWarning(
+                            "智能每日委托：快模型「{Model}」触发本轮熔断，后续步骤自动切换为强规划模型：{Reason}",
+                            fastModelName,
+                            fastBreaker.OpenReason);
+                    }
+                    else
+                    {
+                        TaskControl.Logger.LogInformation("智能每日委托：快模型本轮未产出有效决策（{Error}），升级强模型兜底",
+                            failureReason);
+                    }
                 }
 
                 lastDecisionTier = SmartModelTier.Planner;

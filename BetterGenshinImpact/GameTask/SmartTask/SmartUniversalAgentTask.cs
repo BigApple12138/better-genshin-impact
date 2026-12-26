@@ -174,6 +174,7 @@ public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam
             SmartToolResult? lastToolResult = null;
             var recentActions = new System.Collections.Generic.List<string>();
             var lastTier = SmartModelTier.Planner;
+            var fastBreaker = new SmartFastModelCircuitBreaker();
             using var plannerSession = SmartLlmClient.CreateSession(
                 _config,
                 plannerModel,
@@ -215,42 +216,85 @@ public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam
                     }
 
                     SmartLlmResult llmResult;
-                    if (tier == SmartModelTier.FastExecutor && profile.EnableDualModelRouting)
+                    SmartDecision? decision = null;
+                    var actualTier = SmartModelTier.Planner;
+                    if (tier == SmartModelTier.FastExecutor && profile.EnableDualModelRouting && !fastBreaker.IsOpen)
                     {
+                        // 单独拼接快模型 prompt，避免兜底时把轨迹段重复写入强模型长会话历史
+                        var fastPromptBuilder = new StringBuilder(enrichedPrompt.ToString());
                         if (recentActions.Count > 0)
                         {
-                            enrichedPrompt.AppendLine();
-                            enrichedPrompt.AppendLine("【最近执行轨迹】");
+                            fastPromptBuilder.AppendLine();
+                            fastPromptBuilder.AppendLine("【最近执行轨迹】");
                             var startIdx = Math.Max(0, recentActions.Count - 4);
                             for (var i = startIdx; i < recentActions.Count; i++)
                             {
-                                enrichedPrompt.Append("- ").AppendLine(recentActions[i]);
+                                fastPromptBuilder.Append("- ").AppendLine(recentActions[i]);
                             }
                         }
 
                         var fastModel = SmartLlmClient.ResolveModelName(_config, SmartModelTier.FastExecutor);
                         llmCalls++;
                         llmResult = await SmartLlmClient.AskAsync(
-                            _config, fastModel, systemPrompt, enrichedPrompt.ToString(), jpeg, timeout, TaskControl.Logger, token).ConfigureAwait(false);
+                            _config, fastModel, systemPrompt, fastPromptBuilder.ToString(), jpeg, timeout, TaskControl.Logger, token).ConfigureAwait(false);
+                        if (llmResult.Error == null)
+                        {
+                            decision = SmartDecisionParser.Parse(llmResult.Reply, allowedTools);
+                        }
+
+                        if (decision != null)
+                        {
+                            actualTier = SmartModelTier.FastExecutor;
+                            fastBreaker.RecordSuccess();
+                        }
+                        else
+                        {
+                            // 快模型失败或输出非法 JSON 时记录熔断，并立刻升级强规划模型兜底
+                            var failureReason = llmResult.Error ?? "parse_failed";
+                            if (fastBreaker.RecordFailure(failureReason))
+                            {
+                                TaskControl.Logger.LogWarning(
+                                    "AgentGI：快模型「{Model}」触发本轮熔断，后续步骤自动切换为强规划模型：{Reason}",
+                                    fastModel,
+                                    fastBreaker.OpenReason);
+                            }
+                            else
+                            {
+                                TaskControl.Logger.LogInformation(
+                                    "AgentGI：快模型本轮未产出有效决策（{Error}），升级强模型兜底",
+                                    failureReason);
+                            }
+
+                            llmCalls++;
+                            llmResult = await plannerSession.AskAsync(enrichedPrompt.ToString(), jpeg, timeout, token).ConfigureAwait(false);
+                            if (llmResult.Error == null)
+                            {
+                                decision = SmartDecisionParser.Parse(llmResult.Reply, allowedTools);
+                            }
+                        }
                     }
                     else
                     {
                         llmCalls++;
                         llmResult = await plannerSession.AskAsync(enrichedPrompt.ToString(), jpeg, timeout, token).ConfigureAwait(false);
+                        if (llmResult.Error == null)
+                        {
+                            decision = SmartDecisionParser.Parse(llmResult.Reply, allowedTools);
+                        }
                     }
 
+                    lastTier = actualTier;
                     if (llmResult.Error != null)
                     {
                         return (null, llmResult.Reply, llmResult.Error);
                     }
 
-                    var decision = SmartDecisionParser.Parse(llmResult.Reply, allowedTools);
                     if (decision == null)
                     {
                         return (null, llmResult.Reply, "模型输出不是合法的 JSON 决策或工具名不在允许列表");
                     }
 
-                    if (tier == SmartModelTier.FastExecutor && profile.EnableDualModelRouting)
+                    if (actualTier == SmartModelTier.FastExecutor && profile.EnableDualModelRouting)
                     {
                         plannerSession.RecordSystemEvent($"第 {step + 1} 步（快模型执行）{decision.Tool}({decision.Args})");
                     }

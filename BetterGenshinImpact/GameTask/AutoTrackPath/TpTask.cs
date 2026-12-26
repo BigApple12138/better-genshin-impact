@@ -1440,6 +1440,7 @@ public class TpTask : ITpTask
         const int maxAttempts = 3;
         double? retryZoomLevel = null;
         double? previousFailedZoom = null;
+        Exception? lastException = null;
         for (var i = 0; i < maxAttempts; i++)
         {
             try
@@ -1477,6 +1478,7 @@ public class TpTask : ITpTask
                 // 最后一次失败也需要执行清理，避免影响脚本组中的下一个任务。
                 InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
                 await _runtime.Delay(300, ct);
+                lastException = e;
                 // throw; // 不抛出异常，继续重试
                 Logger.LogWarning("{Reason:l}{Retry:l}", e.Message, i + 1 < maxAttempts ? "，准备重试" : "");
             }
@@ -1486,6 +1488,7 @@ public class TpTask : ITpTask
             }
             catch (Exception e)
             {
+                lastException = e;
                 if (RuntimeHelper.IsDebuggerAttached)
                 {
                     var reason = string.IsNullOrWhiteSpace(e.Message) ? e.GetType().Name : e.Message;
@@ -1501,7 +1504,12 @@ public class TpTask : ITpTask
             previousFailedZoom = null;
         }
 
-        throw new InvalidOperationException("传送失败");
+        // 保留前缀兼容既有判断，同时透传最后一次失败原因及 InnerException（如「切换区域[XXX]失败」）
+        throw new InvalidOperationException(
+            lastException == null || string.IsNullOrWhiteSpace(lastException.Message)
+                ? "传送失败"
+                : $"传送失败：{lastException.Message}",
+            lastException);
     }
 
     /// <summary>
