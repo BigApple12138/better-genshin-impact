@@ -4,6 +4,7 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Map.Maps;
 using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 using BetterGenshinImpact.GameTask.MapMask;
@@ -394,7 +395,43 @@ public sealed class GameObserver
     }
 
     /// <summary>
-    /// 根据截图判定界面状态：对话 &gt; 大地图 &gt; 主界面 &gt; 其他可关闭界面 &gt; 未知。
+    /// 判断当前画面是否为模态确认弹窗（如“当前处于特殊剧情模式中，是否确定中断并离开？”）。
+    /// 特殊剧情模式下确认弹窗出现时左上角退出门图标仍清晰可见，必须优先排除，避免误判为可操作主界面。
+    /// </summary>
+    /// <param name="ra">整帧截图区域。</param>
+    /// <returns>命中确认弹窗特征时返回 true。</returns>
+    internal static bool IsModalConfirmDialog(ImageRegion ra)
+    {
+        if (Bv.IsInPromptDialog(ra))
+        {
+            return true;
+        }
+
+        using var blackCancel = ra.Find(ElementRecognition.Get("BtnBlackCancel", ra));
+        if (!blackCancel.IsExist())
+        {
+            return false;
+        }
+
+        using var blackConfirm = ra.Find(ElementRecognition.Get("BtnBlackConfirm", ra));
+        return blackConfirm.IsExist();
+    }
+
+    /// <summary>
+    /// 判断当前画面是否处于可操作主界面：兼容大世界派蒙头像与特殊剧情/秘境左上角退出门图标，
+    /// 同时优先排除模态确认弹窗，防止把中断剧情确认框误判为主界面。
+    /// </summary>
+    /// <param name="ra">整帧截图区域。</param>
+    /// <param name="modalChecked">调用方已计算过模态确认框结果时可直接传入，避免重复模板匹配。</param>
+    /// <returns>处于可操作主界面时返回 true。</returns>
+    internal static bool IsPlayableMainUi(ImageRegion ra, bool? modalChecked = null)
+    {
+        var isModal = modalChecked ?? IsModalConfirmDialog(ra);
+        return !isModal && (Bv.IsInMainUi(ra) || Bv.IsInDomain(ra));
+    }
+
+    /// <summary>
+    /// 根据截图判定界面状态：对话 &gt; 大地图 &gt; 模态确认框 &gt; 可操作主界面（大世界/特殊剧情/秘境） &gt; 其他可关闭界面 &gt; 未知。
     /// </summary>
     /// <param name="ra">整帧截图区域。</param>
     /// <returns>界面状态。</returns>
@@ -410,7 +447,13 @@ public sealed class GameObserver
             return SmartUiState.BigMap;
         }
 
-        if (Bv.IsInMainUi(ra))
+        var isModal = IsModalConfirmDialog(ra);
+        if (isModal)
+        {
+            return SmartUiState.OtherUi;
+        }
+
+        if (IsPlayableMainUi(ra, modalChecked: false))
         {
             return SmartUiState.MainUi;
         }

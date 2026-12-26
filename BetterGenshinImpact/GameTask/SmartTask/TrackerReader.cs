@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Model.Area;
@@ -35,24 +36,35 @@ public sealed class TrackerReader
     private const double MarkerDistanceMoveToleranceRatio = 0.06;
 
     /// <summary>
-    /// 最近一次标记距离 OCR 的时间（UTC）。
+    /// 不可变的标记 3D 距离缓存快照，用于原子读写避免并发撕裂，并绑定模式与分辨率防止跨场景串值。
     /// </summary>
-    private DateTime _lastMarkerDistanceReadUtc = DateTime.MinValue;
+    private sealed record MarkerDistanceCache(
+        DateTime Utc,
+        Point Point,
+        string TrackerText,
+        QuestMarkerMode Mode,
+        int FrameWidth,
+        int FrameHeight,
+        double? Distance);
 
     /// <summary>
-    /// 最近一次执行标记距离 OCR 时标记所在的像素坐标。
+    /// 缓存代际号：每次重置时原子递增，避免 OCR 线程完成旧场景读数后写回覆盖重置（lost-reset）。
     /// </summary>
-    private Point _lastMarkerDistancePoint;
+    private int _cacheGeneration;
 
     /// <summary>
-    /// 最近一次执行标记距离 OCR 时对应的左侧追踪栏文本（任务阶段切换时立即失效缓存）。
+    /// 最近一次标记 3D 距离 OCR 的原子缓存快照。
     /// </summary>
-    private string _lastMarkerDistanceTrackerText = string.Empty;
+    private MarkerDistanceCache? _distanceCache;
 
     /// <summary>
-    /// 最近一次标记距离 OCR 的解析结果（可能是 null）。
+    /// 清空标记 3D 距离缓存（传送/切图/离开主界面时调用，避免复用上一场景的过期距离）。
     /// </summary>
-    private double? _lastMarkerDistance;
+    public void ResetMarkerDistanceCache()
+    {
+        Interlocked.Increment(ref _cacheGeneration);
+        Volatile.Write(ref _distanceCache, null);
+    }
 
     /// <summary>
     /// 追踪区域宽度（1080P 坐标）。
@@ -71,14 +83,14 @@ public sealed class TrackerReader
     private const double TrackerAreaOffsetY = 195;
 
     /// <summary>
-    /// 未识别到派蒙菜单时兜底区域的左边距占整帧宽度比例。
+    /// 未识别到派蒙菜单或秘境退出门时兜底区域的左边距占整帧宽度比例。
     /// </summary>
     private const double FallbackLeftRatio = 0.02;
 
     /// <summary>
-    /// 未识别到派蒙菜单时兜底区域的上边距占整帧高度比例。
+    /// 未识别到派蒙菜单或秘境退出门时兜底区域的上边距占整帧高度比例（调至 0.20 避免裁掉第一行追踪标题）。
     /// </summary>
-    private const double FallbackTopRatio = 0.25;
+    private const double FallbackTopRatio = 0.20;
 
     /// <summary>
     /// 未识别到派蒙菜单时兜底区域的宽度占整帧宽度比例。
@@ -185,10 +197,17 @@ public sealed class TrackerReader
     /// </summary>
     /// <param name="ra">整帧截图区域（1080P 归一化帧），不持有所有权。</param>
     /// <param name="markerMode">任务追踪标记颜色模式（默认紫色委托标记，保持向后兼容）。</param>
+    /// <param name="modalChecked">调用方已确认非模态确认弹窗时传 true，避免重复模板匹配。</param>
     /// <returns>追踪观察结果；文本与追踪标记均未找到时返回 null。</returns>
-    public TrackerObservation? Read(ImageRegion ra, QuestMarkerMode markerMode = QuestMarkerMode.CommissionPurple)
+    public TrackerObservation? Read(ImageRegion ra, QuestMarkerMode markerMode = QuestMarkerMode.CommissionPurple, bool modalChecked = false)
     {
         ArgumentNullException.ThrowIfNull(ra);
+
+        // 0. 模态确认弹窗出现时左侧可能仍透出退出门图标，短路返回 null 避免把弹窗文字误读为追踪目标
+        if (!modalChecked && GameObserver.IsModalConfirmDialog(ra))
+        {
+            return null;
+        }
 
         // 1. 截取追踪区域：优先取派蒙菜单正下方，菜单未识别时退化为左上固定比例区域
         var text = string.Empty;
@@ -224,24 +243,33 @@ public sealed class TrackerReader
             markerY = markerCenter.Y / (double)ra.Height;
 
             // 3.1 左侧追踪栏不显示距离时（如“摧毁史莱姆气球 0/1”），读取紫色标记下方的 3D 世界距离（如“26m”），
-            //     否则自动战斗会把远处目标误判为已贴近而原地空放技能；按间隔/标记位移节流避免拖慢后台 OCR 环
+            //     否则自动战斗会把远处目标误判为已贴近而原地空放技能；按间隔/位移/模式/尺寸节流并原子更新缓存
             if (distance == null)
             {
                 var now = DateTime.UtcNow;
+                var cache = Volatile.Read(ref _distanceCache);
                 var moveTolerance = ra.Width * MarkerDistanceMoveToleranceRatio;
-                var needRead = (now - _lastMarkerDistanceReadUtc).TotalMilliseconds >= MarkerDistanceReadIntervalMs
-                               || Math.Abs(markerCenter.X - _lastMarkerDistancePoint.X) > moveTolerance
-                               || Math.Abs(markerCenter.Y - _lastMarkerDistancePoint.Y) > moveTolerance
-                               || !string.Equals(text, _lastMarkerDistanceTrackerText, StringComparison.Ordinal);
+                var needRead = cache == null
+                               || (now - cache.Utc).TotalMilliseconds >= MarkerDistanceReadIntervalMs
+                               || Math.Abs(markerCenter.X - cache.Point.X) > moveTolerance
+                               || Math.Abs(markerCenter.Y - cache.Point.Y) > moveTolerance
+                               || cache.Mode != markerMode
+                               || cache.FrameWidth != ra.Width
+                               || cache.FrameHeight != ra.Height
+                               || !string.Equals(text, cache.TrackerText, StringComparison.Ordinal);
                 if (needRead)
                 {
-                    _lastMarkerDistance = TryReadMarkerDistance(ra, markerCenter);
-                    _lastMarkerDistanceReadUtc = now;
-                    _lastMarkerDistancePoint = markerCenter;
-                    _lastMarkerDistanceTrackerText = text;
+                    var genBeforeRead = Volatile.Read(ref _cacheGeneration);
+                    var measured = TryReadMarkerDistance(ra, markerCenter);
+                    cache = new MarkerDistanceCache(now, markerCenter, text, markerMode, ra.Width, ra.Height, measured);
+                    // 仅当读取期间未发生重置（代际未变）才写回缓存，杜绝跨场景 lost-reset
+                    if (Volatile.Read(ref _cacheGeneration) == genBeforeRead)
+                    {
+                        Volatile.Write(ref _distanceCache, cache);
+                    }
                 }
 
-                distance = _lastMarkerDistance;
+                distance = cache.Distance;
             }
         }
 
@@ -310,7 +338,7 @@ public sealed class TrackerReader
     }
 
     /// <summary>
-    /// 计算追踪文本的 OCR 区域：派蒙菜单下方区域优先，菜单缺失时使用整帧比例兜底。
+    /// 计算追踪文本的 OCR 区域：派蒙菜单下方区域优先，其次尝试秘境/特殊剧情退出门图标锚定，最后回落固定比例兜底。
     /// </summary>
     /// <param name="ra">整帧截图区域。</param>
     /// <returns>裁剪到截图范围内的搜索区域；区域无效时返回 null。</returns>
@@ -326,11 +354,19 @@ public sealed class TrackerReader
         }
         else
         {
-            rect = new Rect(
-                (int)Math.Round(ra.Width * FallbackLeftRatio),
-                (int)Math.Round(ra.Height * FallbackTopRatio),
-                (int)Math.Round(ra.Width * FallbackWidthRatio),
-                (int)Math.Round(ra.Height * FallbackHeightRatio));
+            using var domainRa = ra.Find(ElementRecognition.Get("InDomain", ra));
+            if (domainRa.IsExist())
+            {
+                rect = ComputeTrackerArea(domainRa.X, domainRa.Y, scale);
+            }
+            else
+            {
+                rect = new Rect(
+                    (int)Math.Round(ra.Width * FallbackLeftRatio),
+                    (int)Math.Round(ra.Height * FallbackTopRatio),
+                    (int)Math.Round(ra.Width * FallbackWidthRatio),
+                    (int)Math.Round(ra.Height * FallbackHeightRatio));
+            }
         }
 
         // ROI 必须落在截图范围内，否则裁剪 Mat 视图会越界

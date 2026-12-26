@@ -71,7 +71,7 @@ public sealed class DragPointSkill : ISmartSkill
             using var ra = runtime.CaptureToRectArea();
 
             // 安全门控：3D 主界面按住左键拖拽会触发蓄力/重击或转视角，drag_point 仅用于菜单、地图与列表拖动
-            if (Bv.IsInMainUi(ra))
+            if (GameObserver.IsPlayableMainUi(ra))
             {
                 return new SmartToolResult(false, "not_allowed_3d",
                     "当前处于 3D 主界面，禁止使用 drag_point 拖拽（会触发蓄力攻击/转视角）；仅允许在菜单、大地图或列表中拖拽。");

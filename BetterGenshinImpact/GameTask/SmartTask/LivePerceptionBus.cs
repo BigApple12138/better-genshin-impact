@@ -124,6 +124,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
 
     private readonly SemaphoreSlim _captureGate = new(1, 1);
     private int _nonMainUiConsecutiveCount;
+    private int _consecutiveEmptyOcrReads;
 
     /// <summary>
     /// 仅供单元测试使用：不启动后台截屏线程，仅验证原子快照发布与过期判断逻辑。
@@ -297,16 +298,16 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
 
                 using var ra = await TryCaptureAsync(runtime, 120, ct).ConfigureAwait(false);
                 var frameTime = DateTimeOffset.UtcNow;
-                if (ra != null && Bv.IsInMainUi(ra))
+                if (ra != null && GameObserver.IsPlayableMainUi(ra))
                 {
-                    var trackerObs = _tracker.Read(ra, _session.MarkerMode);
+                    var trackerObs = _tracker.Read(ra, _session.MarkerMode, modalChecked: true);
                     var playerCoord = GameObserver.TryLocatePlayer(ra, config, _sceneLocator, _navigation);
                     if (playerCoord != null)
                     {
                         _session.LastPlayerPosition = playerCoord;
                     }
 
-                    PublishOcrUpdate(trackerObs, playerCoord, frameTime);
+                    PublishOcrUpdate(trackerObs, playerCoord, frameTime, ocrReadAttempted: true);
                 }
 
                 await Task.Delay(OcrLoopIntervalMs, ct).ConfigureAwait(false);
@@ -366,6 +367,12 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                 shouldClearOcr = true;
             }
 
+            if (shouldClearOcr)
+            {
+                _consecutiveEmptyOcrReads = 0;
+                _tracker.ResetMarkerDistanceCache();
+            }
+
             var next = prev with
             {
                 UiState = uiState,
@@ -390,25 +397,57 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
 
     /// <summary>
     /// 原子合并异步 OCR 与小地图坐标更新（若玩家定位单帧失败则保留上次有效坐标）。
+    /// 当在可操作主界面连续 2 次执行 OCR 均未读到追踪目标时，显式清空陈旧 <see cref="LiveWorldState.Tracker"/>，
+    /// 兼顾单帧漏读防抖与追踪清除后的及时感知。
     /// </summary>
     internal void PublishOcrUpdate(
         TrackerObservation? tracker,
         MapCoordinate? playerPosition,
-        DateTimeOffset nowUtc)
+        DateTimeOffset nowUtc,
+        bool ocrReadAttempted = false)
     {
         lock (_mergeLock)
         {
             var prev = _latest;
             if (prev.UiState is not (SmartUiState.MainUi or SmartUiState.Unknown))
             {
+                _consecutiveEmptyOcrReads = 0;
                 return;
+            }
+
+            TrackerObservation? nextTracker;
+            DateTimeOffset nextOcrUtc;
+            if (tracker != null)
+            {
+                _consecutiveEmptyOcrReads = 0;
+                nextTracker = tracker;
+                nextOcrUtc = nowUtc;
+            }
+            else if (ocrReadAttempted && prev.UiState == SmartUiState.MainUi)
+            {
+                _consecutiveEmptyOcrReads++;
+                if (_consecutiveEmptyOcrReads >= 2)
+                {
+                    nextTracker = null;
+                    nextOcrUtc = nowUtc;
+                }
+                else
+                {
+                    nextTracker = prev.Tracker;
+                    nextOcrUtc = prev.OcrUpdatedUtc;
+                }
+            }
+            else
+            {
+                nextTracker = prev.Tracker;
+                nextOcrUtc = prev.OcrUpdatedUtc;
             }
 
             var next = prev with
             {
-                Tracker = tracker ?? prev.Tracker,
+                Tracker = nextTracker,
                 PlayerPosition = playerPosition ?? prev.PlayerPosition,
-                OcrUpdatedUtc = tracker != null ? nowUtc : prev.OcrUpdatedUtc
+                OcrUpdatedUtc = nextOcrUtc
             };
             Volatile.Write(ref _latest, next);
         }

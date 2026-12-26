@@ -37,19 +37,26 @@ public static class QuestMarkerDetector
     private static readonly Scalar PurpleUpper = new(150, 200, 255);
 
     /// <summary>
-    /// HSV 金色范围下限（魔神/主线任务菱形），收紧饱和度与亮度以过滤暖色墙面与草地反光。
+    /// HSV 金色范围下限（魔神/主线任务菱形），S=155 保留细环抗锯齿边缘，再通过 <see cref="GoldMinMeanSaturation"/> 均值过滤黄花。
     /// </summary>
-    private static readonly Scalar GoldLower = new(16, 130, 200);
+    private static readonly Scalar GoldLower = new(16, 155, 190);
 
     /// <summary>
     /// HSV 金色范围上限。
     /// </summary>
-    private static readonly Scalar GoldUpper = new(32, 255, 255);
+    private static readonly Scalar GoldUpper = new(28, 255, 255);
 
     /// <summary>
     /// 金色候选轮廓内部必须达到的亮度峰值（0~255），过滤无高光核心的暖色背景。
     /// </summary>
     private const double GoldMinPeakValue = 235;
+
+    /// <summary>
+    /// 金色候选轮廓掩码内的平均饱和度下限（0~255）：
+    /// 实测野外空心金标 214~222、室内实心进门金标 226~232、蒙德花坛亮黄花 156~168，
+    /// 可同时兼容两类任务标并彻底过滤黄花且不依赖背景亮度。
+    /// </summary>
+    private const double GoldMinMeanSaturation = 195;
 
     /// <summary>
     /// HSV 蓝色范围下限（世界/传说任务菱形）。
@@ -109,6 +116,13 @@ public static class QuestMarkerDetector
     private const double MinimapHeightRatio = 0.235;
 
     /// <summary>
+    /// 左侧任务追踪栏静态图标排除带（收窄至 004.jpg 实测 pos=(0.031, 0.244) 附近，防止大范围遮挡真实视野标记）。
+    /// </summary>
+    private const double TrackerIconHudRightRatio = 0.055;
+    private const double TrackerIconHudTopRatio = 0.21;
+    private const double TrackerIconHudBottomRatio = 0.31;
+
+    /// <summary>
     /// 顶部状态栏区域高度占比。
     /// </summary>
     private const double TopHudHeightRatio = 0.08;
@@ -124,19 +138,20 @@ public static class QuestMarkerDetector
     private const double RightHudLeftRatio = 0.88;
 
     /// <summary>
-    /// 右侧队伍栏及其左侧元素爆发图标区域边界占比（覆盖 4 人队伍名字左侧的大招图标），避免误杀右下角真实任务标记。
+    /// 右侧队伍栏及元素爆发图标区域边界占比（标定为 0.812：放行 003.jpg x=0.806 真实进门金标，同时屏蔽 x≈0.820 的大招图标）。
     /// </summary>
-    private const double PartyHudLeftRatio = 0.77;
+    private const double PartyHudLeftRatio = 0.812;
     private const double PartyHudTopRatio = 0.15;
     private const double PartyHudBottomRatio = 0.62;
 
     /// <summary>
-    /// 屏幕中央角色下半身区域边界占比（横向 0.46~0.54，纵向 0.52~0.85），
-    /// 用于屏蔽角色紫色服饰与随身光环；收窄范围避免把角色正前方的真实任务标记（如气球 15~26m 标记）误过滤。
+    /// 屏幕中央角色本体区域边界占比（横向 0.43~0.57，纵向 0.48~0.85），
+    /// 用于屏蔽角色紫/蓝服饰与夜间手部发光特效（实测夜兰蓝光位于 0.517~0.564, 0.513~0.533）；
+    /// 收窄范围避免把角色正前方的真实任务标记（如气球 15~26m 标记）误过滤。
     /// </summary>
-    private const double CharacterBodyLeftRatio = 0.46;
-    private const double CharacterBodyRightRatio = 0.54;
-    private const double CharacterBodyTopRatio = 0.52;
+    private const double CharacterBodyLeftRatio = 0.43;
+    private const double CharacterBodyRightRatio = 0.57;
+    private const double CharacterBodyTopRatio = 0.48;
     private const double CharacterBodyBottomRatio = 0.85;
 
     /// <summary>
@@ -198,7 +213,7 @@ public static class QuestMarkerDetector
         if (mode is QuestMarkerMode.StoryGoldAndBlue or QuestMarkerMode.All)
         {
             var gold = DetectBestDiamondInRange(hsv, kernel, bgr.Width, bgr.Height,
-                GoldLower, GoldUpper, GoldMinPeakValue, ignoreCharacterBodyMask);
+                GoldLower, GoldUpper, GoldMinPeakValue, ignoreCharacterBodyMask, GoldMinMeanSaturation);
             if (gold is { } g && g.Area * 1.15 > bestScore)
             {
                 bestScore = g.Area * 1.15;
@@ -228,7 +243,8 @@ public static class QuestMarkerDetector
         Scalar lower,
         Scalar upper,
         double minPeakValue,
-        bool ignoreCharacterBodyMask)
+        bool ignoreCharacterBodyMask,
+        double minMeanSaturation = 0)
     {
         // 1. 颜色阈值分割 + 小核闭运算，把菱形描边与内部高亮连成一个轮廓
         using var mask = new Mat();
@@ -270,8 +286,13 @@ public static class QuestMarkerDetector
 
             var cx = rect.X + rect.Width / 2.0;
             var cy = rect.Y + rect.Height / 2.0;
-            // 排除小地图、顶部状态栏、底部技能栏与右侧队伍 HUD 内的固定彩色元素
+            // 排除小地图、左侧任务追踪栏静态图标、顶部状态栏、底部技能栏与右侧队伍 HUD 内的固定彩色元素
             if (cx < width * MinimapWidthRatio && cy < height * MinimapHeightRatio)
+            {
+                continue;
+            }
+            if (cx < width * TrackerIconHudRightRatio
+                && cy >= height * TrackerIconHudTopRatio && cy <= height * TrackerIconHudBottomRatio)
             {
                 continue;
             }
@@ -294,16 +315,36 @@ public static class QuestMarkerDetector
                 continue;
             }
 
-            // 金/蓝标记要求轮廓 ROI 内存在高光核心，抑制暖墙/水面/天空等低对比色块误检
-            if (minPeakValue > 0)
+            // 金/蓝标记要求轮廓 ROI 内存在高光核心，抑制暖墙/水面/天空等低对比色块误检；
+            // 金色标记额外校验掩码内平均饱和度，兼容野外空心标与室内实心进门标并彻底过滤蒙德花坛黄花
+            if (minPeakValue > 0 || minMeanSaturation > 0)
             {
-                using var roiHsv = new Mat(hsv, rect);
-                using var roiMask = new Mat(mask, rect);
-                using var valueChannel = roiHsv.ExtractChannel(2);
-                Cv2.MinMaxLoc(valueChannel, out _, out var maxVal, out _, out _, roiMask);
-                if (maxVal < minPeakValue)
+                if (rect.X < 0 || rect.Y < 0 || rect.Width <= 0 || rect.Height <= 0
+                    || rect.X + rect.Width > hsv.Cols || rect.Y + rect.Height > hsv.Rows)
                 {
                     continue;
+                }
+
+                using var roiHsv = new Mat(hsv, rect);
+                using var roiMask = new Mat(mask, rect);
+
+                if (minPeakValue > 0)
+                {
+                    using var valueChannel = roiHsv.ExtractChannel(2);
+                    Cv2.MinMaxLoc(valueChannel, out _, out var maxVal, out _, out _, roiMask);
+                    if (maxVal < minPeakValue)
+                    {
+                        continue;
+                    }
+                }
+
+                if (minMeanSaturation > 0)
+                {
+                    var meanHsv = Cv2.Mean(roiHsv, roiMask);
+                    if (meanHsv.Val1 < minMeanSaturation)
+                    {
+                        continue;
+                    }
                 }
             }
 

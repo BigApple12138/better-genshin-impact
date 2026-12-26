@@ -92,7 +92,7 @@ public sealed class WaitSkill : ISmartSkill
                             $"过场已进入对话界面（等待 {sw.Elapsed.TotalSeconds:0.#} 秒），请继续 auto_dialogue");
                     }
 
-                    if (Bv.IsInMainUi(ra))
+                    if (GameObserver.IsPlayableMainUi(ra))
                     {
                         return new SmartToolResult(true, "cutscene_ended",
                             $"过场已回到主界面（等待 {sw.Elapsed.TotalSeconds:0.#} 秒），可继续推进任务");

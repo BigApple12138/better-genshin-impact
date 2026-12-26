@@ -16,6 +16,7 @@ using BetterGenshinImpact.GameTask.AutoTrackPath;
 using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Common.Exceptions;
 using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 using BetterGenshinImpact.GameTask.Model.Area;
@@ -43,14 +44,16 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
     private const int TeleportCompleteDelayMs = 2000;
     private const int MainUiWaitTimeoutMs = 10000;
     private const int MainUiPollIntervalMs = 250;
-    private const int MaxCandidateTeleports = 5;
+    private const int MaxCandidateTeleports = 8;
+    private const int MaxUnactivatedFailoverAttempts = 5;
+    private const int MaxFailoverTotalSeconds = 90;
 
     /// <inheritdoc />
     public string Name => "teleport_near_objective";
 
     /// <inheritdoc />
     public string Description =>
-        "读取当前追踪目标的真实提瓦特坐标：若命中本地委托路径脚本则沿路自动跑图；否则列出目标附近 5 个候选传送点并精准传送（可选参数 candidate_index 0~4 用于地形受阻时换同侧/高处传送点，use_pathing 默认 true）。结果码：ok / no_objective / teleport_failed。";
+        "读取当前追踪目标的真实提瓦特坐标：若命中本地委托路径脚本则沿路自动跑图；否则列出目标附近最多 8 个候选传送点并精准传送（遇未激活锚点会自动拉黑并顺延尝试下一个候选；可选参数 candidate_index 0~7 用于地形受阻时换同侧/高处传送点，use_pathing 默认 true）。结果码：ok / no_objective / teleport_candidates_unactivated / teleport_failed。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
@@ -87,10 +90,16 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             {
                 if (!Bv.IsInMainUi(initial))
                 {
+                    if (!GameObserver.IsModalConfirmDialog(initial) && Bv.IsInDomain(initial))
+                    {
+                        return new SmartToolResult(false, "teleport_disabled_in_domain",
+                            "当前处于特殊剧情模式或秘境中，无法大地图传送；请直接调用 walk_toward_objective 朝追踪标记步行前往目标，不要按 ESC 或重复尝试传送");
+                    }
+
                     return new SmartToolResult(false, "teleport_failed", "当前不在主界面，无法打开任务菜单");
                 }
 
-                var initialTracker = tracker.Read(initial);
+                var initialTracker = tracker.Read(initial, session.MarkerMode);
                 initialTrackerText = initialTracker?.Text;
                 initialDistance = initialTracker?.DistanceMeters;
                 if (initialTrackerText == null)
@@ -102,24 +111,25 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             // 1.5 若用户/LLM 显式指定了 candidate_index 且会话里已有目标附近的候选传送点，可直接用 TpTask 精准传送，无需重复进 J 菜单
             if (candidateIndex >= 0 && candidateIndex < session.CandidateTeleports.Count)
             {
-                var explicitCandidate = session.CandidateTeleports[candidateIndex];
-                // 显式候选已受阻时回退到最近未受阻候选，避免重复传送走不通的点
-                if (explicitCandidate.Failed)
-                {
-                    explicitCandidate = session.CandidateTeleports.FirstOrDefault(c => !c.Failed) ?? explicitCandidate;
-                }
                 var explicitMapName = !string.IsNullOrWhiteSpace(session.ObjectiveWorldPosition?.MapName)
                     ? session.ObjectiveWorldPosition!.MapName
                     : nameof(MapTypes.Teyvat);
                 var tpTaskDirect = new TpTask(runtime, config, ct);
                 enteredMapOrMenu = true;
-                TaskControl.Logger.LogInformation("智能任务：按指定候选序号 [{Index}] 传送至「{Name}」({X:0.#}, {Y:0.#})[{Map}]",
-                    candidateIndex, explicitCandidate.Name, explicitCandidate.X, explicitCandidate.Y, explicitMapName);
-                await tpTaskDirect.Tp(explicitCandidate.X, explicitCandidate.Y, explicitMapName).ConfigureAwait(false);
-                session.LastTeleportId = explicitCandidate.Id;
-                teleported = true;
-                return new SmartToolResult(true, "ok",
-                    $"已切换到候选传送点 [{explicitCandidate.Index}] {explicitCandidate.Name}（相对目标 {explicitCandidate.DirectionFromObjective}）");
+                var (succeeded, skippedUnactivated, skippedOther, remaining) = await TryTeleportCandidatesAsync(
+                    tpTaskDirect, session, explicitMapName, candidateIndex, ct).ConfigureAwait(false);
+                if (succeeded != null)
+                {
+                    teleported = true;
+                    var skipNote = skippedUnactivated + skippedOther > 0
+                        ? $"（已自动跳过 {skippedUnactivated} 个未激活、{skippedOther} 个异常锚点）"
+                        : string.Empty;
+                    return new SmartToolResult(true, "ok",
+                        $"已切换到候选传送点 [{succeeded.Index}] {succeeded.Name}（相对目标 {succeeded.DirectionFromObjective}）{skipNote}");
+                }
+
+                return new SmartToolResult(false, "teleport_candidates_unactivated",
+                    $"本次候选传送均失败（未激活 {skippedUnactivated} 个、异常 {skippedOther} 个、未尝试 {remaining} 个）；请改用 walk_toward_objective 步行前往，或打开大地图手动选择已解锁锚点");
             }
 
             // 2. 按 J 打开任务菜单，双击右下角“切换追踪”按钮让地图以任务点为中心
@@ -179,6 +189,15 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
 
             if (objectivePos is { } objPos && (Math.Abs(objPos.X) > 0.01f || Math.Abs(objPos.Y) > 0.01f))
             {
+                var prevObj = session.ObjectiveWorldPosition;
+                var objChangedFar = prevObj == null
+                                    || !string.Equals(prevObj.MapName, resolvedMapName, StringComparison.OrdinalIgnoreCase)
+                                    || Math.Sqrt((objPos.X - prevObj.X) * (objPos.X - prevObj.X) + (objPos.Y - prevObj.Y) * (objPos.Y - prevObj.Y)) > 80;
+                if (objChangedFar)
+                {
+                    session.CandidateTeleports.Clear();
+                }
+
                 session.ObjectiveWorldPosition = new MapCoordinate(
                     Math.Round(objPos.X, 1),
                     Math.Round(objPos.Y, 1),
@@ -198,7 +217,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                     }
                 }
 
-                // 3.2 第二层：计算目标附近 5 个候选传送点（优先大世界锚点与七天神像，过滤秘境点以免点到未解锁秘境报错）
+                // 3.2 第二层：计算目标附近最多 8 个候选传送点（优先大世界锚点与七天神像，过滤秘境点；遇未激活锚点自动拉黑顺延）
                 var rawNearest = tpTask.GetNearestNTpPoints(objPos.X, objPos.Y, resolvedMapName, MaxCandidateTeleports * 3);
                 var nearestPoints = FilterOverworldWaypoints(rawNearest, MaxCandidateTeleports);
                 if (nearestPoints.Count > 0)
@@ -207,17 +226,20 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                     session.CandidateTeleports.Clear();
                     session.CandidateTeleports.AddRange(summaries);
 
-                    var chosen = SelectCandidateTeleport(summaries, candidateIndex);
-                    if (chosen != null)
+                    var (succeeded, skippedUnactivated, skippedOther, remaining) = await TryTeleportCandidatesAsync(
+                        tpTask, session, resolvedMapName, candidateIndex, ct).ConfigureAwait(false);
+                    if (succeeded != null)
                     {
-                        TaskControl.Logger.LogInformation("智能任务：精准传送至候选 [{Index}]「{Name}」（相对目标 {Dir}）[{Map}]",
-                            chosen.Index, chosen.Name, chosen.DirectionFromObjective, resolvedMapName);
-                        await tpTask.Tp(chosen.X, chosen.Y, resolvedMapName).ConfigureAwait(false);
-                        session.LastTeleportId = chosen.Id;
                         teleported = true;
+                        var skipNote = skippedUnactivated + skippedOther > 0
+                            ? $"，已自动跳过 {skippedUnactivated} 个未激活、{skippedOther} 个异常锚点"
+                            : string.Empty;
                         return new SmartToolResult(true, "ok",
-                            $"已精准传送到 [{chosen.Index}] {chosen.Name}（目标坐标 ({objPos.X:0.#},{objPos.Y:0.#})[{resolvedMapName}]，传送点位于目标{chosen.DirectionFromObjective}，共 {summaries.Count} 个候选点可切换）");
+                            $"已精准传送到 [{succeeded.Index}] {succeeded.Name}（目标坐标 ({objPos.X:0.#},{objPos.Y:0.#})[{resolvedMapName}]，传送点位于目标{succeeded.DirectionFromObjective}，共 {summaries.Count} 个候选点可切换{skipNote}）");
                     }
+
+                    return new SmartToolResult(false, "teleport_candidates_unactivated",
+                        $"目标附近候选传送均失败（未激活 {skippedUnactivated} 个、异常 {skippedOther} 个、未尝试 {remaining} 个）；请改用 walk_toward_objective 步行前往，或打开大地图手动选择已解锁锚点");
                 }
             }
 
@@ -260,28 +282,37 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                         session.CandidateTeleports.Clear();
                         session.CandidateTeleports.AddRange(summaries);
 
-                        var chosen = SelectCandidateTeleport(summaries, candidateIndex);
-                        if (chosen != null)
+                        if (BuildCandidateAttemptOrder(summaries, candidateIndex).Count == 0)
                         {
-                            TaskControl.Logger.LogInformation("智能委托：使用近似坐标 ({X:0.#}, {Y:0.#}) 兜底传送至 [{Index}]「{Name}」",
-                                fallbackPos.X, fallbackPos.Y, chosen.Index, chosen.Name);
-                            // 退出 J 任务菜单前先确认不在对话界面，以免误按 ESC 退出对话
-                            using (var preReturn = runtime.CaptureToRectArea())
-                            {
-                                if (Bv.IsInTalkUi(preReturn))
-                                {
-                                    return new SmartToolResult(false, "teleport_failed", "当前处于对话界面，已取消兜底传送以免按 ESC 退出对话");
-                                }
-                            }
-
-                            // J 任务菜单未跳入大地图时先回到主界面，避免 TpOnce 在任务面板下开图失败
-                            await new ReturnMainUiTask(runtime).Start(ct).ConfigureAwait(false);
-                            await tpTask.Tp(chosen.X, chosen.Y, nameof(MapTypes.Teyvat)).ConfigureAwait(false);
-                            session.LastTeleportId = chosen.Id;
-                            teleported = true;
-                            return new SmartToolResult(true, "ok",
-                                $"已兜底传送到 [{chosen.Index}] {chosen.Name}（近似坐标 ({fallbackPos.X:0.#},{fallbackPos.Y:0.#})，传送点位于目标{chosen.DirectionFromObjective}，共 {summaries.Count} 个候选点可切换）");
+                            return new SmartToolResult(false, "teleport_candidates_unactivated",
+                                "近似目标坐标附近的候选传送点均已标记不可用或未激活；请改用 walk_toward_objective 步行前往，或打开大地图手动选择已解锁锚点");
                         }
+
+                        // 退出 J 任务菜单前先确认不在对话界面，以免误按 ESC 退出对话
+                        using (var preReturn = runtime.CaptureToRectArea())
+                        {
+                            if (Bv.IsInTalkUi(preReturn))
+                            {
+                                return new SmartToolResult(false, "teleport_failed", "当前处于对话界面，已取消兜底传送以免按 ESC 退出对话");
+                            }
+                        }
+
+                        // J 任务菜单未跳入大地图时先回到主界面，避免 TpOnce 在任务面板下开图失败
+                        await new ReturnMainUiTask(runtime).Start(ct).ConfigureAwait(false);
+                        var (succeeded, skippedUnactivated, skippedOther, remaining) = await TryTeleportCandidatesAsync(
+                            tpTask, session, nameof(MapTypes.Teyvat), candidateIndex, ct).ConfigureAwait(false);
+                        if (succeeded != null)
+                        {
+                            teleported = true;
+                            var skipNote = skippedUnactivated + skippedOther > 0
+                                ? $"，已自动跳过 {skippedUnactivated} 个未激活、{skippedOther} 个异常锚点"
+                                : string.Empty;
+                            return new SmartToolResult(true, "ok",
+                                $"已兜底传送到 [{succeeded.Index}] {succeeded.Name}（近似坐标 ({fallbackPos.X:0.#},{fallbackPos.Y:0.#})，传送点位于目标{succeeded.DirectionFromObjective}，共 {summaries.Count} 个候选点可切换{skipNote}）");
+                        }
+
+                        return new SmartToolResult(false, "teleport_candidates_unactivated",
+                            $"兜底候选传送均失败（未激活 {skippedUnactivated} 个、异常 {skippedOther} 个、未尝试 {remaining} 个）；请改用 walk_toward_objective 步行前往，或打开大地图手动选择已解锁锚点");
                     }
                 }
             }
@@ -320,7 +351,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 ct.ThrowIfCancellationRequested();
                 using (var current = runtime.CaptureToRectArea())
                 {
-                    if (Bv.IsInMainUi(current))
+                    if (GameObserver.IsPlayableMainUi(current))
                     {
                         teleported = true;
                         TaskControl.Logger.LogInformation("智能委托：已通过屏幕兜底传送到追踪目标附近");
@@ -349,20 +380,39 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             {
                 try
                 {
-                    bool needReturn;
+                    var needReturn = false;
+                    var isDomainModal = false;
                     using (var capture = runtime.CaptureToRectArea())
                     {
-                        needReturn = !Bv.IsInMainUi(capture) && !Bv.IsInTalkUi(capture);
+                        var isModal = GameObserver.IsModalConfirmDialog(capture);
+                        var isDomain = Bv.IsInDomain(capture);
+                        if (isModal && isDomain)
+                        {
+                            // 特殊剧情/秘境中残留确认弹窗时仅安全点取消，避免调用会点退本门的 ReturnMainUiTask
+                            isDomainModal = true;
+                        }
+                        else
+                        {
+                            needReturn = !GameObserver.IsPlayableMainUi(capture, isModal)
+                                         && !Bv.IsInTalkUi(capture)
+                                         && !isDomain;
+                        }
                     }
 
-                    if (needReturn)
+                    if (isDomainModal)
+                    {
+                        using var modalRa = runtime.CaptureToRectArea();
+                        await ReturnMainUiSkill.TryCancelConfirmDialogAsync(runtime, modalRa, ct).ConfigureAwait(false);
+                    }
+                    else if (needReturn)
                     {
                         await new ReturnMainUiTask(runtime).Start(ct).ConfigureAwait(false);
                     }
                 }
-                catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+                catch (Exception e)
                 {
-                    TaskControl.Logger.LogWarning(e, "智能委托：传送失败后关闭大地图异常");
+                    // finally 内吞掉全部异常（含取消），防止覆盖 try 中已确定的返回值或原始异常
+                    TaskControl.Logger.LogWarning(e, "智能委托：传送失败后清理界面异常");
                 }
             }
         }
@@ -476,6 +526,114 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         }
 
         return candidates.FirstOrDefault(c => !c.Failed) ?? candidates[0];
+    }
+
+    /// <summary>
+    /// 构建单次传送的去重顺延候选顺序：优先选择请求项（若未失败），其余未失败候选按原距离顺序顺延，
+    /// 全部已标记失败时返回空列表以避免死磕未激活或不可达锚点。
+    /// </summary>
+    internal static List<TeleportCandidateSummary> BuildCandidateAttemptOrder(
+        IReadOnlyList<TeleportCandidateSummary> candidates,
+        int requestedIndex,
+        int maxAttempts = MaxUnactivatedFailoverAttempts)
+    {
+        var order = new List<TeleportCandidateSummary>();
+        if (candidates.Count == 0 || maxAttempts <= 0)
+        {
+            return order;
+        }
+
+        var first = SelectCandidateTeleport(candidates, requestedIndex);
+        if (first == null || first.Failed)
+        {
+            return order;
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        order.Add(first);
+        seen.Add(first.Id);
+
+        foreach (var candidate in candidates)
+        {
+            if (order.Count >= maxAttempts)
+            {
+                break;
+            }
+
+            if (candidate.Failed || !seen.Add(candidate.Id))
+            {
+                continue;
+            }
+
+            order.Add(candidate);
+        }
+
+        return order;
+    }
+
+    /// <summary>
+    /// 按候选顺序执行传送；遇未激活锚点（<see cref="TpPointNotActivate"/>）立即拉黑并顺延下一候选，
+    /// 遇其它非取消异常（如 <see cref="TpTask"/> 重试退化出的 <see cref="InvalidOperationException"/> 或超时）仅本次跳过并顺延，
+    /// 同时受总时间预算约束防止单步长时间阻塞。
+    /// </summary>
+    private static async Task<(TeleportCandidateSummary? Succeeded, int UnactivatedCount, int OtherErrorCount, int RemainingUntried)> TryTeleportCandidatesAsync(
+        TpTask tpTask,
+        SmartSkillSession session,
+        string mapName,
+        int requestedIndex,
+        CancellationToken ct)
+    {
+        var attemptOrder = BuildCandidateAttemptOrder(session.CandidateTeleports, requestedIndex);
+        var totalAvailable = session.CandidateTeleports.Count(c => !c.Failed);
+        var unactivatedCount = 0;
+        var otherErrorCount = 0;
+        var triedCount = 0;
+        var budgetSw = Stopwatch.StartNew();
+
+        foreach (var candidate in attemptOrder)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (triedCount > 0 && budgetSw.Elapsed.TotalSeconds >= MaxFailoverTotalSeconds)
+            {
+                TaskControl.Logger.LogWarning("智能任务：传送顺延已达 {Seconds}s 总时限，停止继续尝试剩余候选", MaxFailoverTotalSeconds);
+                break;
+            }
+
+            triedCount++;
+            try
+            {
+                TaskControl.Logger.LogInformation("智能任务：尝试传送至候选 [{Index}]「{Name}」({X:0.#}, {Y:0.#})[{Map}]",
+                    candidate.Index, candidate.Name, candidate.X, candidate.Y, mapName);
+                await tpTask.Tp(candidate.X, candidate.Y, mapName).ConfigureAwait(false);
+                session.LastTeleportId = candidate.Id;
+                return (candidate, unactivatedCount, otherErrorCount, Math.Max(0, totalAvailable - triedCount));
+            }
+            catch (TpPointNotActivate ex)
+            {
+                unactivatedCount++;
+                session.FailedTeleportIds.Add(candidate.Id);
+                for (var i = 0; i < session.CandidateTeleports.Count; i++)
+                {
+                    if (string.Equals(session.CandidateTeleports[i].Id, candidate.Id, StringComparison.Ordinal))
+                    {
+                        session.CandidateTeleports[i] = session.CandidateTeleports[i] with { Failed = true };
+                    }
+                }
+
+                TaskControl.Logger.LogWarning(
+                    "智能任务：候选传送点 [{Index}]「{Name}」未激活（{Reason}），已拉黑并自动顺延下一候选",
+                    candidate.Index, candidate.Name, ex.Message);
+            }
+            catch (Exception ex) when (ex is not NormalEndException and not OperationCanceledException)
+            {
+                otherErrorCount++;
+                TaskControl.Logger.LogWarning(
+                    "智能任务：候选传送点 [{Index}]「{Name}」传送异常（{Reason}），本次跳过并自动顺延下一候选",
+                    candidate.Index, candidate.Name, ex.Message);
+            }
+        }
+
+        return (null, unactivatedCount, otherErrorCount, Math.Max(0, totalAvailable - triedCount));
     }
 
     /// <summary>

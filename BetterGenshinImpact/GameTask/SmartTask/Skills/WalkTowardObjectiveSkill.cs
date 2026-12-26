@@ -254,14 +254,17 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                 {
                     ct.ThrowIfCancellationRequested();
                     var live = session.PerceptionBus?.Latest;
-                    var hasFreshLiveVision = live != null && live.IsVisionFresh(TimeSpan.FromMilliseconds(350));
+                    var isLiveVisionFresh = live != null && live.IsVisionFresh(TimeSpan.FromMilliseconds(350));
+                    // 仅在总线确认为可操作主界面时才信任其 MarkerCenterX/安全门/运动状态，
+                    // 防止非主界面下总线发布的 MarkerCenterX=null 饿死本帧兜底检测
+                    var hasFreshLiveVision = isLiveVisionFresh && live!.UiState == SmartUiState.MainUi;
                     var hasFreshLiveOcr = live != null
                                           && live.UiState == SmartUiState.MainUi
                                           && live.IsOcrFresh(TimeSpan.FromMilliseconds(2500))
                                           && live.Tracker != null;
 
                     // 2.1 已进入对话界面：无条件立即停止前进
-                    if (hasFreshLiveVision && live!.UiState == SmartUiState.Talk)
+                    if (isLiveVisionFresh && live!.UiState == SmartUiState.Talk)
                     {
                         return new SmartToolResult(true, "arrived", "行走过程中已进入对话界面，停止前进");
                     }
@@ -531,7 +534,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         else if (ra != null)
                         {
                             nextDistanceCheckMs = elapsedMs + DistanceCheckIntervalMs;
-                            observation = tracker.Read(ra);
+                            observation = tracker.Read(ra, session.MarkerMode);
                         }
 
                         if (observation != null)
@@ -1274,7 +1277,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             }
 
             using var ra = runtime.CaptureToRectArea();
-            return Bv.IsInMainUi(ra) ? tracker.Read(ra) : null;
+            return GameObserver.IsPlayableMainUi(ra) ? tracker.Read(ra, session.MarkerMode) : null;
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {

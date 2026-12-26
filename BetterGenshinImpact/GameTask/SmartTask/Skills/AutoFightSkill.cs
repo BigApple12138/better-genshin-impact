@@ -47,10 +47,10 @@ public sealed class AutoFightSkill : ISmartSkill
     private const double CloseApproachDistanceMeters = 8.0;
 
     /// <summary>
-    /// 单次监控战斗分片时长（秒）：常规 15 秒（保证 25s 预算下仍有余量完成圈内索敌并打第 2 片），拆塔/追气球 12 秒以便高频跟进移动目标。
+    /// 单次监控战斗分片时长（秒）：常规 45 秒避免大世界战斗中途无谓暂停重建队伍；拆塔/追气球 22 秒兼顾连招完整与跟进贴近。
     /// </summary>
-    private const int DefaultSliceSeconds = 15;
-    private const int CloseApproachSliceSeconds = 12;
+    private const int DefaultSliceSeconds = 45;
+    private const int CloseApproachSliceSeconds = 22;
 
     /// <summary>
     /// 最多自动追敌/跟进次数，避免在不可达目标处死循环。
@@ -72,7 +72,7 @@ public sealed class AutoFightSkill : ISmartSkill
 
     /// <inheritdoc />
     public string Description =>
-        "大世界感知闭环自动战斗：自动开启持续索敌与旋转找怪，过远时先贴近目标（眼前已有近身敌人血条时自动豁免距离门控立刻清怪），战中无进度时自动跟进；参数 seconds 为总超时秒数（10~120，默认 50）、ignore_distance_gate（可选布尔，默认 false）。结果码：ok / progressed / too_far / reposition_needed / strategy_missing / timeout / failed。";
+        "大世界感知闭环自动战斗：自动开启持续索敌与旋转找怪，过远时先贴近目标（眼前已有近身敌人血条时自动豁免距离门控立刻清怪），战中无进度时自动跟进；参数 seconds 为总超时秒数（10~120，默认 50，建议 45~60 避免人为打断连招）、ignore_distance_gate（可选布尔，默认 false）。结果码：ok / progressed / too_far / reposition_needed / strategy_missing / timeout / failed。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
@@ -254,8 +254,13 @@ public sealed class AutoFightSkill : ISmartSkill
                 param.TargetHintProvider = () => ReadTrackerHint(session);
                 param.StrictTargetHint = needsCloseApproach;
 
+                // 外层 sliceCts 额外预留战后拾取宽限期，纯战斗时长由 param.Timeout 在战斗任务内部控制，
+                // 避免刚确认清场进入 FightPickupHelper 就被分片超时一刀砍断
+                var pickupGraceSeconds = param.PickDropsAfterFightEnabled
+                    ? Math.Clamp(param.PickDropsAfterFightSeconds, 0, 25) + 5
+                    : 5;
                 using var sliceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                sliceCts.CancelAfter(TimeSpan.FromSeconds(currentSlice));
+                sliceCts.CancelAfter(TimeSpan.FromSeconds(currentSlice + pickupGraceSeconds));
                 // 每片重新记录开战时间，配合 BlockCheckBeforeBattleSeconds 防止敌人尚未进战斗时被编队界面误判为战斗结束
                 AutoFightTask.FightStartTime = DateTime.Now;
                 bool sliceTimedOut = false;
@@ -314,7 +319,12 @@ public sealed class AutoFightSkill : ISmartSkill
                         return new SmartToolResult(false, "strategy_missing", result.Message);
                     }
 
-                    if (result.Kind is SoloTaskResultKind.Failed or SoloTaskResultKind.Skipped)
+                    if (result.Kind == SoloTaskResultKind.Unverified
+                        && result.Message?.Contains("超时", StringComparison.Ordinal) == true)
+                    {
+                        sliceTimedOut = true;
+                    }
+                    else if (result.Kind is SoloTaskResultKind.Failed or SoloTaskResultKind.Skipped)
                     {
                         if (session.MarkerMode != QuestMarkerMode.CommissionPurple
                             && result.Message?.Contains("队伍", StringComparison.Ordinal) == true)
@@ -443,6 +453,25 @@ public sealed class AutoFightSkill : ISmartSkill
                     {
                         return new SmartToolResult(true, "progressed",
                             $"战斗有进展：追踪 {progress.Current}/{progress.Total}，继续清剿残余");
+                    }
+
+                    // 即将返回 incomplete 前短等并强制重读一次追踪器，防止尾伤刚完成任务、左侧横幅延迟刷新导致误报 incomplete
+                    await Task.Delay(500, ct).ConfigureAwait(false);
+                    var recheckTracker = ReadTrackerSafe(runtime, tracker, session, forceFresh: true);
+                    var recheckProgress = TrackerReader.ParseProgress(recheckTracker?.Text);
+                    var recheckSwitched = recheckTracker != null
+                                          && !string.IsNullOrWhiteSpace(recheckTracker.Text)
+                                          && CommissionIntentClassifier.Classify(recheckTracker.Text) == CommissionIntent.Combat
+                                          && !string.Equals(recheckTracker.Text, afterSliceTracker?.Text, StringComparison.Ordinal)
+                                          && recheckProgress is { Current: 0 };
+                    if (recheckTracker == null
+                        || recheckProgress is { } done && done.Current >= done.Total
+                        || recheckSwitched
+                        || (recheckTracker.DistanceMeters is > 200))
+                    {
+                        TaskControl.Logger.LogInformation("智能委托：复核追踪发现任务已完成或已切换（{After}），按成功返回触发校验",
+                            recheckTracker?.Text ?? "目标已消失");
+                        return new SmartToolResult(true, "ok", "追踪复核显示战斗目标已完成或已切换，自动校验委托进度");
                     }
 
                     return new SmartToolResult(false, "incomplete",
@@ -584,7 +613,7 @@ public sealed class AutoFightSkill : ISmartSkill
         try
         {
             using var ra = runtime.CaptureToRectArea();
-            if (!Bv.IsInMainUi(ra))
+            if (!GameObserver.IsPlayableMainUi(ra))
             {
                 return false;
             }
@@ -628,7 +657,7 @@ public sealed class AutoFightSkill : ISmartSkill
                         return new SmartToolResult(true, "progressed", "通用战斗期间已进入剧情对话，停止输出");
                     }
 
-                    if (!Bv.IsInMainUi(capture))
+                    if (!GameObserver.IsPlayableMainUi(capture))
                     {
                         break;
                     }
@@ -731,7 +760,7 @@ public sealed class AutoFightSkill : ISmartSkill
             ct.ThrowIfCancellationRequested();
             using (var capture = runtime.CaptureToRectArea())
             {
-                if (!Bv.IsInMainUi(capture))
+                if (!GameObserver.IsPlayableMainUi(capture))
                 {
                     return;
                 }
@@ -858,14 +887,16 @@ public sealed class AutoFightSkill : ISmartSkill
             return true;
         }
 
-        if (knowledge?.Category == CommissionCategory.Escort)
+        if (knowledge?.Category is CommissionCategory.Escort or CommissionCategory.DestroyStructure)
         {
             return true;
         }
 
         return !string.IsNullOrWhiteSpace(trackerText)
                && (trackerText.Contains("气球", StringComparison.Ordinal)
-                   || trackerText.Contains("危险运输", StringComparison.Ordinal));
+                   || trackerText.Contains("危险运输", StringComparison.Ordinal)
+                   || trackerText.Contains("哨塔", StringComparison.Ordinal)
+                   || trackerText.Contains("障碍物", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -916,7 +947,7 @@ public sealed class AutoFightSkill : ISmartSkill
             try
             {
                 using var ra = runtime.CaptureToRectArea();
-                if (Bv.IsInMainUi(ra))
+                if (GameObserver.IsPlayableMainUi(ra))
                 {
                     return true;
                 }
@@ -947,12 +978,12 @@ public sealed class AutoFightSkill : ISmartSkill
             }
 
             using var ra = runtime.CaptureToRectArea();
-            if (!Bv.IsInMainUi(ra))
+            if (!GameObserver.IsPlayableMainUi(ra))
             {
                 return null;
             }
 
-            return tracker.Read(ra);
+            return tracker.Read(ra, session?.MarkerMode ?? QuestMarkerMode.CommissionPurple);
         }
         catch (Exception e) when (e is not OperationCanceledException and not NormalEndException)
         {

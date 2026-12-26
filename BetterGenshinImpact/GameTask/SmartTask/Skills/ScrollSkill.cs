@@ -71,7 +71,7 @@ public sealed class ScrollSkill : ISmartSkill
             using (var ra = runtime.CaptureToRectArea())
             {
                 // 安全门控：3D 主界面滚轮会缩放镜头，scroll 仅用于菜单、列表与大地图界面
-                if (Bv.IsInMainUi(ra))
+                if (GameObserver.IsPlayableMainUi(ra))
                 {
                     return new SmartToolResult(false, "not_allowed_3d",
                         "当前处于 3D 主界面，禁止使用 scroll 缩放镜头；仅允许在菜单、大地图或列表中滚动。");

@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -336,10 +337,26 @@ public sealed class SmartAgentLoop
             return CompleteResult();
         }
 
-        // 3. 主循环：稀疏 LLM 决策 + 确定性回退，直到完成、超时或无法决策
+        // 2.5 开局若处于主界面但当前追踪不是今日任何每日委托（典型为刚做完主线/站在主线 NPC 面前），
+        //     确定性直接追踪第 0 条每日委托，避免误把主线 NPC（如小杜林）当每日委托交互
+        if (ShouldAutoTrackCommissionAtStart(observation))
+        {
+            var autoTrack = new SmartDecision(
+                "track_commission",
+                new JObject { ["index"] = 0 },
+                "开局追踪非每日委托，确定性切换至首条每日委托");
+            observation = await ExecuteStepAsync(autoTrack, null, "[快反射]").ConfigureAwait(false);
+        }
+
+        // 3. 主循环：稀疏 LLM 决策 + 确定性快反射/回退，直到完成、超时或无法决策
         var futileCombatWalk = 0;
         var forceSwitchCommission = false;
-        string? prevTrackerText = null;
+        var consecutiveTalkReflexes = 0;
+        var recentDistanceShrinking = false;
+        double? prevObsDistance = observation.Tracker?.DistanceMeters;
+        var prevTrackerText = observation.Tracker?.Text;
+        var prevTrackerCore = NormalizeTrackerObjective(prevTrackerText);
+        var prevBuiltinTitle = CommissionKnowledgeBase.FindBestMatch(CommissionKnowledgeBase.BuiltinEntries, prevTrackerText)?.Title;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
@@ -348,14 +365,31 @@ public sealed class SmartAgentLoop
                 return TimeoutResult();
             }
 
-            // 3.1 决策：预算内调用 LLM；返回 null 或预算耗尽时使用回退策略
+            // 3.1 决策：对话界面优先走 0-LLM 快反射（最多连续 3 次），其余预算内调用 LLM，失败/耗尽时回退
             SmartDecision? decision = null;
             string? rawReply = null;
             string? tag = null;
-            if (HasLlmBudget())
+            if (observation.UiState == SmartUiState.Talk && consecutiveTalkReflexes < 3)
             {
-                llmCalls++;
-                (decision, rawReply) = await decide(observation).ConfigureAwait(false);
+                consecutiveTalkReflexes++;
+                decision = new SmartDecision(
+                    "auto_dialogue",
+                    new JObject { ["seconds"] = 15 },
+                    "处于对话界面，0-LLM 快反射自动推进剧情");
+                tag = "[快反射]";
+            }
+            else
+            {
+                if (observation.UiState != SmartUiState.Talk)
+                {
+                    consecutiveTalkReflexes = 0;
+                }
+
+                if (HasLlmBudget())
+                {
+                    llmCalls++;
+                    (decision, rawReply) = await decide(observation).ConfigureAwait(false);
+                }
             }
             if (decision == null)
             {
@@ -406,13 +440,26 @@ public sealed class SmartAgentLoop
             }
 
             // 多阶段委托（鲁道夫→玛乔丽→鲁道夫）doneCount 只在结尾增长；
-            // 追踪目标文本变化=进入新子目标，视为进展，避免合法导航被无进展熔断误杀
+            // 仅当去除距离数字后的目标文案变化（真正进入新子目标）时才视为进展，防止距离 10m↔9m 抖动使 45 步熔断失效
             var trackerText = observation.Tracker?.Text;
-            if (!string.IsNullOrWhiteSpace(trackerText) && trackerText != prevTrackerText)
+            var trackerCore = NormalizeTrackerObjective(trackerText);
+            var currentBuiltinTitle = CommissionKnowledgeBase.FindBestMatch(CommissionKnowledgeBase.BuiltinEntries, trackerText)?.Title;
+            var switchedToDifferentCommission = !string.IsNullOrEmpty(prevBuiltinTitle)
+                                                && !string.IsNullOrEmpty(currentBuiltinTitle)
+                                                && !string.Equals(prevBuiltinTitle, currentBuiltinTitle, StringComparison.Ordinal);
+            if (!string.IsNullOrWhiteSpace(trackerCore) && !string.Equals(trackerCore, prevTrackerCore, StringComparison.Ordinal))
             {
                 stepsSinceCommissionProgress = 0;
             }
+            var curObsDistance = observation.Tracker?.DistanceMeters;
+            recentDistanceShrinking = !switchedToDifferentCommission
+                                      && curObsDistance is { } cd
+                                      && prevObsDistance is { } pd
+                                      && cd < pd - 1.0;
+            prevObsDistance = curObsDistance;
             prevTrackerText = trackerText;
+            prevTrackerCore = trackerCore;
+            prevBuiltinTitle = currentBuiltinTitle;
 
             // 连续无进展回退熔断：避免回退策略在 track_commission / read_commissions 间无限死循环
             // 只有真实推进（到达/进圈/距离缩短/见敌/完成数增长/对话交互成功）才算进展，
@@ -474,6 +521,13 @@ public sealed class SmartAgentLoop
                 && decision.Tool is "walk_toward_objective" or "teleport_near_objective" or "press_key"
                 && observation.Tracker?.DistanceMeters is > 10.0
                 && stepsSinceVerification < VerificationIntervalSteps * 2;
+            // 多阶段非战斗委托移动类动作距离持续缩短且未见“任务完成”时顺延定时校验，避免 OCR 抖动或战斗步跳过校验
+            var activelyProgressingNonCombat = lastResult?.Success == true
+                                               && decision.Tool is "walk_toward_objective" or "teleport_near_objective" or "press_key"
+                                               && observation.TaskIntent != CommissionIntent.Combat
+                                               && recentDistanceShrinking
+                                               && (trackerText == null || !trackerText.Contains("任务完成", StringComparison.Ordinal))
+                                               && stepsSinceVerification < VerificationIntervalSteps * 2;
             // 近距（≤10m）对话/交互绕行期间同样暂缓自动 F1 校验，避免打断室内绕障节奏（满 12 步仍兜底校验）
             var activelyApproachingDialogue = lastResult?.Success == true
                 && decision.Tool is "walk_toward_objective" or "press_key"
@@ -485,13 +539,14 @@ public sealed class SmartAgentLoop
             var fightingUnfinished = (TrackerReader.IsCombatProgressIncomplete(observation.Tracker)
                                       || TrackerReader.IsChallengeActive(observation.Tracker?.Text))
                                      && stepsSinceVerification < VerificationIntervalSteps * 3;
-            if (!keyToolFinished && (activelyTraveling || activelyApproachingDialogue || stepsSinceVerification < VerificationIntervalSteps))
+            if (!keyToolFinished && !switchedToDifferentCommission
+                && (activelyTraveling || activelyProgressingNonCombat || activelyApproachingDialogue || stepsSinceVerification < VerificationIntervalSteps))
             {
                 continue;
             }
             // 关键完成类工具（对话/战斗）成功后必须校验，不被旧总线快照的 fightingUnfinished 压制，
             // 避免 auto_fight 已返回 ok 却因 ≤2.5s 旧追踪仍显 7/8 而反复再开战
-            if (fightingUnfinished && !keyToolFinished)
+            if (fightingUnfinished && !keyToolFinished && !switchedToDifferentCommission)
             {
                 continue;
             }
@@ -520,6 +575,55 @@ public sealed class SmartAgentLoop
                 stepsSinceCommissionProgress = 0;
             }
         }
+    }
+
+    /// <summary>
+    /// 判断开局主界面当前追踪文本是否明显不属于任何每日委托（无紫色追踪标且不匹配今日候选与内置知识库），
+    /// 典型场景为刚做完主线站在主线 NPC（如小杜林）面前启动每日委托。
+    /// </summary>
+    internal static bool ShouldAutoTrackCommissionAtStart(GameObservation observation)
+    {
+        if (observation.UiState != SmartUiState.MainUi
+            || observation.Commissions is not { Entries.Count: > 0 } commissions
+            || observation.Tracker == null
+            || observation.Tracker.MarkerXNormalized != null)
+        {
+            return false;
+        }
+
+        var text = observation.Tracker.Text?.Trim();
+        if (string.IsNullOrEmpty(text))
+        {
+            return false;
+        }
+
+        foreach (var entry in commissions.Entries)
+        {
+            if (!string.IsNullOrWhiteSpace(entry.Name)
+                && text.Contains(entry.Name.Trim(), StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return CommissionKnowledgeBase.FindBestMatch(CommissionKnowledgeBase.BuiltinEntries, text) == null;
+    }
+
+    /// <summary>
+    /// 去除追踪文本中的距离数字（如“14m”“高处”“低处”）与多余空白，用于判定是否真正切换到了新子目标。
+    /// </summary>
+    private static string NormalizeTrackerObjective(string? trackerText)
+    {
+        if (string.IsNullOrWhiteSpace(trackerText))
+        {
+            return string.Empty;
+        }
+
+        var cleaned = Regex.Replace(trackerText, @"\d+(?:\.\d+)?\s*m", string.Empty,
+            RegexOptions.IgnoreCase);
+        cleaned = cleaned.Replace("高处", string.Empty, StringComparison.Ordinal)
+                         .Replace("低处", string.Empty, StringComparison.Ordinal);
+        return string.Join(' ', cleaned.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }
 
     /// <summary>

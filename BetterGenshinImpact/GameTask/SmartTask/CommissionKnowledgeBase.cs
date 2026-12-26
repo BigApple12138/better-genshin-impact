@@ -570,7 +570,7 @@ public sealed class CommissionKnowledgeBase
             "鸽子、鸭子、小孩子",
             CommissionCategory.Dialogue,
             "与提米对话、喂鸭子并回报",
-            ["传送到蒙德城门桥头找提米对话", "前往桥下指定位置洒小麦喂鸭子", "返回与提米对话"],
+            ["传送到蒙德城门桥头找提米对话", "前往桥下指定位置洒小麦喂鸭子", "撒完小麦追踪变为「与提米对话（高处约67m）」时直接调用 teleport_near_objective 走本地路径秒回桥面提米身边，切勿涉水游回"],
             "不要打死桥头鸽子或水里鸭子，以免触发额外分支。",
             Aliases: ["与提米对话", "喂鸭子"]),
         new(

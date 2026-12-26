@@ -613,7 +613,8 @@ public sealed class SmartAgentLoopTests
 
         Assert.True(result.Success);
         Assert.Equal(4, result.DoneCount);
-        Assert.Equal(2, result.LlmCalls);
+        // 进入 Talk 界面后由 0-LLM 快反射直接调用 auto_dialogue，仅 track_commission 消耗 1 次 LLM
+        Assert.Equal(1, result.LlmCalls);
         // 对话状态跳过了 track 后的校验读取：只在 auto_dialogue 回到主界面后执行一次校验读取
         Assert.Equal(
         [
@@ -624,6 +625,7 @@ public sealed class SmartAgentLoopTests
         ], executed);
         Assert.Equal(4, result.Steps);
         Assert.Equal(4, logs.Count);
+        Assert.Contains("[快反射]", logs[2].Decision);
         Assert.Contains("[校验]", logs[3].Decision);
     }
 
