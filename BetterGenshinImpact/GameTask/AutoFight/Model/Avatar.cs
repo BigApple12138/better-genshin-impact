@@ -608,20 +608,23 @@ public class Avatar
     /// </summary>
     public void UseSkill(bool hold = false)
     {
-        if (AvatarSpecialAction.ExecuteSpecializedAction(_runtime, this, "UseSkill", Name, new ActionArgs(Hold: hold))) return;
-
         if (Ct is { IsCancellationRequested: true })
         {
             return;
         }
 
-        if (hold)
+        // 执行特化动作后仍继续走下方 CD 检测与记录逻辑，避免纳西妲长按 E 等特化跳过冷却导致无限连按
+        var handledBySpecial = AvatarSpecialAction.ExecuteSpecializedAction(_runtime, this, "UseSkill", Name, new ActionArgs(Hold: hold));
+        if (!handledBySpecial)
         {
-            InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.Hold);
-        }
-        else
-        {
-            InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
+            if (hold)
+            {
+                InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.Hold);
+            }
+            else
+            {
+                InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
+            }
         }
 
         // 0.2 秒内循环检测（分类器优先、确认冷却后才 OCR），直到识别到 CD 或超时

@@ -2,6 +2,7 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SkillCd;
@@ -89,9 +90,17 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
         _drawingBoard = _runtime.MaskWindowDrawingBoard;
         var session = _session ?? await AutoComboBuildTask.EnsureComboSessionAsync(_runtime, _config, Logger, ct);
 
-        // 标准消费者协议：FromAvatars 重新识别队伍并校验与建树队伍一致，接管建树会话的 Avatar 实例 → BeforeTask 写入本任务令牌
+        // 纯战斗超时与外层任务取消解耦：Timeout 到期只结束战斗循环，
+        // 让 finally 中的战后拾取仍可使用未过期的外层 ct 完整收尾，避免掉落物刚扫到就被分片超时砍断
+        using var combatCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (_param.Timeout > 0)
+        {
+            combatCts.CancelAfter(TimeSpan.FromSeconds(_param.Timeout));
+        }
+
+        // 标准消费者协议：FromAvatars 重新识别队伍并校验与建树队伍一致，接管建树会话的 Avatar 实例 → BeforeTask 写入本轮战斗令牌
         var combatScenes = CombatScenes.FromAvatars(_runtime, _config, session.Avatars);
-        combatScenes.BeforeTask(ct);
+        combatScenes.BeforeTask(combatCts.Token);
 
         // 清黑板（复位上次运行的键值状态）→ 重新 Build 得到全新节点实例的行为树（节点内状态随实例自然复位）
         var (comboTree, fallbackTree) = session.BindAndBuild();
@@ -134,7 +143,7 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
         // 无额外截屏、近身不后退），并透传任务追踪目标提示避免背对目标空转或原地空挥；
         // 使用独立的 CancellationTokenSource，暂停/结束时先停索敌并等待其清理
         AvatarRecognition.SetCurrentAutoFightParam(_param);
-        using var targetingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var targetingCts = CancellationTokenSource.CreateLinkedTokenSource(combatCts.Token);
         Task? targetingTask = null;
         if (_param.EnableCombatTargeting)
         {
@@ -159,7 +168,7 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
         }
 
         // 全队战技 CD 遮罩显示：与 Tick 循环并发的后台展示循环，刷新间隔自定，与树 Tick 节奏解耦
-        using var overlayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var overlayCts = CancellationTokenSource.CreateLinkedTokenSource(combatCts.Token);
         var overlayTask = Task.Run(async () =>
         {
             try
@@ -180,12 +189,13 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
         ESkillClassifyViewModel.Instance.PropertyChanged += OnESkillClassifyResultChanged;
 
         SoloTaskAbortException? fightFinishedAbort = null;
+        var combatTimedOut = false;
         try
         {
             // 接管 CD 遮罩显示：挂起 SkillCd 触发器，避免两套 CD 显示叠加
             SkillCdTrigger.Suspend(_drawingBoard);
 
-            while (!ct.IsCancellationRequested)
+            while (!combatCts.IsCancellationRequested)
             {
                 await tree.Tick();
 
@@ -206,17 +216,25 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
                     previouslyVisited: snapshot.PreviouslyVisited);
                 vm.LatestFallbackTreeAscii = fallbackPath;
 
-                _runtime.Sleep(35, ct);
+                _runtime.Sleep(35, combatCts.Token);
             }
 
-            // 循环只会因取消而退出：暂停即取消，下次启动重新 Build 复位行为状态。
-            // 按任务合同把取消向上抛出，不吞掉
+            // 仅外层取消时向上抛出；仅战斗分片超时时标记后正常退出战斗循环
             ct.ThrowIfCancellationRequested();
+            combatTimedOut = true;
         }
         catch (SoloTaskAbortException abortEx) when (!ct.IsCancellationRequested && abortEx.Result.Kind == SoloTaskResultKind.Succeeded)
         {
             // 战斗结束检测确认清场：暂存结束结果，待停止并发索敌/遮罩后复用同一 combatScenes 执行战后拾取
             fightFinishedAbort = abortEx;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && combatCts.IsCancellationRequested)
+        {
+            combatTimedOut = true;
+        }
+        catch (NormalEndException) when (!ct.IsCancellationRequested && combatCts.IsCancellationRequested)
+        {
+            combatTimedOut = true;
         }
         finally
         {
@@ -228,12 +246,16 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
             // 先停止并发索敌（含同帧轻贴近）与 CD 遮罩循环并等待其退出，避免与后续拾取/收尾操作冲突
             if (targetingTask != null)
             {
-                try { await targetingCts.CancelAsync(); } catch { }
-                try { await targetingTask; } catch (OperationCanceledException) { }
+                try { await targetingCts.CancelAsync(); } catch (ObjectDisposedException) { }
+                try { await targetingTask; }
+                catch (OperationCanceledException) { }
+                catch (Exception ex) { Logger.LogDebug(ex, "持续索敌循环收尾异常"); }
             }
 
-            try { await overlayCts.CancelAsync(); } catch { }
-            try { await overlayTask; } catch (OperationCanceledException) { }
+            try { await overlayCts.CancelAsync(); } catch (ObjectDisposedException) { }
+            try { await overlayTask; }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { Logger.LogDebug(ex, "CD 遮罩循环收尾异常"); }
 
             try { TeamSkillCdOverlay.Clear(_drawingBoard); } catch (Exception ex) { Logger.LogDebug(ex, "清理 CD 遮罩异常"); }
             SkillCdTrigger.Resume();
@@ -269,6 +291,11 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
                 ? "战斗结束"
                 : fightFinishedAbort.Result.Message;
             return SoloTaskResult.Success(message);
+        }
+
+        if (combatTimedOut)
+        {
+            return SoloTaskResult.Unverified("战斗分片超时结束");
         }
 
         // 正常情况下不会到达：循环结束时取消已在上方抛出
@@ -386,8 +413,8 @@ public partial class CheckFightFinish : Behaviour
     /// </summary>
     private readonly AutoFightParam _param;
 
-    /// <summary>上次完整检查时间（静态共享：多个检查节点实例共用同一节流周期）</summary>
-    private static DateTime _lastCheckTime = DateTime.MinValue;
+    /// <summary>上次完整检查时间（实例级：避免跨战斗/分片共享节流周期跳过首轮检测）</summary>
+    private DateTime _lastCheckTime = DateTime.MinValue;
 
     private TaskFightFinishDetectConfig _detectConfig = null!;
 

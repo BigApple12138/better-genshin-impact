@@ -8,6 +8,7 @@ using BetterGenshinImpact.Helpers;
 using CsTrees;
 using CsTrees.Blackboard;
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
 
@@ -45,6 +46,133 @@ internal static class BehaviourHelper
         }
 
         return ready;
+    }
+}
+
+/// <summary>
+/// 检测当前场上角色是否处于低血量/红血状态（条件节点，复用 <see cref="Bv.CurrentAvatarIsLowHp"/>）
+/// 低血量返回 Success，否则返回 Failure。不切人、不阻塞、无按键副作用，用于生存保命最高优先级分支。
+/// </summary>
+public partial class IsLowHp : Behaviour
+{
+    private readonly Avatar[] _avatars;
+
+    public IsLowHp(string name, Avatar[] avatars) : base(name)
+    {
+        _avatars = avatars;
+    }
+
+    protected override Task<Status> Update()
+    {
+        var runtime = _avatars.FirstOrDefault(a => a?.Runtime != null)?.Runtime;
+        if (runtime == null)
+        {
+            return Task.FromResult(Status.Failure);
+        }
+
+        using var frame = runtime.CaptureToRectArea();
+        return Task.FromResult(Bv.CurrentAvatarIsLowHp(frame) ? Status.Success : Status.Failure);
+    }
+}
+
+/// <summary>
+/// 连续施放多段充能元素战技（E）的原子节点：
+/// 切人一次 → 前 times-1 段按稳定间隔直接按键连放（不跑中间 CD OCR、不切人）→ 末段调用 UseSkill 记录最终冷却。
+/// 适合八重神子 EEE（times=3）、魈/娜维娅 EE（times=2）等一次上场铺满场景。
+/// </summary>
+public partial class UseSkillTimes : Behaviour
+{
+    /// <summary>多段 E 之间的默认按键间隔（毫秒），兼顾 30fps 帧率与技能动作衔接。</summary>
+    internal const int CastIntervalMs = 420;
+
+    private readonly Avatar _avatar;
+    private readonly int _times;
+    private readonly bool _hold;
+
+    public UseSkillTimes(string name, Avatar avatar, int times, bool hold) : base(name)
+    {
+        _avatar = avatar;
+        _times = Math.Clamp(times, 1, 4);
+        _hold = hold;
+    }
+
+    protected override Task<Status> Update()
+    {
+        return Task.FromResult(ExecuteComboCast(_avatar, _times, _hold) ? Status.Success : Status.Failure);
+    }
+
+    /// <summary>切人并一次性连续施放指定段数的元素战技，仅在末段执行 CD 识别与记录；已取消时不切人并返回 false。</summary>
+    internal static bool ExecuteComboCast(Avatar avatar, int times, bool hold)
+    {
+        if (avatar.Ct is { IsCancellationRequested: true })
+        {
+            return false;
+        }
+
+        avatar.Switch();
+        for (var i = 0; i < times - 1; i++)
+        {
+            if (avatar.Ct is { IsCancellationRequested: true })
+            {
+                return false;
+            }
+
+            if (hold)
+            {
+                InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.Hold);
+            }
+            else
+            {
+                InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
+            }
+
+            avatar.Runtime.Sleep(CastIntervalMs, avatar.Ct);
+        }
+
+        avatar.UseSkill(hold);
+        return true;
+    }
+}
+
+/// <summary>
+/// 检查 E 就绪后一次性连续施放多段充能战技（条件+连放合一节点）：
+/// 冷却中返回 Failure（不切人、不按键）；就绪则切人一次打满全部 times 段并返回 Success。
+/// </summary>
+public partial class UseSkillTimesIfReady : Behaviour
+{
+    private readonly Avatar _avatar;
+    private readonly int _times;
+    private readonly bool _hold;
+
+    private UseSkillTimesIfReady(string name, Avatar avatar, int times, bool hold) : base(name)
+    {
+        _avatar = avatar;
+        _times = Math.Clamp(times, 1, 4);
+        _hold = hold;
+    }
+
+    /// <summary>
+    /// 黑板键（只读）：UseEQThenDoActions 起手技流程中写入自身 _avatar。
+    /// </summary>
+    [BlackboardKey(Access = Access.Read)]
+    public BehaviourKeyAccess<Avatar> LeadCastingAvatar { get; private set; } = null!;
+
+    protected override Task<Status> Update()
+    {
+        var inLeadCast = LeadCastingAvatar.TryGet(out var lead) && ReferenceEquals(lead, _avatar);
+        var state = _avatar.GetSkillCdState(!inLeadCast);
+        if (state == SkillCdState.Unknown)
+        {
+            _avatar.Switch();
+            state = _avatar.GetSkillCdState(!inLeadCast);
+        }
+
+        if (state != SkillCdState.Ready)
+        {
+            return Task.FromResult(Status.Failure);
+        }
+
+        return Task.FromResult(UseSkillTimes.ExecuteComboCast(_avatar, _times, _hold) ? Status.Success : Status.Failure);
     }
 }
 

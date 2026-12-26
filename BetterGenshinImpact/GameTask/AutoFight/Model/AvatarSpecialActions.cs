@@ -170,31 +170,53 @@ public static class AvatarSpecialAction
     {
         switch (character)
         {
-            // 纳西妲长按 E：按下后向右移动鼠标
+            // 纳西妲长按 E：按下后向右移动鼠标 360° 扫屏挂草（确保异常/取消时释放按键）
             case "纳西妲":
             {
                 using (AvatarRecognition.BeginExclusiveOperation())
                 {
                     InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown);
-                    runtime.Sleep(300, avatar.Ct);
-                    for (int j = 0; j < 10; j++)
+                    try
                     {
-                        InputHub.Foreground.Mouse.MoveMouseBy(1000, 0);
-                        runtime.Sleep(50);
+                        runtime.Sleep(300, avatar.Ct);
+                        for (int j = 0; j < 10; j++)
+                        {
+                            if (avatar.Ct is { IsCancellationRequested: true })
+                            {
+                                return true;
+                            }
+
+                            InputHub.Foreground.Mouse.MoveMouseBy(1000, 0);
+                            runtime.Sleep(50, avatar.Ct);
+                        }
+
+                        runtime.Sleep(300, avatar.Ct);
+                    }
+                    finally
+                    {
+                        InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
                     }
 
-                    runtime.Sleep(300);
-                    InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
                     return true;
                 }
             }
-            // 坎蒂丝长按 E：固定等待 3 秒
+            // 坎蒂丝长按 E：固定等待 3 秒（独占作用域互斥并发识别，接入取消令牌并确保释放按键）
             case "坎蒂丝":
             {
-                InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown);
-                Thread.Sleep(3000);
-                InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
-                return true;
+                using (AvatarRecognition.BeginExclusiveOperation())
+                {
+                    InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown);
+                    try
+                    {
+                        runtime.Sleep(3000, avatar.Ct);
+                    }
+                    finally
+                    {
+                        InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
+                    }
+
+                    return true;
+                }
             }
             default:
                 return false;

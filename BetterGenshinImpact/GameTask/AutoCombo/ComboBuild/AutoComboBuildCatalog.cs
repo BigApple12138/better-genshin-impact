@@ -27,6 +27,27 @@ public class AutoComboBuildCatalog(Avatar[] avatars) : IBehaviourCatalog
                 nameof(avatarName));
     }
 
+    [Description("检测当前场上角色是否处于低血量/红血状态：低血量返回Success，否则返回Failure。不切人、不按键。用于放在Selector最顶部搭配治疗或护盾技能作为保命分支")]
+    public IsLowHp IsLowHp(string name)
+        => new(name, avatars);
+
+    [Description("一次上场连续施放多段充能元素战技E（times取值1~4）：前times-1段直接连放不切人，末段记录冷却。适合八重神子EEE（times=3）、魈/娜维娅EE（times=2）及Q重置E后的补铺。返回Success")]
+    public UseSkillTimes UseSkillTimes(
+        string name,
+        [Description("角色名")] string avatarName,
+        [Description("连续施放段数（1~4）")] int times,
+        [Description("是否长按")] bool hold)
+        => new(name, GetAvatarByName(avatarName), times, hold);
+
+    [Description("检查E技能就绪后一次性连续施放多段充能战技（times取值1~4）：冷却中返回Failure（不切人、不按键）；就绪则切人一次打满全部段数并返回Success。多段充能角色单放E分支必须优先使用本动作")]
+    public UseSkillTimesIfReady UseSkillTimesIfReady(
+        string name,
+        [Description("角色名")] string avatarName,
+        [Description("连续施放段数（1~4）")] int times,
+        [Description("是否长按")] bool hold,
+        Blackboard blackboard)
+        => new(name, GetAvatarByName(avatarName), times, hold, blackboard);
+
     [Description("使用元素战技E：若目标角色不在场则先切换到该角色，再释放战技。注意：本动作不检查冷却状态，冷却中调用是无效按键。返回Success")]
     public UseSkill UseSkill(
         string name,

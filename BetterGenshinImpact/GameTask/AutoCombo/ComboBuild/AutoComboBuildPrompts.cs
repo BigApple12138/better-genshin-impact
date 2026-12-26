@@ -45,8 +45,16 @@ internal static class AutoComboBuildPrompts
                 2.3. 非站场技能直接使用 UseXXXIfReady 作为叶子节点；站场技能使用 UseXXXIfReadyThenDoActionsByXXX
         基础攻击兜底由外部单独构建，所有技能暂不可用时整体返回 Failure 即可
 
+        ## 角色技能特性与多段充能规范（必须严格遵守）
+        - **多段充能战技一次性放完**：档案指明 E 有多段充能且应连放的角色（如八重神子 3 次 E 铺满杀生樱、魈 EE、娜维娅 EE），严禁只放 1 次 `UseSkill` 就切人！
+          - 在连招 `Sequence` 中：先 `IsSkillReady`，再直接调用 `UseSkillTimes(times=N, hold=false)` 一次性打满（如八重神子 `times=3`）。
+          - 在单独使用分支中：必须使用 `UseSkillTimesIfReady(times=N, hold=false)` 合并条件与连放，确保一次上场放满再切走。
+          - 迪卢克等有段间衔接的角色也可在连续 `UseSkill` 间穿插 `Attack`（如 E→A→E→A→E）。
+        - **爆发重置战技充能**：档案指明 Q 会消耗召唤物并重置 E 充能的角色（如八重神子 Q 摧毁杀生樱并重置全部 3 次 E），`UseBurst` 后必须紧跟 `UseSkillTimes(times=3, hold=false)` 立即重新铺场。
+        - **长按/点按与必接动作**：档案明确要求长按的（如钟离/迪奥娜 E）必须传 `hold=true`；禁止长按的（如班尼特 E）必须传 `hold=false`；纳西妲长按 E 已内置 360° 扫屏挂草特化可群挂草；要求 E 后紧跟普攻/重击/下落的（如万叶/嘉明/闲云、希诺宁 EAA、杜林 EA、那维莱特/桑多涅重击等）必须编排在同一序列内一次性完成。
+
         ## 生存与续航（必须考虑）
-        - 队伍中存在治疗/护盾/复活角色时，必须加入"血量偏低或队友倒下时优先切该角色施放治疗/护盾/复活技能"的分支，保证续航，避免减员后被迫退出
+        - 队伍中存在治疗/护盾/复活角色时，必须在 `Selector` 最顶部加入以 `IsLowHp` 为首节点的低血量保命 `Sequence`（红血时优先切生存位施放治疗/护盾技能），保证续航，避免减员后被迫退出
         - 行为树被循环 Tick，敌人不在攻击范围时技能会落空；要保证技能间隙有基础攻击兜底持续输出，整棵树不要空转站桩
         - 只构建一套主策略，不要输出多套互相矛盾的方案
         """;
@@ -81,6 +89,12 @@ internal static class AutoComboBuildPrompts
             $"## 当前队伍\n{BuildTeamSection(avatarNames, logger, overrides)}",
         };
 
+        var tacticalBrief = TeamSynergyAnalyzer.BuildTacticalBrief(avatarNames);
+        if (!string.IsNullOrEmpty(tacticalBrief))
+        {
+            sections.Add($"## 本队智能战术分析（系统预判）\n{tacticalBrief}");
+        }
+
         // 只展开与当前队伍标签相关的交叉描述，无匹配内容时整段省略
         var tagPairSection = BuildTagPairSection(avatarNames);
         if (!string.IsNullOrEmpty(tagPairSection))
@@ -103,7 +117,11 @@ internal static class AutoComboBuildPrompts
     public static string BuildFallback(List<string> avatarNames, AutoComboBuildConfig config, ILogger logger)
     {
         var body = string.IsNullOrWhiteSpace(config.FallbackPrompt) ? DefaultFallbackBody : config.FallbackPrompt;
-        return $"{body}\n\n## 当前队伍\n{BuildTeamSection(avatarNames, logger, config.AvatarDescriptionOverrides.ToList())}";
+        var tacticalBrief = TeamSynergyAnalyzer.BuildTacticalBrief(avatarNames);
+        var briefSection = string.IsNullOrEmpty(tacticalBrief)
+            ? string.Empty
+            : $"\n\n## 本队智能战术分析（系统预判）\n{tacticalBrief}";
+        return $"{body}\n\n## 当前队伍\n{BuildTeamSection(avatarNames, logger, config.AvatarDescriptionOverrides.ToList())}{briefSection}";
     }
 
     /// <summary>

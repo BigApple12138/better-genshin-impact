@@ -25,7 +25,7 @@ namespace BetterGenshinImpact.GameTask.AutoCombo;
 /// </summary>
 public static class AutoComboCacheStore
 {
-    private const int CurrentSchemaVersion = 1;
+    private const int CurrentSchemaVersion = 3;
 
     /// <summary>
     /// 默认本地缓存根目录（位于 BetterGI 程序目录下的 User\AutoComboCache）。
@@ -191,7 +191,8 @@ public static class AutoComboCacheStore
             var doc = JsonConvert.DeserializeObject<AutoComboCacheDocument>(json);
             if (doc == null || doc.Version != CurrentSchemaVersion || doc.MainCalls.Count == 0)
             {
-                logger?.LogWarning("自动连招：本地缓存无效或版本不兼容，将重新建树：{Path}", filePath);
+                logger?.LogWarning("自动连招：本地缓存无效或版本不兼容（v{Old} != v{New}），将重新建树：{Path}",
+                    doc?.Version ?? 0, CurrentSchemaVersion, filePath);
                 return null;
             }
 

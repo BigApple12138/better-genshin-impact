@@ -2,6 +2,7 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild.FishRelief;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboRun;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Job;
@@ -275,15 +276,8 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
             var response = await chatClient.GetResponseAsync(messages, options, ct);
             logger.LogInformation("LLM 返回：{Text}", response.Text);
 
-            // FunctionInvokingChatClient 正常完成时每个 FunctionCallContent 都有配对 FunctionResultContent（CallId 相同）；
-            // 达到 MaximumIterationsPerRequest 上限时最后一轮调用不执行，是唯一出现无配对调用的退出路径，以此显式报错
-            var executedCallIds = response.Messages.SelectMany(m => m.Contents)
-                .OfType<FunctionResultContent>().Select(r => r.CallId).ToHashSet();
-            if (response.Messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>()
-                .Any(c => !executedCallIds.Contains(c.CallId)))
-            {
-                throw new Exception($"LLM 工具调用循环达到上限（{MaxToolCallIterations} 轮）仍未完成建树，最后响应中还有未执行的工具调用");
-            }
+            // 校验工具调用全部配对执行（捕获达轮次上限未执行的半成品退出路径）
+            EnsureAllToolCallsPaired(response);
 
             // LLM 已通过 BuildTree 工具完成构建；此处再次 Build 获取根节点用于打印
             var root = builder.Build();
@@ -294,6 +288,67 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
             logger.LogInformation("生成的行为树：\n{Tree}", ascii);
 
             var mainCalls = AutoComboCacheStore.ExtractExecutedCalls(response);
+
+            // 自动质检 + 最多 1 轮自动修正：按角色硬性机制规则检查生成树，发现缺陷时用全新 builder 重建一轮
+            var criticIssues = AutoComboTreeCritic.Inspect(avatarNames, mainCalls);
+            if (criticIssues.Count > 0)
+            {
+                logger.LogWarning("自动连招质检发现 {Count} 项角色机制缺陷，开始执行单轮自动修正：{Issues}",
+                    criticIssues.Count, string.Join("；", criticIssues));
+                var savedManualCds = avatars.Select(a => a.ManualSkillCd).ToArray();
+                void RestoreInitialState()
+                {
+                    for (var i = 0; i < avatars.Length; i++)
+                    {
+                        avatars[i].ManualSkillCd = savedManualCds[i];
+                    }
+
+                    AutoComboTreeViewModel.Instance.LatestTreeAscii = ascii;
+                }
+
+                try
+                {
+                    var repairBlackboard = new Blackboard();
+                    var repairBuilder = new AutoComboBuildBuilder(avatars).WithBlackboard(repairBlackboard);
+                    var repairTools = new AutoComboBuildTools(repairBuilder, avatars);
+                    var repairChatClient = CreateChatClient(config, logger, repairTools, repairBuilder);
+                    var repairFunctions = repairTools.Tools
+                        .Where(d => !new[] { nameof(AutoComboBuildTools.RunTree), nameof(AutoComboBuildTools.ShowTreeStatus) }.Contains(d.Method.Name))
+                        .Select(d => AIFunctionFactory.Create(d))
+                        .ToArray();
+                    var repairMessages = new List<ChatMessage>
+                    {
+                        new(ChatRole.System, BuildSystemMessage(config, avatarNames, logger, isFallback: false)),
+                        new(ChatRole.User, $"{AutoComboTreeCritic.FormatRepairPrompt(criticIssues)}\n\n【上一版行为树预览（请在此基础上最小改动修正）】\n{ascii}")
+                    };
+                    var repairResponse = await repairChatClient.GetResponseAsync(repairMessages, new ChatOptions { Tools = repairFunctions }, ct);
+                    EnsureAllToolCallsPaired(repairResponse);
+                    var repairRoot = repairBuilder.Build();
+                    var repairCalls = AutoComboCacheStore.ExtractExecutedCalls(repairResponse);
+                    var repairIssues = AutoComboTreeCritic.Inspect(avatarNames, repairCalls);
+                    if (repairCalls.Count > 0 && repairIssues.Count < criticIssues.Count)
+                    {
+                        blackboard = repairBlackboard;
+                        builder = repairBuilder;
+                        mainCalls = repairCalls;
+                        ascii = CsTrees.Display.Display.AsciiTree(repairRoot);
+                        AutoComboTreeViewModel.Instance.LatestTreeAscii = ascii;
+                        logger.LogInformation("自动连招单轮修正完成：缺陷数 {Before} → {After}\n{Tree}",
+                            criticIssues.Count, repairIssues.Count, ascii);
+                    }
+                    else
+                    {
+                        RestoreInitialState();
+                        logger.LogWarning("自动连招单轮修正未严格改善（{Before} → {After}），保留首次有效行为树并已回滚状态",
+                            criticIssues.Count, repairIssues.Count);
+                    }
+                }
+                catch (Exception repairEx) when (repairEx is not OperationCanceledException and not NormalEndException && !ct.IsCancellationRequested)
+                {
+                    RestoreInitialState();
+                    logger.LogWarning(repairEx, "自动连招单轮修正失败，已回滚状态并安全保留首次有效行为树");
+                }
+            }
 
             // 第二次调用：兜底攻击建树，失败则降级为使用队伍第一个角色普攻
             AutoComboBuildFallbackBuilder? fallbackBuilder = null;
@@ -427,6 +482,20 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
     /// <summary>
     /// 系统消息：走发鱼站时发送渲染信封（提示词与工具由网关按清单重建），其余服务商发送内置/自定义提示词
     /// </summary>
+    /// <summary>
+    /// 校验响应中所有工具调用均有配对执行结果（捕获达轮次上限未执行的半成品退出路径）。
+    /// </summary>
+    private static void EnsureAllToolCallsPaired(ChatResponse response)
+    {
+        var executedCallIds = response.Messages.SelectMany(m => m.Contents)
+            .OfType<FunctionResultContent>().Select(r => r.CallId).ToHashSet();
+        if (response.Messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>()
+            .Any(c => !executedCallIds.Contains(c.CallId)))
+        {
+            throw new Exception($"LLM 工具调用循环达到上限（{MaxToolCallIterations} 轮）仍未完成建树，最后响应中还有未执行的工具调用");
+        }
+    }
+
     private static string BuildSystemMessage(AutoComboBuildConfig config, List<string> avatarNames, ILogger logger, bool isFallback)
     {
         if (AutoComboLlmProvider.Normalize(config.Provider) == AutoComboLlmProvider.FishRelief)
