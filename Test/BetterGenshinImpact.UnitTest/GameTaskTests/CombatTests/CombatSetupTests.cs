@@ -51,6 +51,8 @@ public sealed class CombatSetupTests : IDisposable
         Assert.Null(setup.Validate(CombatCapabilities.LeyLineOutcrop));
         var combo = setup with { Strategy = AutoFightParam.ComboStrategyName };
         Assert.Null(combo.Validate(CombatCapabilities.Domain));
+        Assert.Null(combo.Validate(CombatCapabilities.StygianOnslaught));
+        Assert.Equal(CombatStrategyKind.All, AutoStygianOnslaughtTask.CombatCapability.StrategyKinds);
         Assert.Equal("自动首领讨伐不支持自动连招策略。", combo.Validate(CombatCapabilities.Boss));
         Assert.Contains("盾奶位", (setup with { GuardianAvatar = "5" }).Validate(CombatCapabilities.Boss));
     }

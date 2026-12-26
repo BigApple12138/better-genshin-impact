@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.Core.Script.Dependence.Model.TimerConfig;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoPathing;
@@ -29,6 +30,11 @@ public sealed class AutoCrystalFlyTask : ISoloTask<AutoCrystalFlyParam, NoData>
     /// 稳定任务标识。
     /// </summary>
     public const string TaskId = "auto_crystal_fly";
+
+    /// <summary>
+    /// 本地社区脚本仓库中的官方晶蝶路线目录相对路径（共 28 条，含枫丹水下不惊飞路线）。
+    /// </summary>
+    internal const string CommunityCrystalFlyRepoPath = "pathing/食材与炼金/晶蝶";
 
     private readonly GameRuntime _runtime;
     private readonly AllConfig _config;
@@ -122,13 +128,49 @@ public sealed class AutoCrystalFlyTask : ISoloTask<AutoCrystalFlyParam, NoData>
             }
         }
 
-        // 2. 智能发现与稳定性排序晶蝶路线（优先枫丹水下固定不惊飞路线）
+        // 2. 智能发现与稳定性排序晶蝶路线（优先枫丹水下固定不惊飞路线）；
+        //    未指定自定义目录且本地为空时，自动从本地社区脚本仓库静默检出官方「晶蝶」路线（开箱即用）
         var routes = CrystalFlyRoutePlanner.DiscoverRoutes(routeDir, null, preferUnderwater, maxRoutes);
+        var checkedOut = false;
+        if (routes.Count == 0 && string.IsNullOrWhiteSpace(routeDir))
+        {
+            TaskControl.Logger.LogInformation(
+                "自动采晶蝶：本地未找到晶蝶路线，尝试从本地社区脚本仓库静默检出「{RepoPath}」",
+                CommunityCrystalFlyRepoPath);
+            try
+            {
+                checkedOut = await ScriptRepoUpdater.Instance
+                    .TryCheckoutRepoPathSilentlyAsync(CommunityCrystalFlyRepoPath, ct)
+                    .ConfigureAwait(false);
+                if (checkedOut)
+                {
+                    routes = CrystalFlyRoutePlanner.DiscoverRoutes(routeDir, null, preferUnderwater, maxRoutes);
+                    if (routes.Count > 0)
+                    {
+                        TaskControl.Logger.LogInformation(
+                            "自动采晶蝶：已从社区仓库自动检出并规划 {Count} 条晶蝶路线",
+                            routes.Count);
+                    }
+                    else
+                    {
+                        TaskControl.Logger.LogWarning(
+                            "自动采晶蝶：已检出「{RepoPath}」，但路线扫描未命中可用 JSON 文件",
+                            CommunityCrystalFlyRepoPath);
+                    }
+                }
+            }
+            catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+            {
+                TaskControl.Logger.LogWarning(e, "自动采晶蝶：从本地社区脚本仓库自动检出路线异常");
+            }
+        }
+
         if (routes.Count == 0)
         {
-            return SoloTaskResult.Skipped(
-                "no_routes",
-                "未找到晶蝶地图追踪路线：请在「地图追踪」订阅社区晶蝶/晶核路线，或将路线 JSON 放入 User\\AutoPathing\\CrystalFly 目录。");
+            var reason = checkedOut
+                ? $"已从社区仓库检出「{CommunityCrystalFlyRepoPath}」，但未扫描到可执行晶蝶路线，请检查目录层级或放入 User\\AutoPathing\\CrystalFly。"
+                : "未找到晶蝶地图追踪路线：请先在「脚本仓库」更新一次社区仓库（将自动检出晶蝶路线），或将路线 JSON 放入 User\\AutoPathing\\CrystalFly 目录。";
+            return SoloTaskResult.Skipped("no_routes", reason);
         }
 
         // 3. 自动选择/切换采集队（优先早柚/瑶瑶防惊飞天赋）

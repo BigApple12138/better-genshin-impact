@@ -29,15 +29,23 @@ public static class CrystalFlyRoutePlanner
         Global.Absolute(Path.Combine("User", "AutoPathing"));
 
     /// <summary>
-    /// 枫丹水下固定不惊飞晶蝶路线关键词（最高优先级）。
+    /// 明确水下不惊飞晶蝶路线关键词（最高优先级 120 分，优先于枫丹陆地路线）。
     /// </summary>
-    private static readonly string[] UnderwaterKeywords =
+    private static readonly string[] StrictUnderwaterKeywords =
     [
-        "水下", "海底", "水底", "塔拉塔", "枫丹", "苍晶", "白露", "海露"
+        "水下", "海底", "水底", "塔拉塔"
     ];
 
     /// <summary>
-    /// 洞穴/封闭区域晶蝶路线关键词（次高优先级）。
+    /// 枫丹常规区域晶蝶路线关键词（次高优先级 100 分）。
+    /// </summary>
+    private static readonly string[] FontaineKeywords =
+    [
+        "枫丹", "苍晶", "白露", "海露"
+    ];
+
+    /// <summary>
+    /// 洞穴/封闭区域晶蝶路线关键词（40 分，低于明确水下 120 分与枫丹常规 100 分）。
     /// </summary>
     private static readonly string[] CaveKeywords =
     [
@@ -108,7 +116,7 @@ public static class CrystalFlyRoutePlanner
     }
 
     /// <summary>
-    /// 为候选路线计算稳定性优先级分数（水下不惊飞 > 洞穴封闭区域 > 普通陆地）。
+    /// 为候选路线计算稳定性优先级分数（明确水下 120 &gt; 枫丹区域 100 &gt; 洞穴 40 &gt; 普通陆地 0）。
     /// </summary>
     /// <param name="filePath">路线完整路径。</param>
     /// <param name="preferUnderwater">是否开启水下路线优先。</param>
@@ -120,7 +128,12 @@ public static class CrystalFlyRoutePlanner
             return 0;
         }
 
-        if (UnderwaterKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
+        if (StrictUnderwaterKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
+        {
+            return 120;
+        }
+
+        if (FontaineKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
         {
             return 100;
         }
@@ -140,11 +153,10 @@ public static class CrystalFlyRoutePlanner
             return;
         }
 
-        IEnumerable<string> files;
         try
         {
             var normalizedDir = Path.GetFullPath(directory);
-            files = Directory.EnumerateFiles(
+            var files = Directory.EnumerateFiles(
                 normalizedDir,
                 "*.json",
                 new EnumerationOptions
@@ -153,45 +165,45 @@ public static class CrystalFlyRoutePlanner
                     IgnoreInaccessible = true,
                     MaxRecursionDepth = 3
                 });
+
+            const int maxDiscoveredFiles = 200;
+            var count = 0;
+            foreach (var file in files)
+            {
+                if (count >= maxDiscoveredFiles)
+                {
+                    break;
+                }
+
+                // 排除每日委托目录（Commissions），避免误把委托战斗路径当晶蝶路线
+                if (IsInsideCommissionsDirectory(file))
+                {
+                    continue;
+                }
+
+                if (includeAll)
+                {
+                    if (target.Add(file))
+                    {
+                        count++;
+                    }
+                    continue;
+                }
+
+                var fileName = Path.GetFileName(file);
+                if (RouteNameKeywords.Any(k => file.Contains(k, StringComparison.OrdinalIgnoreCase)
+                                               || fileName.Contains(k, StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (target.Add(file))
+                    {
+                        count++;
+                    }
+                }
+            }
         }
         catch (Exception)
         {
-            return;
-        }
-
-        const int maxDiscoveredFiles = 200;
-        var count = 0;
-        foreach (var file in files)
-        {
-            if (count >= maxDiscoveredFiles)
-            {
-                break;
-            }
-
-            // 排除每日委托目录（Commissions），避免误把委托战斗路径当晶蝶路线
-            if (IsInsideCommissionsDirectory(file))
-            {
-                continue;
-            }
-
-            if (includeAll)
-            {
-                if (target.Add(file))
-                {
-                    count++;
-                }
-                continue;
-            }
-
-            var fileName = Path.GetFileName(file);
-            if (RouteNameKeywords.Any(k => file.Contains(k, StringComparison.OrdinalIgnoreCase)
-                                           || fileName.Contains(k, StringComparison.OrdinalIgnoreCase)))
-            {
-                if (target.Add(file))
-                {
-                    count++;
-                }
-            }
+            // 目录枚举途中若发生 IO/权限异常，保留已收集到的路线安全返回
         }
     }
 

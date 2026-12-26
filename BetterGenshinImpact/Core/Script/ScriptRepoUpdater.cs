@@ -2235,6 +2235,103 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
         return System.Web.HttpUtility.UrlDecode(System.Text.Encoding.UTF8.GetString(data));
     }
 
+    /// <summary>
+    /// 从本地社区脚本仓库静默检出指定相对路径（绝不弹出消息框），供自动采晶蝶等任务开箱即用。
+    /// </summary>
+    /// <param name="relativePath">仓库内相对路径（如 <c>pathing/食材与炼金/晶蝶</c>）。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>成功检出并确认包含至少 1 个 JSON 文件时返回 true；本地无仓库或检出失败返回 false。</returns>
+    public async Task<bool> TryCheckoutRepoPathSilentlyAsync(string relativePath, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath))
+        {
+            return false;
+        }
+
+        var normalizedPath = relativePath.Trim().Replace('\\', '/');
+        if (!SafePath.IsSafeRelativePath(normalizedPath))
+        {
+            return false;
+        }
+
+        var (first, remainingPath) = GetFirstFolderAndRemainingPath(normalizedPath);
+        // 拒绝裸顶层目录（如 "pathing"），防止整树覆盖用户根目录
+        if (string.IsNullOrWhiteSpace(remainingPath) || !PathMapper.TryGetValue(first, out var userPath))
+        {
+            return false;
+        }
+
+        var destPath = Path.Combine(userPath, remainingPath);
+        var existedBefore = Directory.Exists(destPath) || File.Exists(destPath);
+        await _repoWriteLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            using var resourceAccess = await ScriptRepositoryStore.Shared.EnterSourceAccessAsync(CenterRepoPath, ct)
+                .ConfigureAwait(false);
+
+            string repoPath;
+            try
+            {
+                repoPath = FindCenterRepoPath();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "静默检出社区脚本失败：本地尚无可用脚本仓库");
+                return false;
+            }
+
+            try
+            {
+                await Task.Run(() =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    CheckoutPath(repoPath, normalizedPath, destPath);
+                    ct.ThrowIfCancellationRequested();
+                    if (Directory.Exists(destPath))
+                    {
+                        DealWithIconFolder(destPath);
+                    }
+                }, ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                // 本次新建目录时若中途取消/失败，清理半成品避免下次跳过重检出
+                if (!existedBefore && Directory.Exists(destPath))
+                {
+                    try { DirectoryHelper.DeleteDirectoryWithReadOnlyCheck(destPath); } catch { }
+                }
+
+                throw;
+            }
+
+            var hasJson = Directory.Exists(destPath)
+                          && Directory.EnumerateFiles(destPath, "*.json", SearchOption.AllDirectories).Any();
+            if (!hasJson)
+            {
+                _logger.LogDebug("静默检出社区脚本后未发现 JSON 文件：{Path}", normalizedPath);
+                return false;
+            }
+
+            AddSubscribedPathsForCurrentRepo([normalizedPath]);
+            UpdateSubscribedScriptPaths();
+            _logger.LogInformation("已从本地社区脚本仓库自动检出「{Path}」至 {Dest}", normalizedPath, destPath);
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "静默检出社区脚本路径失败：{Path}", normalizedPath);
+            return false;
+        }
+        finally
+        {
+            _repoWriteLock.Release();
+        }
+    }
+
     public async Task ImportScriptFromPathJson(string pathJson)
     {
         await _repoWriteLock.WaitAsync();

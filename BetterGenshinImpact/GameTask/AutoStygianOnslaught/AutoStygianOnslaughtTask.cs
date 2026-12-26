@@ -8,6 +8,8 @@ using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.Core.Recognition.OCR;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoArtifactSalvage;
+using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
+using BetterGenshinImpact.GameTask.AutoCombo.ComboRun;
 using BetterGenshinImpact.GameTask.AutoDomain;
 using BetterGenshinImpact.GameTask.AutoDomain.Model;
 using BetterGenshinImpact.GameTask.AutoFight;
@@ -132,9 +134,14 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
     private CombatScriptBag? _combatScriptBag;
 
     /// <summary>
-    /// JSON/键鼠策略路径；使用 TXT 策略时为空。
+    /// JSON/键鼠策略路径；使用 TXT 或自动连招策略时为空。
     /// </summary>
     private string? _entryCombatStrategyPath;
+
+    /// <summary>
+    /// 策略为自动连招（LLM 行为树）时为 true：按当前队伍优先命中本地缓存或建树，并在战斗回合内 Tick 行为树。
+    /// </summary>
+    private bool _useComboStrategy;
 
     /// <summary>本次统一树脂选择与记账。</summary>
     private ResinClaimSelector _selector = null!;
@@ -146,6 +153,9 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
     private ResinStopReason _stopReason;
     /// <summary>是否已开始挑战。</summary>
     private bool _hasBattled;
+
+    /// <summary>连续停留在 BossSelect 页面的尝试次数（用于识别新一期空队卡住时自动兜底选首个预设队）。</summary>
+    private int _bossSelectAttempts;
 
     private LowerHeadThenWalkToTask? _lowerHeadThenWalkToTask;
 
@@ -173,7 +183,14 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         _taskParam = param;
         _entryCombatStrategyPath = null;
         _combatScriptBag = null;
-        if (CombatStrategyResolver.Parse(strategyPath).Kind is not (CombatStrategyKind.Txt or CombatStrategyKind.AutoSelect))
+        _useComboStrategy = false;
+        var kind = CombatStrategyResolver.Parse(strategyPath).Kind;
+        if (kind == CombatStrategyKind.Combo)
+        {
+            _useComboStrategy = true;
+            Logger.LogInformation("自动幽境危战：检测到自动连招策略，将使用 LLM 行为树");
+        }
+        else if (kind is not (CombatStrategyKind.Txt or CombatStrategyKind.AutoSelect))
         {
             _entryCombatStrategyPath = strategyPath;
             Logger.LogInformation("自动幽境危战：使用统一战斗入口执行所选策略");
@@ -234,13 +251,14 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         _isLastRound = false;
         _rewardStopped = false;
         _hasBattled = false;
+        _bossSelectAttempts = 0;
         // 1. 参数校验：首领序号只能是 1—3
         if (param.BossNum is < 1 or > 3)
         {
             return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, "幽境首领序号必须为 1—3。");
         }
 
-        // 2. 校验并解析战斗设置（例如幽境危战不支持自动连招）
+        // 2. 校验并解析战斗设置
         if (param.Combat.Validate(CombatCapability) is { } combatProblem)
             return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, combatProblem);
         var strategy = CombatStrategyResolver.Parse(param.Combat.Strategy);
@@ -594,6 +612,7 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
     [StateHandler(StygianState.BossSelect)]
     private async Task<StateHandlerResult> HandleBossSelectState(BvPage page)
     {
+        _bossSelectAttempts++;
         Logger.LogInformation($"{TaskName}：选择Boss并开始挑战");
 
         // 选择Boss
@@ -601,6 +620,13 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
 
         // 切换队伍
         await SwitchTeam(page);
+
+        // 未指定战斗队伍且重试仍停留在选 Boss 页（常见于新一期幽境危战战场为空队），自动兜底选第 1 个预设队伍
+        if (string.IsNullOrEmpty(_taskParam.Combat.PartyName) && _bossSelectAttempts >= 2)
+        {
+            Logger.LogWarning($"{TaskName}：未指定战斗队伍且仍停留在选 Boss 页（第 {{Attempt}} 次，疑似新一期战场为空队），尝试自动选用第 1 个预设队伍", _bossSelectAttempts);
+            await SelectFirstPresetTeamAsync(page);
+        }
 
         // 点击开始挑战
         using var ra = _runtime.CaptureToRectArea();
@@ -612,6 +638,7 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
     [StateHandler(StygianState.BattleArena)]
     private Task<StateHandlerResult> HandleBattleArenaState(BvPage page)
     {
+        _bossSelectAttempts = 0;
         // 战斗场地已准备就绪，无需额外操作
         // 状态机会检测到 BattleArena 是目标状态并退出
         Logger.LogInformation($"{TaskName}：战斗场地已准备就绪");
@@ -761,7 +788,12 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         CurrentState = StygianState.BossSelect;
         await EnsureNextStateTransition(60000);
 
-        if (_entryCombatStrategyPath != null)
+        if (_useComboStrategy)
+        {
+            Logger.LogInformation($"{TaskName}：执行战斗策略(自动连招)");
+            await StartComboFight();
+        }
+        else if (_entryCombatStrategyPath != null)
         {
             Logger.LogInformation($"{TaskName}：执行战斗策略(JSON/键鼠)");
             await StartEntryFight();
@@ -1067,13 +1099,12 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         page.Click(pos.x, pos.y);
     }
 
-    private Task StartFight(CombatScenes combatScenes, List<CombatCommand> combatCommands)
+    private async Task StartFight(CombatScenes combatScenes, List<CombatCommand> combatCommands)
     {
-        CancellationTokenSource cts = new();
-        _ct.Register(cts.Cancel);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
         combatScenes.BeforeTask(cts.Token);
 
-        var combatTask = new Task(() =>
+        var combatTask = Task.Run(() =>
         {
             try
             {
@@ -1106,34 +1137,49 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
             }
         }, cts.Token);
 
-        var domainEndTask = DomainEndDetectionTask(cts);
-        combatTask.Start();
-        domainEndTask.Start();
-        return Task.WhenAll(combatTask, domainEndTask);
+        var domainEndTask = RunDomainEndDetectionAsync(cts);
+        try
+        {
+            await combatTask;
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            try
+            {
+                await domainEndTask;
+            }
+            catch (OperationCanceledException)
+            {
+                // 战斗结束后取消结束检测，属于正常收尾路径
+            }
+        }
     }
 
     /// <summary>
     /// JSON/键鼠策略战斗入口：委托给AutoFightEntryTask，抑制其自带的结束检测和拾取逻辑，
-    /// 幽境危战的DomainEndDetectionTask通过CancellationToken控制战斗结束。
+    /// 幽境危战的 RunDomainEndDetectionAsync 通过 CancellationToken 控制战斗结束。
     /// </summary>
     private async Task StartEntryFight()
     {
-        CancellationTokenSource cts = new();
-        _ct.Register(cts.Cancel);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
 
         var jsonParam = AutoFightParamFactory.Create(_taskParam.Combat, _config.AutoFightConfig,
             CombatFinishMode.External, EntryFightTimeoutSeconds);
 
         var jsonTask = new AutoFightEntryTask(_runtime, _config);
-
-        var domainEndTask = DomainEndDetectionTask(cts);
+        var domainEndTask = RunDomainEndDetectionAsync(cts);
 
         var combatTask = Task.Run(async () =>
         {
             try
             {
-                // 战斗结束由 DomainEndDetectionTask 取消 cts 控制，结果不参与判断
+                // 战斗结束由 RunDomainEndDetectionAsync 取消 cts 控制，结果不参与判断
                 await jsonTask.RunAsync(jsonParam, cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                // 对局结束取消战斗，正常流程
             }
             catch (Exception e)
             {
@@ -1141,50 +1187,224 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
             }
         }, cts.Token);
 
-        domainEndTask.Start();
-        await Task.WhenAll(combatTask, domainEndTask);
+        try
+        {
+            await combatTask;
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            try
+            {
+                await domainEndTask;
+            }
+            catch (OperationCanceledException)
+            {
+                // 战斗结束后取消结束检测，属于正常收尾路径
+            }
+        }
     }
 
-    private Task DomainEndDetectionTask(CancellationTokenSource cts)
+    /// <summary>
+    /// 自动连招策略战斗入口：按当前场上队伍优先命中本地缓存（0 LLM）或现场建树，
+    /// 前进触发首领仇恨后并行执行行为树与幽境危战结束检测。
+    /// </summary>
+    private async Task StartComboFight()
     {
-        return new Task(async void () =>
+        // 1. 先识别切队后的真实场上阵容，避免复用 AutoComboRuntime.Session 中旧队伍的缓存树
+        var combatScenes = await InitializeCombatScenesLoop();
+        var comboTreeSession = await AutoComboBuildTask.BuildOrLoadComboAsync(combatScenes.GetAvatars().ToArray(), _config, Logger, _ct);
+
+        // 2. 前进靠近触发首领仇恨/血条，确保离开时释放按键
+        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+        try
+        {
+            await _runtime.Delay(1200, _ct);
+        }
+        finally
+        {
+            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+        }
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
+        var comboTask = new AutoComboRunTask(_runtime, _config, comboTreeSession);
+        var comboParam = AutoFightParamFactory.Create(_taskParam.Combat, _config.AutoFightConfig,
+            CombatFinishMode.External, EntryFightTimeoutSeconds);
+        // 幽境危战由外部结束检测控制收尾，开启持续索敌（含轻贴近）避免原地空挥
+        comboParam.EnableCombatTargeting = true;
+
+        var domainEndTask = RunDomainEndDetectionAsync(cts);
+        var combatTask = Task.Run(async () =>
         {
             try
             {
-                var captureRect = _runtime.SystemInfo.ScaleMax1080PCaptureRect;
-                var assetScale = _runtime.SystemInfo.AssetScale;
-                RecognitionObject whiteCancelRo = new RecognitionObject
+                var result = await comboTask.RunAsync(comboParam, cts.Token);
+                if (result.Kind == SoloTaskResultKind.Failed)
                 {
-                    Name = "BtnWhiteCancel",
-                    RecognitionType = RecognitionTypes.TemplateMatch,
-                    TemplateImageMat = ElementRecognition.Get("BtnWhiteCancel", _runtime.SystemInfo).TemplateImageMat,
-                    RegionOfInterest = new Rect(captureRect.Width / 3, captureRect.Height - (int)(captureRect.Height * 0.22), captureRect.Width / 3, (int)(captureRect.Height * 0.22)),
-                    Use3Channels = true
-                }.InitTemplate();
+                    Logger.LogWarning("自动连招战斗任务失败：{Msg}", result.Message);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // 对局结束取消战斗，正常流程
+            }
+            catch (Exception e)
+            {
+                Logger.LogWarning("自动连招战斗任务异常：{Msg}", e.Message);
+            }
+        }, cts.Token);
 
-                await NewRetry.WaitForAction(_runtime, () =>
+        try
+        {
+            await combatTask;
+        }
+        finally
+        {
+            // 无论战斗正常结束、失败还是外层取消，都先通知并等待结束检测任务收敛退出，并兜底释放全部输入
+            await cts.CancelAsync();
+            InputHub.ReleaseAll();
+            InputHub.Foreground.Mouse.LeftButtonUp();
+            AutoFightTask.FightStatusFlag = false;
+            try
+            {
+                await domainEndTask;
+            }
+            catch (OperationCanceledException)
+            {
+                // 战斗结束后取消结束检测，属于正常收尾路径
+            }
+        }
+    }
+
+    /// <summary>
+    /// 可等待的幽境危战结束检测循环（识别底部白色取消按钮及“返回”文字），检测到后取消战斗令牌。
+    /// </summary>
+    private async Task RunDomainEndDetectionAsync(CancellationTokenSource cts)
+    {
+        try
+        {
+            var captureRect = _runtime.SystemInfo.ScaleMax1080PCaptureRect;
+            var assetScale = _runtime.SystemInfo.AssetScale;
+            RecognitionObject whiteCancelRo = new RecognitionObject
+            {
+                Name = "BtnWhiteCancel",
+                RecognitionType = RecognitionTypes.TemplateMatch,
+                TemplateImageMat = ElementRecognition.Get("BtnWhiteCancel", _runtime.SystemInfo).TemplateImageMat,
+                RegionOfInterest = new Rect(captureRect.Width / 3, captureRect.Height - (int)(captureRect.Height * 0.22), captureRect.Width / 3, (int)(captureRect.Height * 0.22)),
+                Use3Channels = true
+            }.InitTemplate();
+
+            await NewRetry.WaitForAction(_runtime, () =>
+            {
+                using var ra = _runtime.CaptureToRectArea();
+                using var ret = ra.Find(whiteCancelRo);
+                if (ret.IsExist())
                 {
-                    using var ra = _runtime.CaptureToRectArea();
-                    using var ret = ra.Find(whiteCancelRo);
-                    if (ret.IsExist())
+                    var list = ra.FindMulti(RecognitionObject.Ocr(ret.X + 40 * assetScale, ret.Y - 20 * assetScale, 270 * assetScale, ret.Height * 2));
+                    try
                     {
-                        var list = ra.FindMulti(RecognitionObject.Ocr(ret.X + 40 * assetScale, ret.Y - 20 * assetScale, 270 * assetScale, ret.Height * 2));
                         if (list.Any(o => o.Text.Contains("返回")))
                         {
                             return true;
                         }
                     }
-                    return false;
-                }, cts.Token, 300, 1000);
-                Logger.LogInformation("检测到战斗结束，结束战斗操作线程");
-                await cts.CancelAsync();
-            }
-            catch (Exception e)
+                    finally
+                    {
+                        foreach (var item in list)
+                        {
+                            item.Dispose();
+                        }
+                    }
+                }
+                return false;
+            }, cts.Token, 300, 1000);
+            Logger.LogInformation("检测到战斗结束，结束战斗操作线程");
+            await cts.CancelAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            // 战斗先行结束时取消检测，正常收敛
+        }
+        catch (Exception e)
+        {
+            Logger.LogInformation("对局结束检测线程异常结束：{Msg}", e.Message);
+            Logger.LogDebug(e, "对局结束检测线程异常结束");
+        }
+    }
+
+    /// <summary>
+    /// 新一期幽境危战未配置指定队伍且战场槽位为空时，打开预设队伍面板并自动选用首个预设队伍。
+    /// </summary>
+    private async Task SelectFirstPresetTeamAsync(BvPage page)
+    {
+        await OpenTeamPanelLoop(page);
+        if (!page.GetByText("预设队伍").WithRoi(r => r.CutLeftTop(0.15, 0.075)).IsExist())
+        {
+            return;
+        }
+
+        // 在左侧列表区域（避开顶部标题）提取首个非空队伍名与点击坐标后立即释放整帧截图，避免跨 await 持帧
+        var scale = _runtime.SystemInfo.AssetScale;
+        string? firstTeamName = null;
+        int clickX = (int)Math.Round(350 * scale);
+        int clickY = (int)Math.Round(220 * scale);
+        using (var panelRa = _runtime.CaptureToRectArea())
+        {
+            var listRegions = panelRa.FindMulti(RecognitionObject.Ocr(
+                0, panelRa.Height * 0.12, panelRa.Width * 0.22, panelRa.Height * 0.35));
+            try
             {
-                Logger.LogInformation("对局结束检测线程异常结束：{Msg}", e.Message);
-                Logger.LogDebug(e, "对局结束检测线程异常结束");
+                var firstTeam = listRegions
+                    .Where(r => !string.IsNullOrWhiteSpace(r.Text))
+                    .OrderBy(r => r.Y)
+                    .FirstOrDefault();
+                if (firstTeam != null)
+                {
+                    firstTeamName = firstTeam.Text.Trim();
+                    clickX = firstTeam.X + firstTeam.Width / 2 + (int)Math.Round(250 * scale);
+                    clickY = firstTeam.Y + firstTeam.Height / 2;
+                }
             }
-        }, cts.Token);
+            finally
+            {
+                foreach (var item in listRegions)
+                {
+                    item.Dispose();
+                }
+            }
+        }
+
+        if (firstTeamName != null)
+        {
+            Logger.LogInformation($"{TaskName}：自动选择首个预设队伍「{{Team}}」", firstTeamName);
+        }
+        else
+        {
+            Logger.LogWarning($"{TaskName}：未在左侧列表 OCR 到预设队伍名，改用默认坐标尝试选中第 1 队");
+        }
+
+        for (var i = 0; i < 3; i++)
+        {
+            using (var clickRa = _runtime.CaptureToRectArea())
+            {
+                clickRa.Derive(
+                    Math.Clamp(clickX, 0, Math.Max(0, clickRa.Width - 1)),
+                    Math.Clamp(clickY, 0, Math.Max(0, clickRa.Height - 1))).Click();
+            }
+
+            await _runtime.Delay(250, _ct);
+            if (!page.GetByText("预设队伍").WithRoi(r => r.CutLeftTop(0.15, 0.075)).IsExist())
+            {
+                return;
+            }
+        }
+
+        // 兜底点击面板外空白处收起预设队伍抽屉，避免误按派蒙菜单破坏状态机
+        using (var closeRa = _runtime.CaptureToRectArea())
+        {
+            closeRa.Derive((int)Math.Round(closeRa.Width * 0.72), (int)Math.Round(closeRa.Height * 0.5)).Click();
+        }
+        await _runtime.Delay(300, _ct);
     }
 
     private async Task SwitchTeam(BvPage page)

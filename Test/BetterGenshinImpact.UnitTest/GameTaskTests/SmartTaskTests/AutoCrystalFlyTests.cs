@@ -49,6 +49,11 @@ public sealed class AutoCrystalFlyTests
             Assert.Equal(2, routes.Count);
             Assert.Contains("塔拉塔水下晶蝶.json", routes[0]);
             Assert.Contains("矿洞晶核.json", routes[1]);
+
+            // 验证明确水下不惊飞（塔拉塔）高于普通枫丹陆地（佩特莉可镇）
+            Assert.True(CrystalFlyRoutePlanner.ScoreRoute("晶蝶-枫丹-塔拉塔海谷屏.json", true)
+                        > CrystalFlyRoutePlanner.ScoreRoute("晶蝶-枫丹-佩特莉可镇.json", true));
+            Assert.Equal("pathing/食材与炼金/晶蝶", AutoCrystalFlyTask.CommunityCrystalFlyRepoPath);
         }
         finally
         {

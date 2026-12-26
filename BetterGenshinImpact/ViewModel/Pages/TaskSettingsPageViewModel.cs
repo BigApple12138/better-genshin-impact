@@ -7,6 +7,7 @@ using BetterGenshinImpact.GameTask.AutoArtifactSalvage;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboRun;
 using BetterGenshinImpact.GameTask.AutoBoss;
+using BetterGenshinImpact.GameTask.AutoCrystalFly;
 using BetterGenshinImpact.GameTask.AutoDomain;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.AutoFishing;
@@ -1040,6 +1041,30 @@ public partial class TaskSettingsPageViewModel : ViewModel
         }
 
         Process.Start("explorer.exe", path);
+    }
+
+    /// <summary>创建并打开自动采晶蝶路线目录（优先使用自定义目录，留空时回退默认目录）。</summary>
+    [RelayCommand]
+    private void OnOpenCrystalFlyRouteDirectory()
+    {
+        try
+        {
+            var customDir = Config.AutoCrystalFlyConfig?.RouteDirectory?.Trim();
+            var dir = string.IsNullOrEmpty(customDir)
+                ? CrystalFlyRoutePlanner.DefaultRouteDirectory
+                : (Path.IsPathFullyQualified(customDir) ? customDir : Global.Absolute(customDir));
+            if (!Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception e)
+        {
+            _logger.LogWarning(e, "打开自动采晶蝶路线目录失败");
+            UIDispatcherHelper.Invoke(() => Toast.Warning($"打开路线目录失败：{e.Message}"));
+        }
     }
 
 }

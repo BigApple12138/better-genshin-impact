@@ -17,10 +17,10 @@ public static class CombatCapabilities
         TaskName = "自动首领讨伐", StrategyKinds = CombatStrategyKind.WithoutCombo, SupportsGuardian = true
     };
 
-    /// <summary>自动幽境危战：不支持自动连招，盾奶位不生效。</summary>
+    /// <summary>自动幽境危战：支持全部策略类型（含自动连招），盾奶位不生效。</summary>
     public static CombatSetupCapability StygianOnslaught { get; } = new()
     {
-        TaskName = "自动幽境危战", StrategyKinds = CombatStrategyKind.WithoutCombo, SupportsGuardian = false
+        TaskName = "自动幽境危战", StrategyKinds = CombatStrategyKind.All, SupportsGuardian = false
     };
 
     /// <summary>自动地脉花：不支持自动连招，盾奶位生效。</summary>
