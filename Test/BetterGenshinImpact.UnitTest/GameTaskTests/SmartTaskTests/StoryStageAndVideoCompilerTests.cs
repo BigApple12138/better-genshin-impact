@@ -153,6 +153,70 @@ public sealed class StoryStageAndVideoCompilerTests
     }
 
     [Fact]
+    public void NormalizeTrackerObjective_StripsDistancesAndElevation()
+    {
+        var a = SmartAgentLoop.NormalizeTrackerObjective("前往艾莉丝指定的地点\n高处 34m");
+        var b = SmartAgentLoop.NormalizeTrackerObjective("前往艾莉丝指定的地点\n高处 33m");
+        var c = SmartAgentLoop.NormalizeTrackerObjective("前往艾莉丝指定的地点\n低处 72.5m");
+        var d = SmartAgentLoop.NormalizeTrackerObjective("前往艾莉丝指定的地点\n高处３３ｍ");
+        var e = SmartAgentLoop.NormalizeTrackerObjective("前往艾莉丝指定的地点\n低处 15米");
+        var highPlace = SmartAgentLoop.NormalizeTrackerObjective("前往高处的祭坛");
+        var next = SmartAgentLoop.NormalizeTrackerObjective("与艾莉丝对话");
+
+        Assert.Equal(a, b);
+        Assert.Equal(a, c);
+        Assert.Equal(a, d);
+        Assert.Equal(a, e);
+        Assert.Contains("高处", highPlace);
+        Assert.NotEqual(a, next);
+    }
+
+    [Fact]
+    public async Task SmartAgentRuntime_LowLevelProbeActionsDoNotResetStallCounter()
+    {
+        Assert.False(SmartAgentRuntime.CountsAsProgress("move_character", new SmartToolResult(true, "ok", "已移动")));
+        Assert.True(SmartAgentRuntime.CountsAsProgress("move_character", new SmartToolResult(true, "arrived_target", "到达目标")));
+        Assert.False(SmartAgentRuntime.CountsAsProgress("press_key", new SmartToolResult(true, "ok", "已按下 Enter")));
+        Assert.False(SmartAgentRuntime.CountsAsProgress("ocr_screen", new SmartToolResult(true, "ok", "12 条")));
+        Assert.False(SmartAgentRuntime.CountsAsProgress("scan_for_target", new SmartToolResult(true, "ok", "done")));
+        Assert.False(SmartAgentRuntime.CountsAsProgress("fetch_quest_playbook", new SmartToolResult(true, "cache_hit", "攻略")));
+        Assert.False(SmartAgentRuntime.CountsAsProgress("wait", new SmartToolResult(true, "ok", "已等待")));
+        Assert.True(SmartAgentRuntime.CountsAsProgress("wait", new SmartToolResult(true, "cutscene_ended", "过场结束")));
+        Assert.False(SmartAgentRuntime.CountsAsProgress("return_main_ui", new SmartToolResult(true, "already_main_ui", "已在主界面")));
+        Assert.True(SmartAgentRuntime.CountsAsProgress("return_main_ui", new SmartToolResult(true, "ok", "已关闭界面并返回主界面")));
+        Assert.True(SmartAgentRuntime.CountsAsProgress("walk_toward_objective", new SmartToolResult(true, "progressed", "距离缩短")));
+
+        var profile = new SmartAgentProfile(
+            ProfileId: "test_stall_guard",
+            Goal: "防盲移绕过卡滞测试",
+            SystemPrompt: "",
+            AllowedTools: ["move_character", "walk_toward_objective", "finish_task"],
+            MaxSteps: 10,
+            MaxStepsWithoutProgress: 4,
+            EnableHumanTakeover: false);
+        var runtime = new SmartAgentRuntime(profile, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, new SmartHumanTakeoverHub());
+        var result = await runtime.RunAsync(
+            decide: (step, _, _, _) =>
+            {
+                var tool = step % 2 == 0 ? "move_character" : "walk_toward_objective";
+                var args = tool == "move_character"
+                    ? new Newtonsoft.Json.Linq.JObject { ["direction"] = "forward", ["duration_ms"] = 1000 }
+                    : new Newtonsoft.Json.Linq.JObject { ["seconds"] = 8 };
+                return Task.FromResult<(SmartDecision?, string?, string?)>((new SmartDecision(tool, args, "试探"), "ok", null));
+            },
+            execute: (decision, _) => Task.FromResult(
+                decision.Tool == "move_character"
+                    ? new SmartToolResult(true, "ok", "已向 forward 移动 1000ms")
+                    : new SmartToolResult(false, "timeout", "超时")),
+            log: null,
+            ct: CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Contains("防卡死熔断", result.Message);
+        Assert.Equal(4, result.Steps);
+    }
+
+    [Fact]
     public void VideoRouteAssetCompiler_SmoothsJitter_SnapsAnchors_AndSavesLoadableAsset()
     {
         var route = new VideoRouteFile

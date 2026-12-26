@@ -55,6 +55,7 @@ public static class SmartStoryPrompt
         {
             sb.AppendLine("10. 当左侧追踪目标已完成/任务消失、弹出任务完成横幅或达成用户设定目标时，调用 finish_task(status=\"completed\", summary=\"中文总结\")。");
         }
+        sb.AppendLine("11. 【弹窗与室内门口误区】主界面左下角的「Enter」按钮是常驻聊天快捷键，不是弹窗关闭按钮！若画面中央出现半透明教学/解锁/奖励图框且 ESC/Space 无效，直接调用 click_point(x=500, y=500, dismiss_overlay=true) 左键点掉。若在室内看到金色菱形内含「进门箭头」标记且追踪距离长期不缩短，说明目标在室外或另一场景，严禁对着墙壁/书架硬冲，应寻找出口门离开或调用 teleport_near_objective 传送。");
         sb.AppendLine();
         sb.AppendLine("【可用技能工具】");
         foreach (var skill in skills)

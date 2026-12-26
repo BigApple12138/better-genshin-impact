@@ -36,7 +36,7 @@ public sealed class ClickPointSkill : ISmartSkill
     public string Name => "click_point";
 
     /// <inheritdoc />
-    public string Description => "按 0~1000 归一化坐标点击画面上的按钮或元素（左上 0,0，右下 1000,1000）；参数 x（必填 0~1000）、y（必填 0~1000）、double_click（可选布尔）。结果码：ok / invalid_args。";
+    public string Description => "按 0~1000 归一化坐标点击画面上的按钮或元素（左上 0,0，右下 1000,1000）；参数 x（必填 0~1000）、y（必填 0~1000）、double_click（可选布尔）、dismiss_overlay（可选布尔，主界面被半透明教学/解锁/奖励弹窗遮挡需单次左键点掉时传 true，且仅限画面中央 250~750 区域）。结果码：ok / not_allowed_3d / invalid_args / exception。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
@@ -63,15 +63,28 @@ public sealed class ClickPointSkill : ISmartSkill
             }
 
             var doubleClick = SmartArgumentReader.Bool(args, "double_click", false);
+            var dismissOverlay = SmartArgumentReader.Bool(args, "dismiss_overlay", false);
 
             // 2. 将 0~1000 网格坐标映射到当前游戏截图的像素坐标并点击
             using var ra = runtime.CaptureToRectArea();
 
-            // 2.1 安全门控：3D 主界面左键只会普通攻击/交互，绝不用于“点地面走路”，避免误攻击、误交互或误点世界机关
+            // 2.1 安全门控：3D 主界面左键只会普通攻击/交互，默认禁止“点地面走路”；
+            //     仅当模型显式传入 dismiss_overlay=true 且坐标位于画面中央弹窗安全区（250~750）时允许单次点击
             if (GameObserver.IsPlayableMainUi(ra))
             {
-                return new SmartToolResult(false, "not_allowed_3d",
-                    "当前处于 3D 主界面，禁止使用 click_point 点击移动/攻击；请改用 move_character 或 walk_toward_objective 走路，click_point 仅限 2D 菜单、弹窗与对话选项。");
+                if (!dismissOverlay)
+                {
+                    return new SmartToolResult(false, "not_allowed_3d",
+                        "当前处于 3D 主界面，禁止使用 click_point 点击移动/攻击；请改用 move_character 或 walk_toward_objective 走路。若画面存在需左键点掉的半透明教学/解锁/奖励弹窗，请显式传入 dismiss_overlay=true（仅限中央 250~750 区域）。");
+                }
+
+                if (x < 250 || x > 750 || y < 250 || y > 750)
+                {
+                    return new SmartToolResult(false, "not_allowed_3d",
+                        "3D 主界面下 dismiss_overlay=true 仅允许单次点击画面中央区域（x/y 范围 250~750），已拦截边缘误点。");
+                }
+
+                doubleClick = false;
             }
 
             var (px, py) = MapNormalizedToPixel(x, y, ra.Width, ra.Height);

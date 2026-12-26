@@ -202,6 +202,7 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
             string? lastExecutedKey = null;
             var recentActions = new List<string>();
             var lastTier = SmartModelTier.Planner;
+            var fastBreaker = new SmartFastModelCircuitBreaker();
             SmartToolResult? lastToolResult = null;
             plannerSession = SmartLlmClient.CreateSession(
                 _config,
@@ -229,13 +230,22 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
                         var currentText = obs.Tracker?.Text?.Trim() ?? string.Empty;
                         if (!string.IsNullOrEmpty(currentText))
                         {
-                            if (!string.IsNullOrEmpty(skillSession.ActiveStoryObjective)
-                                && !string.Equals(skillSession.ActiveStoryObjective, currentText, StringComparison.Ordinal))
+                            // 仅在主界面下比较并更新阶段文本，避免大地图/菜单 OCR 碎片误报阶段推进
+                            if (obs.UiState == SmartUiState.MainUi)
                             {
-                                stageProgressed = true;
+                                var normalizedObjective = SmartAgentLoop.NormalizeTrackerObjective(currentText);
+                                if (!string.IsNullOrEmpty(normalizedObjective))
+                                {
+                                    if (!string.IsNullOrEmpty(skillSession.ActiveStoryObjective)
+                                        && !string.Equals(skillSession.ActiveStoryObjective, normalizedObjective, StringComparison.Ordinal))
+                                    {
+                                        stageProgressed = true;
+                                    }
+
+                                    skillSession.ActiveStoryObjective = normalizedObjective;
+                                }
                             }
 
-                            skillSession.ActiveStoryObjective = currentText;
                             stageAnalysis = StoryStageAnalyzer.Analyze(currentText);
                         }
                     }
@@ -312,37 +322,73 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
                         .AppendLine(SmartStoryPrompt.FormatObservationSummary(obs, stageProgressed, skillSession.ActivePlaybookSummary, stageAnalysis));
 
                     SmartLlmResult llmResult;
-                    if (tier == SmartModelTier.FastExecutor && profile.EnableDualModelRouting)
+                    SmartDecision? decision = null;
+                    if (tier == SmartModelTier.FastExecutor && profile.EnableDualModelRouting && !fastBreaker.IsOpen)
                     {
+                        // 单独拼接快模型 prompt，避免兜底时把轨迹段重复写入强模型长会话历史
+                        var fastPromptBuilder = new StringBuilder(enrichedPrompt.ToString());
                         if (recentActions.Count > 0)
                         {
-                            enrichedPrompt.AppendLine("【最近执行轨迹】");
+                            fastPromptBuilder.AppendLine("【最近执行轨迹】");
                             var startIdx = Math.Max(0, recentActions.Count - 4);
                             for (var i = startIdx; i < recentActions.Count; i++)
                             {
-                                enrichedPrompt.Append("- ").AppendLine(recentActions[i]);
+                                fastPromptBuilder.Append("- ").AppendLine(recentActions[i]);
                             }
                         }
 
                         var fastModel = SmartLlmClient.ResolveModelName(_config, SmartModelTier.FastExecutor);
                         llmCalls++;
                         llmResult = await SmartLlmClient.AskAsync(
-                            _config, fastModel, systemPrompt, enrichedPrompt.ToString(), jpeg, timeout, TaskControl.Logger, token)
+                            _config, fastModel, systemPrompt, fastPromptBuilder.ToString(), jpeg, timeout, TaskControl.Logger, token)
                             .ConfigureAwait(false);
-                        // 快模型失败时立刻升回强规划模型兜底
-                        if (llmResult.Error != null)
+                        if (llmResult.Error == null)
                         {
+                            decision = SmartDecisionParser.Parse(llmResult.Reply, allowedTools);
+                        }
+
+                        if (decision != null)
+                        {
+                            fastBreaker.RecordSuccess();
+                        }
+                        else
+                        {
+                            // 快模型失败或输出非法 JSON 时记录熔断，并立刻升级强规划模型兜底
+                            var failureReason = llmResult.Error ?? "parse_failed";
+                            if (fastBreaker.RecordFailure(failureReason))
+                            {
+                                TaskControl.Logger.LogWarning(
+                                    "智能主线：快模型「{Model}」触发本轮熔断，后续步骤自动切换为强规划模型：{Reason}",
+                                    fastModel,
+                                    fastBreaker.OpenReason);
+                            }
+                            else
+                            {
+                                TaskControl.Logger.LogInformation(
+                                    "智能主线：快模型本轮未产出有效决策（{Error}），升级强模型兜底",
+                                    failureReason);
+                            }
+
                             lastTier = SmartModelTier.Planner;
                             llmCalls++;
                             llmResult = await plannerSession.AskAsync(enrichedPrompt.ToString(), jpeg, timeout, token)
                                 .ConfigureAwait(false);
+                            if (llmResult.Error == null)
+                            {
+                                decision = SmartDecisionParser.Parse(llmResult.Reply, allowedTools);
+                            }
                         }
                     }
                     else
                     {
+                        lastTier = SmartModelTier.Planner;
                         llmCalls++;
                         llmResult = await plannerSession.AskAsync(enrichedPrompt.ToString(), jpeg, timeout, token)
                             .ConfigureAwait(false);
+                        if (llmResult.Error == null)
+                        {
+                            decision = SmartDecisionParser.Parse(llmResult.Reply, allowedTools);
+                        }
                     }
 
                     if (llmResult.Error != null)
@@ -350,7 +396,6 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
                         return (null, llmResult.Reply, llmResult.Error);
                     }
 
-                    var decision = SmartDecisionParser.Parse(llmResult.Reply, allowedTools);
                     if (decision == null)
                     {
                         return (null, llmResult.Reply, "模型输出不是合法的 JSON 决策或工具名不在允许列表");

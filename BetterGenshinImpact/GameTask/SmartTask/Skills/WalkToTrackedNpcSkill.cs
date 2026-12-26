@@ -227,10 +227,10 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
                             }
                         }
 
-                        return new SmartToolResult(
-                            false,
-                            "lost_marker",
-                            "环视一周后未找到蓝色卡牌星标。请检查是否已在「七日历练」点击「追踪」或按 M 确认酒馆内来客位置，也可直接看图用 move_character 走向可见来客。");
+                        var lostMessage = string.Equals(markerColor, "blue", StringComparison.OrdinalIgnoreCase)
+                            ? "环视一周后未找到蓝色卡牌星标。请检查是否已在「七日历练」点击「追踪」或按 M 确认酒馆内来客位置，也可直接看图用 move_character 走向可见来客。"
+                            : "环视一周后未找到目标追踪标。请改用 walk_toward_objective、move_character 看图移动，或使用 teleport_near_objective 重新定位。";
+                        return new SmartToolResult(false, "lost_marker", lostMessage);
                     }
                 }
                 else

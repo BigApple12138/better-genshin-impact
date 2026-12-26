@@ -610,19 +610,24 @@ public sealed class SmartAgentLoop
     }
 
     /// <summary>
-    /// 去除追踪文本中的距离数字（如“14m”“高处”“低处”）与多余空白，用于判定是否真正切换到了新子目标。
+    /// 去除追踪文本中的距离数字（含全角数字/m/米/km 及紧邻的“高处/低处/地上/地下”后缀）与多余空白，
+    /// 用于判定是否真正切换到了新子目标，避免仅因移动 1m 就误报阶段推进。
     /// </summary>
-    private static string NormalizeTrackerObjective(string? trackerText)
+    internal static string NormalizeTrackerObjective(string? trackerText)
     {
         if (string.IsNullOrWhiteSpace(trackerText))
         {
             return string.Empty;
         }
 
-        var cleaned = Regex.Replace(trackerText, @"\d+(?:\.\d+)?\s*m", string.Empty,
+        var normalized = trackerText.Normalize(System.Text.NormalizationForm.FormKC);
+        var cleaned = Regex.Replace(
+            normalized,
+            @"(?:高处|低处|地上|地下)?\s*\d+(?:\.\d+)?\s*(?:km|m|米)\b",
+            string.Empty,
             RegexOptions.IgnoreCase);
-        cleaned = cleaned.Replace("高处", string.Empty, StringComparison.Ordinal)
-                         .Replace("低处", string.Empty, StringComparison.Ordinal);
+        // 处理中文“米”后直接跟标点或行尾等 \b 不一定命中的场景
+        cleaned = Regex.Replace(cleaned, @"(?:高处|低处|地上|地下)?\s*\d+(?:\.\d+)?\s*米", string.Empty);
         return string.Join(' ', cleaned.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }
 

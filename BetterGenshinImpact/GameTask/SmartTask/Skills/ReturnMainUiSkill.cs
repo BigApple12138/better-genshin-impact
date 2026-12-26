@@ -40,7 +40,7 @@ public sealed class ReturnMainUiSkill : ISmartSkill
     public string Name => "return_main_ui";
 
     /// <inheritdoc />
-    public string Description => "安全关闭大地图、弹窗、菜单等界面并返回主界面；对话界面下不会按 ESC，特殊剧情/秘境模式下不会点击退出门。无参数。结果码：ok / in_talk_ui / failed。";
+    public string Description => "安全关闭大地图、弹窗、菜单等界面并返回主界面；对话界面下不会按 ESC，特殊剧情/秘境模式下不会点击退出门。无参数。结果码：ok / already_main_ui / in_talk_ui / cancel_button_missing / failed / exception。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
@@ -64,7 +64,8 @@ public sealed class ReturnMainUiSkill : ISmartSkill
             {
                 if (GameObserver.IsPlayableMainUi(initial))
                 {
-                    return new SmartToolResult(true, "ok", "当前已处于主界面");
+                    return new SmartToolResult(true, "already_main_ui",
+                        "当前已处于主界面（若画面仍有半透明教学/提示图框遮挡，请改用 click_point(x=500, y=500, dismiss_overlay=true) 左键点掉）");
                 }
 
                 if (Bv.IsInTalkUi(initial))

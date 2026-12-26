@@ -273,7 +273,7 @@ public sealed class SmartAgentRuntime
                         stepsWithoutProgress = 0;
                         guard.Reset();
                     }
-                    else if (result.Success)
+                    else if (CountsAsProgress(decision.Tool, result))
                     {
                         stepsWithoutProgress = 0;
                         // 仅对导航赶路（walk_toward_objective）的 progressed 重置重复拦截，避免削弱战斗/其他工具的死循环保护
@@ -354,6 +354,43 @@ public sealed class SmartAgentRuntime
             _hub.EndRun($"运行异常：{ex.Message}");
             return new SmartAgentRunResult(false, steps > 0, $"运行异常：{ex.Message}", steps, llmCalls, escalationCalls, logDirectory);
         }
+    }
+
+    /// <summary>
+    /// 判断一次工具执行结果是否代表实质性任务进展；低层试探动作（盲移、按键、识屏、环视）或已在主界面的空返回
+    /// 不清零 <c>stepsWithoutProgress</c>，防止代理陷入长时原地打转而绕过防卡死接管守卫。
+    /// </summary>
+    /// <param name="tool">工具名。</param>
+    /// <param name="result">工具执行结果。</param>
+    /// <returns>视为有效进展返回 true。</returns>
+    internal static bool CountsAsProgress(string tool, SmartToolResult result)
+    {
+        if (!result.Success)
+        {
+            return false;
+        }
+
+        if (tool is "press_key" or "ocr_screen" or "scan_for_target" or "fetch_quest_playbook")
+        {
+            return false;
+        }
+
+        if (string.Equals(tool, "move_character", StringComparison.Ordinal))
+        {
+            return result.Code is "arrived_target" or "arrived" or "progressed";
+        }
+
+        if (string.Equals(tool, "wait", StringComparison.Ordinal))
+        {
+            return string.Equals(result.Code, "cutscene_ended", StringComparison.Ordinal);
+        }
+
+        if (string.Equals(tool, "return_main_ui", StringComparison.Ordinal))
+        {
+            return !string.Equals(result.Code, "already_main_ui", StringComparison.Ordinal);
+        }
+
+        return true;
     }
 
     private string BuildStepPrompt(
