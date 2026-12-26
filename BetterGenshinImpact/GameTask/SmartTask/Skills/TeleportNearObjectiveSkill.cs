@@ -332,34 +332,61 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 }
             }
 
-            // 4. 兜底回退：无法识别大地图坐标时（如未解锁黑雾区），优先筛选已解锁蓝色传送锚点，并优先选离金色/蓝色任务标最近的蓝锚点
-            using (var mapCapture = runtime.CaptureToRectArea())
+            // 4. 兜底回退：无法识别大地图坐标时（如未解锁黑雾区），优先筛选已解锁蓝色传送锚点，并优先选离金色/蓝色任务标最近的蓝锚点；
+            //    当前视野内未找到蓝锚点时，先校验仍在大地图界面、移光标到地图中心并逐格缩小一次再重扫
+            for (var zoomAttempt = 0; zoomAttempt < 2; zoomAttempt++)
             {
-                var icons = MatchTemplateHelper.MatchMultiPicForOnePic(
-                    mapCapture.CacheGreyMat,
-                    QuickTeleportAssets.Get(mapCapture).MapChooseIconGreyMatList);
-                var blueIcons = FilterUnlockedBlueWaypoints(mapCapture.SrcMat, icons);
-                var candidateIcons = blueIcons.Count > 0 ? blueIcons : icons;
-                var markerAnchor = QuestMarkerDetector.DetectPixelCenter(
-                    mapCapture.SrcMat,
-                    ignoreCharacterBodyMask: true,
-                    mode: session.MarkerMode);
-                var nearest = SelectNearestIcon(candidateIcons, mapCapture.Width, mapCapture.Height, markerAnchor);
-                if (nearest == null)
+                ct.ThrowIfCancellationRequested();
+                bool shouldZoomOut;
+                using (var mapCapture = runtime.CaptureToRectArea())
                 {
-                    return new SmartToolResult(false, "teleport_failed", "地图上未找到可用的传送点图标");
+                    if (!Bv.IsInBigMapUi(mapCapture))
+                    {
+                        return new SmartToolResult(false, "teleport_failed", "已不在大地图界面，取消黑雾区蓝锚点兜底传送");
+                    }
+
+                    var icons = MatchTemplateHelper.MatchMultiPicForOnePic(
+                        mapCapture.CacheGreyMat,
+                        QuickTeleportAssets.Get(mapCapture).MapChooseIconGreyMatList);
+                    var blueIcons = FilterUnlockedBlueWaypoints(mapCapture.SrcMat, icons);
+                    shouldZoomOut = blueIcons.Count == 0 && zoomAttempt == 0;
+                    if (!shouldZoomOut)
+                    {
+                        var candidateIcons = blueIcons.Count > 0 ? blueIcons : icons;
+                        var markerAnchor = QuestMarkerDetector.DetectPixelCenter(
+                            mapCapture.SrcMat,
+                            ignoreCharacterBodyMask: true,
+                            mode: session.MarkerMode);
+                        var nearest = SelectNearestIcon(candidateIcons, mapCapture.Width, mapCapture.Height, markerAnchor);
+                        if (nearest == null)
+                        {
+                            return new SmartToolResult(false, "teleport_failed", "地图上未找到可用的传送点图标");
+                        }
+
+                        if (blueIcons.Count > 0)
+                        {
+                            TaskControl.Logger.LogInformation(
+                                "智能任务：黑雾区兜底识别到 {BlueCount}/{TotalCount} 个已解锁蓝锚点，已按任务标/中心优先选择最近锚点",
+                                blueIcons.Count,
+                                icons.Count);
+                        }
+
+                        using var iconRa = mapCapture.Derive(nearest.Value);
+                        iconRa.Click();
+                        break;
+                    }
                 }
 
-                if (blueIcons.Count > 0)
+                // 已释放截图后移鼠标至画面中心并逐格缩小视野，再等动画完成重扫
+                runtime.GameRegionMove((rect, _) => (rect.Width / 2.0, rect.Height / 2.0));
+                for (var notch = 0; notch < 4; notch++)
                 {
-                    TaskControl.Logger.LogInformation(
-                        "智能任务：黑雾区兜底识别到 {BlueCount}/{TotalCount} 个已解锁蓝锚点，已按任务标/中心优先选择最近锚点",
-                        blueIcons.Count,
-                        icons.Count);
+                    ct.ThrowIfCancellationRequested();
+                    InputHub.Foreground.Mouse.VerticalScroll(-1);
+                    await runtime.Delay(60, ct).ConfigureAwait(false);
                 }
 
-                using var iconRa = mapCapture.Derive(nearest.Value);
-                iconRa.Click();
+                await runtime.Delay(400, ct).ConfigureAwait(false);
             }
 
             await runtime.Delay(WaypointPanelDelayMs, ct);

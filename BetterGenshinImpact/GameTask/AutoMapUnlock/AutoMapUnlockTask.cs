@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Script.Dependence.Model.TimerConfig;
+using BetterGenshinImpact.GameTask.AutoCrystalFly;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoTrackPath;
 using BetterGenshinImpact.GameTask.Common;
@@ -192,10 +193,37 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                     "自动开图：[{Index}/{Total}] 前往{Kind}「{Name}」({X:0.#}, {Y:0.#})",
                     idx + 1, targets.Count, target.IsStatue ? "七天神像" : "传送锚点", target.Name, target.X, target.Y);
 
-                // 先尝试传送到离目标最近的已解锁锚点（自动跳过未激活点，全失败则从原地出发）
-                await TryTeleportNearTargetAsync(target, unactivatedAnchorIds, ct).ConfigureAwait(false);
-
+                // 先尝试传送到离目标最近的已解锁锚点（自动跳过未激活点与跨区切换失败，全失败则尝试跨区边界锚点或原地出发）
+                var teleportedNear = await TryTeleportNearTargetAsync(teyvatScene.Points, target, unactivatedAnchorIds, ct)
+                    .ConfigureAwait(false);
+                // 立即清空旧坐标残留（含感知总线快照），防止黑雾区定位失败时沿用传送前旧地图坐标
+                skillSession.LastPlayerPosition = null;
+                perceptionBus.ResetPlayerPosition();
                 skillSession.ObjectiveWorldPosition = new MapCoordinate(target.X, target.Y, nameof(MapTypes.Teyvat));
+
+                // 若传送未成功且当前可定位位置距目标仍超过 1800m，绝不从蒙德/枫丹硬跑 10km 浪费额度
+                if (!teleportedNear)
+                {
+                    var latestPos = perceptionBus.Latest.IsPlayerPositionFresh(TimeSpan.FromSeconds(2))
+                        ? perceptionBus.Latest.PlayerPosition
+                        : null;
+                    if (latestPos != null && string.Equals(latestPos.MapName, nameof(MapTypes.Teyvat), StringComparison.OrdinalIgnoreCase))
+                    {
+                        var remainDist = Math.Sqrt(
+                            (target.X - latestPos.X) * (target.X - latestPos.X)
+                            + (target.Y - latestPos.Y) * (target.Y - latestPos.Y));
+                        if (remainDist > 1800)
+                        {
+                            skillSession.ObjectiveWorldPosition = null;
+                            skippedCount++;
+                            TaskControl.Logger.LogWarning(
+                                "自动开图：未能传送到「{Name}」附近（当前距离约 {Dist:0}m），已跳过以免超远徒步",
+                                target.Name, remainDist);
+                            continue;
+                        }
+                    }
+                }
+
                 skillSession.LastTool = null;
                 SmartToolResult? lastResult = null;
                 var goal = $"解锁「{target.Country}」{(target.IsStatue ? "七天神像" : "传送锚点")}：{target.Name}（目标坐标 {target.X:0.#}, {target.Y:0.#}）";
@@ -255,8 +283,9 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                             jpeg = SmartScreenshot.ToJpeg(frame);
                         }
 
+                        var elevationText = Math.Abs(target.Z) > 0.1 ? $"，海拔 Z≈{target.Z:0.#}" : string.Empty;
                         var sb = new StringBuilder(prompt).AppendLine();
-                        sb.AppendLine($"【目标点位】{(target.IsStatue ? "七天神像" : "传送锚点")}「{target.Name}」({target.X:0.#}, {target.Y:0.#})");
+                        sb.AppendLine($"【目标点位】{(target.IsStatue ? "七天神像" : "传送锚点")}「{target.Name}」({target.X:0.#}, {target.Y:0.#}{elevationText})");
                         if (obs?.PlayerPosition != null)
                         {
                             var dist = Math.Sqrt(
@@ -346,6 +375,13 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
         var unlockSummary = $"自动开图完成：区域「{targetRegion}」已解锁 {unlockedCount}/{targets.Count} 个，跳过 {skippedCount} 个。";
         if (continueMainStory && !ct.IsCancellationRequested)
         {
+            if (targets.Count > 0 && unlockedCount == 0)
+            {
+                var deferMsg = $"{unlockSummary} 本轮未能解锁任何新神像/锚点（可能目标大区黑雾尚未开放，请先手动传送进该大区任意蓝色锚点一次再启动），已暂缓自动衔接主线。";
+                TaskControl.Logger.LogWarning("自动开图：{Msg}", deferMsg);
+                return SoloTaskResult.Partial("map_unlock_no_progress", deferMsg);
+            }
+
             TaskControl.Logger.LogInformation("自动开图：{Summary} 即将自动衔接智能主线/世界任务", unlockSummary);
             Notify.Event(NotificationEvent.SmartTaskStart).Success($"{unlockSummary} 开始推进主线");
             var storyRes = await new SmartStoryQuestTask(_runtime, _config)
@@ -362,7 +398,8 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
             : SoloTaskResult.Partial("map_unlock_partial", unlockSummary);
     }
 
-    private async Task TryTeleportNearTargetAsync(
+    private async Task<bool> TryTeleportNearTargetAsync(
+        IReadOnlyList<AutoTrackPath.Model.GiTpPosition> allTeyvatPoints,
         MapUnlockTarget target,
         HashSet<string> unactivatedAnchorIds,
         CancellationToken ct)
@@ -377,13 +414,14 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                 .Take(MaxAnchorFailoverAttempts)
                 .ToList();
 
+            var regionSwitchFailed = false;
             foreach (var anchor in nearest)
             {
                 ct.ThrowIfCancellationRequested();
                 try
                 {
                     await tpTask.Tp(anchor.X, anchor.Y, nameof(MapTypes.Teyvat)).ConfigureAwait(false);
-                    return;
+                    return true;
                 }
                 catch (TpPointNotActivate)
                 {
@@ -395,7 +433,50 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                 }
                 catch (Exception ex) when (ex is not NormalEndException)
                 {
+                    if (CrystalFlyRoutePlanner.TryExtractFailedSwitchRegion(ex.Message, ex) != null)
+                    {
+                        regionSwitchFailed = true;
+                        TaskControl.Logger.LogWarning("自动开图：目标大区「{Country}」暂未出现在区域列表，尝试边界跨区锚点", anchor.Country);
+                        break;
+                    }
+
                     TaskControl.Logger.LogDebug(ex, "自动开图：候选锚点 {Name} 传送失败，尝试下一个", anchor.Name);
+                }
+            }
+
+            // 目标大区尚未解锁导致区域列表缺失时，改试离目标最近的跨区边界锚点（如须弥浮罗囿→纳塔）
+            if (regionSwitchFailed && !string.IsNullOrWhiteSpace(target.Country))
+            {
+                var borderAnchors = allTeyvatPoints
+                    .Where(p => p.Position is { Length: >= 3 }
+                                && !string.IsNullOrWhiteSpace(p.Country)
+                                && !string.Equals(p.Country, target.Country, StringComparison.OrdinalIgnoreCase)
+                                && !unactivatedAnchorIds.Contains(p.Id)
+                                && (p.Type == "Goddess" || p.Type == "TeleportWaypoint"))
+                    .OrderBy(p => (p.X - target.X) * (p.X - target.X) + (p.Y - target.Y) * (p.Y - target.Y))
+                    .Take(2)
+                    .ToList();
+
+                foreach (var border in borderAnchors)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        await tpTask.Tp(border.X, border.Y, nameof(MapTypes.Teyvat)).ConfigureAwait(false);
+                        return true;
+                    }
+                    catch (TpPointNotActivate)
+                    {
+                        unactivatedAnchorIds.Add(border.Id);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex) when (ex is not NormalEndException)
+                    {
+                        TaskControl.Logger.LogDebug(ex, "自动开图：跨区边界锚点 {Name} 传送失败", border.Name);
+                    }
                 }
             }
         }
@@ -407,5 +488,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
         {
             TaskControl.Logger.LogDebug(e, "自动开图：传送至目标附近失败，改从当前位置出发");
         }
+
+        return false;
     }
 }

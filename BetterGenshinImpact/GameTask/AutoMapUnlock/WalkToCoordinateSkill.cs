@@ -26,6 +26,8 @@ public sealed class WalkToCoordinateSkill : ISmartSkill
     private const double ArrivedDistanceMeters = 12.0;
     private const double StallDistanceEpsilon = 1.5;
     private const double StallTimeoutMs = 5500;
+    private const double MaxClimbMs = 6000;
+    private const int HazardStreakLimit = 3;
     private const int MaxNoPositionLoops = 20;
 
     /// <inheritdoc />
@@ -62,6 +64,9 @@ public sealed class WalkToCoordinateSkill : ISmartSkill
         var wDown = false;
         var shiftDown = false;
         var noPosCount = 0;
+        var climbMs = 0.0;
+        var hazardStreak = 0;
+        var lastHazardSeq = -1L;
         double? initialDist = null;
         double? lastDist = null;
         double? bestDist = null;
@@ -96,9 +101,47 @@ public sealed class WalkToCoordinateSkill : ISmartSkill
                     {
                         return new SmartToolResult(true, "enemy_nearby", "检测到附近有敌人拦截，请先 auto_fight 清怪或侧移绕开");
                     }
+
+                    // 攀爬与水域/深渊安全门，避免挂在绝壁爬空体力摔死或掉入深渊/深水
+                    if (live.Motion == MotionStatus.Climb)
+                    {
+                        climbMs += deltaMs;
+                        if (climbMs >= MaxClimbMs)
+                        {
+                            return new SmartToolResult(false, "terrain_blocked",
+                                "持续攀爬超过 6 秒（前方可能是绝壁），已停步以免体力耗尽摔落；请绕行寻找坡道或跳过该点。");
+                        }
+                    }
+                    else
+                    {
+                        climbMs = 0;
+                    }
+
+                    if (live.WaterAhead || live.VoidAhead)
+                    {
+                        // 按真实视觉帧序累加，避免主循环重复读同一帧快照把 3 帧防抖退化为单帧瞬触
+                        if (live.FrameSequence != lastHazardSeq)
+                        {
+                            lastHazardSeq = live.FrameSequence;
+                            hazardStreak++;
+                            if (hazardStreak >= HazardStreakLimit)
+                            {
+                                return new SmartToolResult(false, "terrain_blocked",
+                                    "前方检测到水域或悬崖/虚空，已停步以免坠落或溺水；请绕路或跳过该点。");
+                            }
+                        }
+                    }
+                    else
+                    {
+                        hazardStreak = 0;
+                        lastHazardSeq = -1L;
+                    }
                 }
                 else
                 {
+                    climbMs = 0;
+                    hazardStreak = 0;
+                    lastHazardSeq = -1L;
                     using var ra = runtime.CaptureToRectArea();
                     if (Bv.IsInTalkUi(ra))
                     {
@@ -111,7 +154,10 @@ public sealed class WalkToCoordinateSkill : ISmartSkill
                     }
                 }
 
-                var playerPos = session.LastPlayerPosition;
+                // 仅信任新鲜的真实玩家坐标时间戳，避免黑雾区定位失败但追踪标可读时误用旧地图坐标
+                var playerPos = live != null && live.IsPlayerPositionFresh(TimeSpan.FromSeconds(3))
+                    ? live.PlayerPosition
+                    : null;
                 var cameraAngle = hasFreshVision ? live!.CameraAngle : null;
                 var turnDeg = WalkTowardObjectiveSkill.ComputeCompassTurnDegrees(playerPos, target, cameraAngle);
                 if (playerPos == null || !string.Equals(playerPos.MapName, target.MapName, StringComparison.OrdinalIgnoreCase))

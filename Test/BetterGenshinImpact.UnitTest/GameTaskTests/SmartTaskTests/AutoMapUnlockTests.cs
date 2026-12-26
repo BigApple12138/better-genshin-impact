@@ -36,6 +36,9 @@ public sealed class AutoMapUnlockTests
 
         var picked = TeleportNearObjectiveSkill.SelectNearestIcon(filtered, canvas.Width, canvas.Height, new Point(150, 168));
         Assert.Equal(blueNearRect, picked);
+
+        // 完全越界矩形应直接返回 false，防止退化细条误命中
+        Assert.False(TeleportNearObjectiveSkill.IsUnlockedBlueWaypointIcon(canvas, new Rect(700, 100, 28, 36)));
     }
 
     [Fact]
@@ -44,8 +47,8 @@ public sealed class AutoMapUnlockTests
         var points = new[]
         {
             new GiTpPosition { Id = "wp_close", Name = "近锚点", Country = "纳塔", Type = "TeleportWaypoint", Position = [10, 0, 100] },
-            new GiTpPosition { Id = "st_far", Name = "远神像", Country = "纳塔", Type = "Goddess", Position = [10, 0, 500] },
-            new GiTpPosition { Id = "st_near", Name = "近神像", Country = "纳塔", Type = "Goddess", Position = [10, 0, 120] },
+            new GiTpPosition { Id = "st_far", Name = "远神像", Country = "纳塔", Type = "Goddess", Position = [10, 287.5m, 500] },
+            new GiTpPosition { Id = "st_near", Name = "近神像", Country = "纳塔", Type = "Goddess", Position = [10, 198.8m, 120] },
             new GiTpPosition { Id = "st_done", Name = "已开神像", Country = "纳塔", Type = "Goddess", Position = [10, 0, 110] },
             new GiTpPosition { Id = "other_region", Name = "枫丹锚点", Country = "枫丹", Type = "TeleportWaypoint", Position = [10, 0, 50] },
             new GiTpPosition { Id = "domain_skip", Name = "秘境", Country = "纳塔", Type = "BlessDomain", Position = [10, 0, 90] }
@@ -54,6 +57,12 @@ public sealed class AutoMapUnlockTests
         var done = new HashSet<string>(StringComparer.Ordinal) { "st_done" };
         var natlanTargets = MapUnlockPlanner.BuildTargets(points, "纳塔", unlockStatuesFirst: true, includeWaypoints: true, completedIds: done);
         Assert.Equal(["st_near", "st_far", "wp_close"], natlanTargets.Select(t => t.Id).ToArray());
+        Assert.Equal(198.8, natlanTargets[0].Z, 1);
+
+        var prompt = MapUnlockPlanner.BuildSystemPrompt([], openChestsAlongWay: true, enableHumanTakeover: true);
+        Assert.Contains("严禁仅凭距离误判完成", prompt);
+        Assert.Contains("wait(seconds=2)", prompt);
+        Assert.Contains("walk_to_coordinate(seconds=6", prompt);
 
         var allTargets = MapUnlockPlanner.BuildTargets(points, "全部", unlockStatuesFirst: true, includeWaypoints: true, completedIds: done);
         Assert.Equal(4, allTargets.Count);

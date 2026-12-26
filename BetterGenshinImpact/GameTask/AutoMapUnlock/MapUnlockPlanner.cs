@@ -17,6 +17,7 @@ namespace BetterGenshinImpact.GameTask.AutoMapUnlock;
 /// <param name="X">提瓦特世界 X 坐标。</param>
 /// <param name="Y">提瓦特世界 Y 坐标。</param>
 /// <param name="IsStatue">是否为七天神像。</param>
+/// <param name="Z">提瓦特世界海拔 Z 坐标（来自 tp.json Position[1]，供识别地下/高空参考）。</param>
 public sealed record MapUnlockTarget(
     string Id,
     string Name,
@@ -24,7 +25,8 @@ public sealed record MapUnlockTarget(
     string Type,
     double X,
     double Y,
-    bool IsStatue);
+    bool IsStatue,
+    double Z = 0);
 
 /// <summary>
 /// 自动开图点位规划器与探索代理提示词构造器。
@@ -93,7 +95,8 @@ public static class MapUnlockPlanner
                 p.Type ?? string.Empty,
                 p.X,
                 p.Y,
-                isStatue);
+                isStatue,
+                (double)p.Position[1]);
 
             if (isStatue)
             {
@@ -142,11 +145,19 @@ public static class MapUnlockPlanner
         sb.AppendLine("{\"tool\":\"工具名\",\"args\":{...},\"reason\":\"简短中文理由\"}");
         sb.AppendLine();
         sb.AppendLine("【核心执行流程】");
-        sb.AppendLine("1. 优先使用 walk_to_coordinate(seconds=10, sprint=true, stop_on_f=true, stop_on_enemy=true) 朝目标坐标直线靠近；若返回 no_position（纯黑雾区暂无法定位），请结合画面用 move_character 朝道路/神像光柱/高地开阔处推进。");
+        if (openChestsAlongWay)
+        {
+            sb.AppendLine("1. 优先使用 walk_to_coordinate(seconds=6, sprint=true, stop_on_f=true, stop_on_enemy=true) 短步推进以兼顾发现路边宝箱与神瞳；若返回 no_position（纯黑雾区暂无法定位），请结合画面用 move_character 朝道路/神像光柱/高地开阔处推进。");
+        }
+        else
+        {
+            sb.AppendLine("1. 优先使用 walk_to_coordinate(seconds=10, sprint=true, stop_on_f=true, stop_on_enemy=true) 朝目标坐标直线靠近；若返回 no_position（纯黑雾区暂无法定位），请结合画面用 move_character 朝道路/神像光柱/高地开阔处推进。");
+        }
+
         sb.AppendLine("2. 屏幕出现 F 交互提示时：若是「七天神像」「解锁传送锚点」「供奉」，立刻 interact 点亮；若触发解锁动画或黑屏转场，用 wait(wait_cutscene=true, seconds=15) 等待结束。");
         if (openChestsAlongWay)
         {
-            sb.AppendLine("3. 【顺路开箱与神瞳】途中若看到发光宝箱（含精致/珍贵/华丽/奇馈），直接走近按 interact 开启；若宝箱带红圈锁住或遇到敌人拦截（enemy_nearby），先调用 auto_fight 清怪再开箱拾取；顺路见到神瞳也顺手靠近拾取。");
+            sb.AppendLine("3. 【顺路开箱与神瞳】途中若看到发光宝箱（含精致/珍贵/华丽/奇馈），直接走近按 interact 开启，开箱后务必调用 wait(seconds=2) 让自动拾取吸完掉落物再离开；若宝箱带红圈锁住或遇到敌人拦截（enemy_nearby），先调用 auto_fight 清怪再开箱拾取；顺路见到神瞳也顺手靠近拾取。");
         }
         else
         {
@@ -154,7 +165,7 @@ public static class MapUnlockPlanner
         }
 
         sb.AppendLine("4. 遇到山崖、深水或建筑阻挡（terrain_blocked）时，用 move_character 左右绕路、跳跃或寻找坡道/楼梯；连续尝试仍无法到达（例如明显位于地下洞穴入口未开或被主线屏障锁死），请果断调用 finish_task(status=\"failed\", summary=\"原因说明\") 跳过当前点位。");
-        sb.AppendLine("5. 确认已经完成目标神像/锚点的 F 点亮交互（或从地图/提示确认该点本就已解锁），立刻调用 finish_task(status=\"completed\", summary=\"已解锁点位名称\")。");
+        sb.AppendLine("5. 【严禁仅凭距离误判完成】绝不能仅因为平面距离 < 12m 就调用 finish_task(completed)！必须真正完成目标神像/锚点的 F 点亮交互，或在画面中亲眼看到已点亮蓝光的神像/锚点后才可 completed；若平面距离 < 15m 却完全看不到神像/锚点，说明目标位于地下洞穴或高空浮岛，必须立刻调用 finish_task(status=\"failed\", summary=\"疑似地下/高空点位，跳过\")。");
         if (enableHumanTakeover)
         {
             sb.AppendLine("6. 若目标明显需要复杂解谜或附身特殊龙魂机关，可调用 request_human_takeover(reason=\"中文说明\") 请求玩家协助。");

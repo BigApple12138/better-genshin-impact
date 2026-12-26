@@ -34,7 +34,8 @@ public sealed record LiveWorldState(
     bool VoidAhead = false,
     double? MarkerCenterY = null,
     bool EnemyVisible = false,
-    float? CameraAngle = null)
+    float? CameraAngle = null,
+    DateTimeOffset? PlayerPositionUpdatedUtc = null)
 {
     public static LiveWorldState Empty { get; } = new(
         SmartUiState.Unknown,
@@ -46,6 +47,17 @@ public sealed record LiveWorldState(
         DateTimeOffset.MinValue,
         DateTimeOffset.MinValue,
         0);
+
+    public bool IsPlayerPositionFresh(TimeSpan maxAge, DateTimeOffset? nowUtc = null)
+    {
+        if (PlayerPosition == null || PlayerPositionUpdatedUtc is not { } updated || updated == DateTimeOffset.MinValue)
+        {
+            return false;
+        }
+
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        return (now - updated) <= maxAge;
+    }
 
     public bool IsVisionFresh(TimeSpan maxAge, DateTimeOffset? nowUtc = null)
     {
@@ -447,7 +459,24 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
             {
                 Tracker = nextTracker,
                 PlayerPosition = playerPosition ?? prev.PlayerPosition,
+                PlayerPositionUpdatedUtc = playerPosition != null ? nowUtc : prev.PlayerPositionUpdatedUtc,
                 OcrUpdatedUtc = nextOcrUtc
+            };
+            Volatile.Write(ref _latest, next);
+        }
+    }
+
+    /// <summary>
+    /// 传送前后主动清空缓存的玩家坐标及其时间戳，避免进入黑雾区定位失败时误读旧地图坐标。
+    /// </summary>
+    public void ResetPlayerPosition()
+    {
+        lock (_mergeLock)
+        {
+            var next = _latest with
+            {
+                PlayerPosition = null,
+                PlayerPositionUpdatedUtc = null
             };
             Volatile.Write(ref _latest, next);
         }
