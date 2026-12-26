@@ -190,6 +190,14 @@ public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam
                     skillSession.CurrentStep = step + 1;
                     lastTier = tier;
 
+                    // 调 LLM 前 0-LLM 前台守卫：窗口失焦时静默等待，超时仍失焦则通知接管或安全暂停，杜绝空烧额度
+                    var pauseDecision = await SmartForegroundGuard.EnsureOperableOrPauseDecisionAsync(
+                        _runtime, profile, takeoverHub, step + 1, goal, TaskControl.Logger, token).ConfigureAwait(false);
+                    if (pauseDecision != null)
+                    {
+                        return (pauseDecision, "[FOREGROUND_GUARD] " + pauseDecision.Reason, null);
+                    }
+
                     GameObservation? obs = null;
                     try
                     {

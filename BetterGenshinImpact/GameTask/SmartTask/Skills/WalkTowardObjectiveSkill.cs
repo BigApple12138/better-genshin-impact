@@ -1191,16 +1191,22 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
     }
 
     /// <summary>
-    /// 将当前委托最近使用的传送点标记为地形受阻，并生成下一个未受阻候选传送点的切换提示。
+    /// 近距内（米）发生地形阻挡时不拉黑当前正确锚点，避免阳台/栏杆等微障碍把最近锚点误标不可用。
+    /// </summary>
+    private const double CloseRangeNoBlacklistMeters = 60.0;
+
+    /// <summary>
+    /// 将当前委托最近使用的传送点标记为地形受阻（近距正确锚点除外），并仅推荐距离合理的替代候选传送点。
     /// </summary>
     internal static string MarkCurrentTeleportBlockedAndBuildHint(
         SmartSkillSession session,
         double? initialDistance,
         double? lastDistance)
     {
-        // 地形受阻/多次攀爬/多次危险拦截时，无条件把最近使用的传送点记为受阻，
-        // 避免回退策略反复选回同一点造成传送↔行走死循环；距离 OCR 缺失不再作为豁免条件。
-        if (!string.IsNullOrWhiteSpace(session.LastTeleportId))
+        var currentDist = lastDistance ?? initialDistance;
+        var shouldBlacklist = currentDist == null || currentDist.Value > CloseRangeNoBlacklistMeters;
+
+        if (shouldBlacklist && !string.IsNullOrWhiteSpace(session.LastTeleportId))
         {
             session.FailedTeleportIds.Add(session.LastTeleportId);
             for (var i = 0; i < session.CandidateTeleports.Count; i++)
@@ -1212,13 +1218,24 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             }
         }
 
+        var maxRecommendDist = currentDist.HasValue
+            ? Math.Max(currentDist.Value + 80.0, 180.0)
+            : double.MaxValue;
         for (var i = 0; i < session.CandidateTeleports.Count; i++)
         {
             var candidate = session.CandidateTeleports[i];
-            if (!candidate.Failed)
+            // 跳过当前刚受阻的 LastTeleportId（即使近距未拉黑，也不要立刻原地建议传回同一点）
+            if (!candidate.Failed
+                && !string.Equals(candidate.Id, session.LastTeleportId, StringComparison.Ordinal)
+                && candidate.Distance <= maxRecommendDist)
             {
                 return $"建议改用 teleport_near_objective(candidate_index={candidate.Index}) 切换到候选传送点「{candidate.Name}」（位于目标{candidate.DirectionFromObjective}），或看小地图沿道路/桥梁绕行。";
             }
+        }
+
+        if (currentDist is <= CloseRangeNoBlacklistMeters)
+        {
+            return $"当前距目标仅约 {currentDist:0}m，附近已无更近的替代锚点，切勿传去远处锚点；请看截图用 move_character 绕开栏杆/墙体或沿楼梯/门口接近。";
         }
 
         return "请结合截图小地图的道路/桥梁/水面走向，使用 press_key 绕行或重新选择传送点。";

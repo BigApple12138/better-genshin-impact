@@ -220,6 +220,14 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
                     skillSession.CurrentStep = step + 1;
                     lastTier = tier;
 
+                    // 调 LLM 前 0-LLM 前台守卫：窗口失焦时静默等待，超时仍失焦则通知接管或安全暂停，杜绝空烧额度
+                    var pauseDecision = await SmartForegroundGuard.EnsureOperableOrPauseDecisionAsync(
+                        _runtime, profile, takeoverHub, step + 1, goal, TaskControl.Logger, token).ConfigureAwait(false);
+                    if (pauseDecision != null)
+                    {
+                        return (pauseDecision, "[FOREGROUND_GUARD] " + pauseDecision.Reason, null);
+                    }
+
                     // 观察当前游戏状态、解析阶段语义并检测左侧追踪阶段是否推进
                     GameObservation? obs = null;
                     var stageProgressed = false;
@@ -240,6 +248,10 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
                                         && !string.Equals(skillSession.ActiveStoryObjective, normalizedObjective, StringComparison.Ordinal))
                                     {
                                         stageProgressed = true;
+                                        // 真实进入新阶段/新章节时仅清空目标坐标与旧候选点，保留全局未激活锚点黑名单 FailedTeleportIds
+                                        skillSession.ObjectiveWorldPosition = null;
+                                        skillSession.CandidateTeleports.Clear();
+                                        skillSession.LastTeleportId = null;
                                     }
 
                                     skillSession.ActiveStoryObjective = normalizedObjective;

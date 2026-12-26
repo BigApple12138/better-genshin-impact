@@ -3,6 +3,7 @@ using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
 using BetterGenshinImpact.GameTask.SmartTask;
+using BetterGenshinImpact.GameTask.SmartTask.Skills;
 using BetterGenshinImpact.GuideRoute.Files;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.SmartTaskTests;
@@ -214,6 +215,30 @@ public sealed class StoryStageAndVideoCompilerTests
         Assert.False(result.Success);
         Assert.Contains("防卡死熔断", result.Message);
         Assert.Equal(4, result.Steps);
+    }
+
+    [Fact]
+    public void TeleportFallbackConsistency_And_CloseRangeNoBlacklist()
+    {
+        var fontainePlayer = new MapCoordinate(5492.6, 1440.9, "Teyvat");
+        var fontaineObj = new MapCoordinate(5035.5, 1628.9, "Teyvat");
+
+        // 跨国到纳塔 3398m 但旧坐标距离玩家仅 494m → 判定过期
+        Assert.False(TeleportNearObjectiveSkill.IsFallbackCoordinateConsistent(fontainePlayer, fontaineObj, 3398));
+        // 同图距离吻合 → 判定一致
+        Assert.True(TeleportNearObjectiveSkill.IsFallbackCoordinateConsistent(fontainePlayer, fontaineObj, 494));
+        // 近距（≤400m）放行
+        Assert.True(TeleportNearObjectiveSkill.IsFallbackCoordinateConsistent(fontainePlayer, fontaineObj, 120));
+
+        // 近距 48m 地形阻挡不应拉黑最近正确锚点，且不应推荐 266m 外的远距锚点
+        var session = new SmartSkillSession { LastTeleportId = "tp_near" };
+        session.CandidateTeleports.Add(new TeleportCandidateSummary(0, "tp_near", "蒙德城锚点", "蒙德", 0, 0, 37, "正西 37", false));
+        session.CandidateTeleports.Add(new TeleportCandidateSummary(1, "tp_far", "奔狼领锚点", "蒙德", 0, 0, 266, "正西 266", false));
+
+        var hint = WalkTowardObjectiveSkill.MarkCurrentTeleportBlockedAndBuildHint(session, 48, 48);
+        Assert.Empty(session.FailedTeleportIds);
+        Assert.DoesNotContain("奔狼领锚点", hint);
+        Assert.Contains("切勿传去远处锚点", hint);
     }
 
     [Fact]

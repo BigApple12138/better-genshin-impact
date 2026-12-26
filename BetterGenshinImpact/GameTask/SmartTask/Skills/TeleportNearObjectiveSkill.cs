@@ -256,6 +256,21 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 fallbackCoord = null;
             }
 
+            if (fallbackCoord != null && !IsFallbackCoordinateConsistent(session.LastPlayerPosition, fallbackCoord, initialDistance))
+            {
+                TaskControl.Logger.LogWarning(
+                    "智能任务：旧目标坐标 ({X:0.#}, {Y:0.#}) 与当前追踪距离 {Dist:0}m 严重不符，判定已过期并放弃复用",
+                    fallbackCoord.X, fallbackCoord.Y, initialDistance);
+                session.ObjectiveWorldPosition = null;
+                session.CandidateTeleports.Clear();
+                fallbackCoord = null;
+                if (initialDistance is > 400)
+                {
+                    return new SmartToolResult(false, "teleport_failed",
+                        $"目标位于较远或未解锁黑雾区（距离约 {initialDistance:0}m），大地图特征点暂无法定位；请按 M 打开大地图缩小视野，手动点击目标附近最近的已解锁蓝色锚点传送。");
+                }
+            }
+
             if (fallbackCoord != null)
             {
                 var fallbackPos = new Point2f((float)fallbackCoord.X, (float)fallbackCoord.Y);
@@ -446,6 +461,37 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         }
 
         return points.Take(maxCount).ToList();
+    }
+
+    /// <summary>
+    /// 校验兜底复用的旧目标坐标是否与当前追踪距离一致，防止跨章节/跨国后仍把玩家传回上一章的旧锚点。
+    /// </summary>
+    internal static bool IsFallbackCoordinateConsistent(
+        MapCoordinate? playerPos,
+        MapCoordinate? fallbackObjective,
+        double? trackerDistanceMeters)
+    {
+        if (playerPos == null || fallbackObjective == null || trackerDistanceMeters is not >= 250)
+        {
+            return true;
+        }
+
+        if (!string.Equals(playerPos.MapName, fallbackObjective.MapName, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var dx = fallbackObjective.X - playerPos.X;
+        var dy = fallbackObjective.Y - playerPos.Y;
+        var coordDist = Math.Sqrt(dx * dx + dy * dy);
+        // 避免使用玩家自身坐标做兜底时误判过期
+        if (coordDist < 1.0)
+        {
+            return true;
+        }
+
+        var tolerance = Math.Max(150.0, trackerDistanceMeters.Value * 0.35);
+        return Math.Abs(coordDist - trackerDistanceMeters.Value) <= tolerance;
     }
 
     private static bool IsDomainTeleportType(string? type)

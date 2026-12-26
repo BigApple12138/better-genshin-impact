@@ -229,6 +229,12 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
             // 决策回调：仅在循环预算内调用；截取当前画面通过多轮长会话发给 LLM，解析失败或请求失败返回 null 决策走回退
             async Task<(SmartDecision? Decision, string? RawReply)> DecideAsync(GameObservation observation)
             {
+                // 调 LLM 前 0-LLM 前台守卫（仅实际操控游戏时生效）
+                if (!planOnly && !await SmartForegroundGuard.WaitUntilOperableAsync(_runtime, TaskControl.Logger, ct).ConfigureAwait(false))
+                {
+                    return (null, "[FOREGROUND_GUARD] 游戏窗口持续不在前台，跳过本轮 LLM 调用");
+                }
+
                 // a. 开启截图时截取当前画面并压缩为 JPEG（普通异常时降级为纯文本观察，取消与停止向上抛出）
                 byte[]? jpeg = null;
                 if (sendScreenshots)
