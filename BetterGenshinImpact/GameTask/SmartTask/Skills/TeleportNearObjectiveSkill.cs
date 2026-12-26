@@ -332,16 +332,30 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 }
             }
 
-            // 4. 兜底回退：无法识别大地图坐标时，沿用屏幕中心最近传送点图标点击
+            // 4. 兜底回退：无法识别大地图坐标时（如未解锁黑雾区），优先筛选已解锁蓝色传送锚点，并优先选离金色/蓝色任务标最近的蓝锚点
             using (var mapCapture = runtime.CaptureToRectArea())
             {
                 var icons = MatchTemplateHelper.MatchMultiPicForOnePic(
                     mapCapture.CacheGreyMat,
                     QuickTeleportAssets.Get(mapCapture).MapChooseIconGreyMatList);
-                var nearest = SelectNearestIcon(icons, mapCapture.Width, mapCapture.Height);
+                var blueIcons = FilterUnlockedBlueWaypoints(mapCapture.SrcMat, icons);
+                var candidateIcons = blueIcons.Count > 0 ? blueIcons : icons;
+                var markerAnchor = QuestMarkerDetector.DetectPixelCenter(
+                    mapCapture.SrcMat,
+                    ignoreCharacterBodyMask: true,
+                    mode: session.MarkerMode);
+                var nearest = SelectNearestIcon(candidateIcons, mapCapture.Width, mapCapture.Height, markerAnchor);
                 if (nearest == null)
                 {
                     return new SmartToolResult(false, "teleport_failed", "地图上未找到可用的传送点图标");
+                }
+
+                if (blueIcons.Count > 0)
+                {
+                    TaskControl.Logger.LogInformation(
+                        "智能任务：黑雾区兜底识别到 {BlueCount}/{TotalCount} 个已解锁蓝锚点，已按任务标/中心优先选择最近锚点",
+                        blueIcons.Count,
+                        icons.Count);
                 }
 
                 using var iconRa = mapCapture.Derive(nearest.Value);
@@ -884,7 +898,76 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
     /// <summary>
     /// 从匹配到的传送点图标中选出中心离画面中心最近的一个（兜底策略）。
     /// </summary>
-    public static Rect? SelectNearestIcon(IReadOnlyList<Rect> icons, int frameWidth, int frameHeight)
+    /// <summary>
+    /// 判断大地图上的传送点图标是否为已解锁的蓝色锚点/神像（排除灰色未激活点）。
+    /// </summary>
+    /// <param name="bgr">大地图 BGR 截图。</param>
+    /// <param name="rect">模板匹配得到的图标外接矩形。</param>
+    /// <returns>包含足够鲜明蓝/青芯像素时返回 true。</returns>
+    internal static bool IsUnlockedBlueWaypointIcon(Mat bgr, Rect rect)
+    {
+        if (bgr == null || bgr.Empty() || rect.Width <= 0 || rect.Height <= 0)
+        {
+            return false;
+        }
+
+        // 仅取图标本身与图像相交的核心矩形（不再外扩以免把水域/雪山底色计入蓝芯）
+        var x = Math.Max(0, rect.X);
+        var y = Math.Max(0, rect.Y);
+        var right = Math.Min(bgr.Cols, rect.X + rect.Width);
+        var bottom = Math.Min(bgr.Rows, rect.Y + rect.Height);
+        var width = right - x;
+        var height = bottom - y;
+        if (width < 8 || height < 8)
+        {
+            return false;
+        }
+
+        var roiRect = new Rect(x, y, width, height);
+        var roiArea = roiRect.Width * roiRect.Height;
+
+        using var roiBgr = new Mat(bgr, roiRect);
+        using var roiHsv = new Mat();
+        using var blueMask = new Mat();
+        Cv2.CvtColor(roiBgr, roiHsv, ColorConversionCodes.BGR2HSV);
+        Cv2.InRange(roiHsv, new Scalar(90, 90, 140), new Scalar(120, 255, 255), blueMask);
+
+        var bluePixels = Cv2.CountNonZero(blueMask);
+        var threshold = Math.Max(10, (int)Math.Ceiling(roiArea * 0.04));
+        return bluePixels >= threshold;
+    }
+
+    /// <summary>
+    /// 从大地图匹配到的传送点图标中筛选出已解锁的蓝色锚点/神像。
+    /// </summary>
+    /// <param name="bgr">大地图 BGR 截图。</param>
+    /// <param name="icons">全部匹配到的传送点矩形。</param>
+    /// <returns>仅包含已解锁蓝锚点的列表。</returns>
+    internal static List<Rect> FilterUnlockedBlueWaypoints(Mat bgr, IReadOnlyList<Rect> icons)
+    {
+        ArgumentNullException.ThrowIfNull(icons);
+        var result = new List<Rect>();
+        if (bgr == null || bgr.Empty() || icons.Count == 0)
+        {
+            return result;
+        }
+
+        foreach (var icon in icons)
+        {
+            if (IsUnlockedBlueWaypointIcon(bgr, icon))
+            {
+                result.Add(icon);
+            }
+        }
+
+        return result;
+    }
+
+    public static Rect? SelectNearestIcon(
+        IReadOnlyList<Rect> icons,
+        int frameWidth,
+        int frameHeight,
+        Point? anchor = null)
     {
         ArgumentNullException.ThrowIfNull(icons);
         if (icons.Count == 0)
@@ -892,8 +975,8 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             return null;
         }
 
-        var centerX = frameWidth / 2.0;
-        var centerY = frameHeight / 2.0;
+        var centerX = anchor?.X ?? (frameWidth / 2.0);
+        var centerY = anchor?.Y ?? (frameHeight / 2.0);
         var minDistanceSquared = double.MaxValue;
         Rect? nearest = null;
 

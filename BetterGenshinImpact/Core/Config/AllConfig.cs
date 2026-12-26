@@ -1,5 +1,6 @@
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoCrystalFly;
+using BetterGenshinImpact.GameTask.AutoMapUnlock;
 using BetterGenshinImpact.GameTask.AutoDomain;
 using BetterGenshinImpact.GameTask.AutoBoss;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
@@ -148,6 +149,11 @@ public partial class AllConfig : ObservableObject
     /// 自动采晶蝶配置（库存门控、路线优先排序与安全极速拾取）。
     /// </summary>
     public AutoCrystalFlyConfig AutoCrystalFlyConfig { get; set; } = new();
+
+    /// <summary>
+    /// 自动开图与探索配置（优先点亮七天神像、解锁锚点、沿途开箱与衔接主线）。
+    /// </summary>
+    public AutoMapUnlockConfig AutoMapUnlockConfig { get; set; } = new();
 
     /// <summary>
     ///     自动钓鱼配置

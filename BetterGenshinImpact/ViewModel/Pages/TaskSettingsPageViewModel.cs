@@ -8,6 +8,7 @@ using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboRun;
 using BetterGenshinImpact.GameTask.AutoBoss;
 using BetterGenshinImpact.GameTask.AutoCrystalFly;
+using BetterGenshinImpact.GameTask.AutoMapUnlock;
 using BetterGenshinImpact.GameTask.AutoDomain;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.AutoFishing;
@@ -1057,6 +1058,36 @@ public partial class TaskSettingsPageViewModel : ViewModel
         {
             _logger.LogWarning(e, "打开自动采晶蝶路线目录失败");
             UIDispatcherHelper.Invoke(() => Toast.Warning($"打开路线目录失败：{e.Message}"));
+        }
+    }
+
+    /// <summary>自动开图与探索可选的目标大区列表。</summary>
+    public IReadOnlyList<string> MapUnlockRegions => MapUnlockPlanner.SupportedRegions;
+
+    /// <summary>确认后清空自动开图已解锁进度记录（用于重新开图或切换账号）。</summary>
+    [RelayCommand]
+    private async Task OnResetMapUnlockProgressAsync()
+    {
+        var confirmed = await ThemedMessageBox.ShowAsync(
+            "确定要清空已记录的七天神像和传送锚点解锁进度吗？下次开图将重新遍历所选大区点位。",
+            "清空开图进度",
+            MessageBoxButton.YesNo,
+            ThemedMessageBox.MessageBoxIcon.Warning,
+            MessageBoxResult.No);
+        if (confirmed != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        try
+        {
+            MapUnlockProgressStore.Clear();
+            Toast.Success("已清空自动开图进度记录");
+        }
+        catch (Exception e)
+        {
+            _logger.LogWarning(e, "清空自动开图进度记录失败");
+            Toast.Warning($"清空开图进度失败：{e.Message}");
         }
     }
 

@@ -28,6 +28,7 @@ using BetterGenshinImpact.GameTask.ResinPlan.Calendar;
 using BetterGenshinImpact.GameTask.QuestVoice;
 using BetterGenshinImpact.GameTask.QuestVoice.Features.Diagnostics;
 using BetterGenshinImpact.GameTask.QuestVoice.Features.Routing;
+using BetterGenshinImpact.GameTask.AutoMapUnlock;
 using BetterGenshinImpact.GameTask.MapMask.Track;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.Runtime.Win32;
@@ -265,6 +266,7 @@ public partial class App : Application
                 services.AddSingleton<IStorageAreaProvider, InferenceCacheStorageAreaProvider>();
                 services.AddSingleton<IStorageAreaProvider, AppStorageAreaProvider>();
                 services.AddSingleton<IStorageAreaProvider, MapTrackStorageAreaProvider>();
+                services.AddSingleton<IStorageAreaProvider, MapUnlockStorageAreaProvider>();
                 // WebView2：环境入口是创建环境的唯一位置，同时登记软件内网页的 Profile；云原神实例的缓存由实例存储登记
                 services.AddSingleton(sp => new WebViewEnvironmentProvider(
                     instanceContext.InstanceName, sp.GetRequiredService<ILogger<WebViewEnvironmentProvider>>()));

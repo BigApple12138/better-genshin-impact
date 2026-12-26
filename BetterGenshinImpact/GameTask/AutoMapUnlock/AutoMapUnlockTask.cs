@@ -1,0 +1,411 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Script.Dependence.Model.TimerConfig;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
+using BetterGenshinImpact.GameTask.AutoTrackPath;
+using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Common.Element.Assets;
+using BetterGenshinImpact.GameTask.Common.Exceptions;
+using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
+using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.GameTask.SmartTask;
+using BetterGenshinImpact.GameTask.SmartTask.Skills;
+using BetterGenshinImpact.GameTask.SoloTask;
+using BetterGenshinImpact.Service.Notification;
+using BetterGenshinImpact.Service.Notification.Model.Enum;
+using Microsoft.Extensions.Logging;
+using Newtonsoft.Json.Linq;
+
+namespace BetterGenshinImpact.GameTask.AutoMapUnlock;
+
+/// <summary>
+/// 自动开图与探索独立任务：
+/// 按大区先点亮七天神像揭开黑雾、再按最近邻解锁传送锚点，沿途顺手开箱打怪，
+/// 全部完成后可自动衔接 <see cref="SmartStoryQuestTask"/> 推进主线剧情。
+/// </summary>
+[SoloTaskInfo(TaskId, "自动开图与探索",
+    Description = "按大区自动点亮七天神像与传送锚点（优先神像解黑雾），沿途见到宝箱自动开箱打怪，完成后可自动衔接智能主线",
+    Group = "采集与生活", Order = 345)]
+public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
+{
+    /// <summary>
+    /// 稳定任务标识。
+    /// </summary>
+    public const string TaskId = "auto_map_unlock";
+
+    private const int MaxStepsPerTarget = 28;
+    private const int MaxAnchorFailoverAttempts = 3;
+
+    private readonly GameRuntime _runtime;
+    private readonly AllConfig _config;
+
+    /// <summary>
+    /// 创建自动开图与探索任务。
+    /// </summary>
+    public AutoMapUnlockTask(GameRuntime runtime, AllConfig config)
+    {
+        _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
+        _config = config ?? throw new ArgumentNullException(nameof(config));
+    }
+
+    /// <inheritdoc />
+    public async Task<SoloTaskResult<NoData>> RunAsync(AutoMapUnlockParam param, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var cfg = _config.AutoMapUnlockConfig ?? new AutoMapUnlockConfig();
+        var targetRegion = string.IsNullOrWhiteSpace(param?.TargetRegion) ? cfg.TargetRegion : param!.TargetRegion!;
+        var unlockStatuesFirst = param?.UnlockStatuesFirst ?? cfg.UnlockStatuesFirst;
+        var includeWaypoints = param?.IncludeWaypoints ?? cfg.IncludeWaypoints;
+        var openChestsAlongWay = param?.OpenChestsAlongWay ?? cfg.OpenChestsAlongWay;
+        var continueMainStory = param?.ContinueMainStoryAfterUnlock ?? cfg.ContinueMainStoryAfterUnlock;
+        var maxTargets = Math.Clamp(param?.MaxTargetsPerRun ?? cfg.MaxTargetsPerRun, 1, 150);
+        var maxMinutesPerTarget = Math.Clamp(param?.MaxMinutesPerTarget ?? cfg.MaxMinutesPerTarget, 1, 10);
+
+        var smartConfig = _config.SmartTaskConfig;
+        var plannerModel = SmartLlmClient.ResolveModelName(_config, SmartModelTier.Planner);
+        var configError = SmartLlmClient.ValidateConfiguration(_config, plannerModel);
+        if (configError != null)
+        {
+            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, $"LLM 配置不可用：{configError}");
+        }
+
+        // 1. 从全量 tp.json 规划本轮待解锁点位（区分“该区域无点位配置”与“已全部解锁”）
+        if (!MapLazyAssets.Get().ScenesDic.TryGetValue(nameof(MapTypes.Teyvat), out var teyvatScene)
+            || teyvatScene.Points == null)
+        {
+            return SoloTaskResult.Failed("map_data_missing", "未找到提瓦特传送点数据（tp.json），无法执行自动开图。");
+        }
+
+        var completedIds = MapUnlockProgressStore.LoadUnlockedIds(logger: TaskControl.Logger);
+        var allRegionTargets = MapUnlockPlanner.BuildTargets(
+            teyvatScene.Points,
+            targetRegion,
+            unlockStatuesFirst,
+            includeWaypoints,
+            completedIds: null);
+        if (allRegionTargets.Count == 0)
+        {
+            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter,
+                $"传送点数据中未找到区域「{targetRegion}」的可用神像/锚点，请检查大区选择。");
+        }
+
+        var pendingTargets = MapUnlockPlanner.BuildTargets(
+            teyvatScene.Points,
+            targetRegion,
+            unlockStatuesFirst,
+            includeWaypoints,
+            completedIds);
+        var targets = pendingTargets.Take(maxTargets).ToList();
+
+        if (targets.Count == 0 && !continueMainStory)
+        {
+            return SoloTaskResult.Success($"区域「{targetRegion}」的已选点位已全部记录为解锁完成。");
+        }
+
+        var timeout = TimeSpan.FromSeconds(Math.Clamp(smartConfig.LlmTimeoutSeconds, 5, 120));
+        var skillSession = new SmartSkillSession
+        {
+            MarkerMode = QuestMarkerMode.All,
+            UseCommissionPathMatcher = false
+        };
+
+        var skills = new Dictionary<string, ISmartSkill>(StringComparer.Ordinal)
+        {
+            ["walk_to_coordinate"] = new WalkToCoordinateSkill(),
+            ["move_character"] = new MoveCharacterSkill(),
+            ["interact"] = new InteractSkill(),
+            ["auto_fight"] = new AutoFightSkill(),
+            ["auto_dialogue"] = new AutoDialogueSkill(),
+            ["wait"] = new WaitSkill(),
+            ["press_key"] = new PressKeySkill(),
+            ["click_point"] = new ClickPointSkill(),
+            ["return_main_ui"] = new ReturnMainUiSkill(),
+            ["ocr_screen"] = new OcrScreenSkill()
+        };
+        if (smartConfig.EnableHumanTakeover)
+        {
+            skills["request_human_takeover"] = new RequestHumanTakeoverSkill(SmartHumanTakeoverHub.Shared);
+        }
+
+        var allowedTools = skills.Keys
+            .Concat([SmartAgentToolkit.ToolUpdatePlan, SmartAgentRuntime.ToolFinishTask])
+            .ToHashSet(StringComparer.Ordinal);
+        var systemPrompt = MapUnlockPlanner.BuildSystemPrompt(skills.Values, openChestsAlongWay, smartConfig.EnableHumanTakeover);
+
+        IDisposable? autoPickLease = null;
+        IDisposable? autoEatLease = null;
+        LivePerceptionBus? perceptionBus = null;
+        var unlockedCount = 0;
+        var skippedCount = 0;
+        var stoppedForFocus = false;
+        var unactivatedAnchorIds = new HashSet<string>(StringComparer.Ordinal);
+
+        try
+        {
+            // 挂载精准滚轮自动拾取与自动吃药
+            try
+            {
+                autoPickLease = TaskTriggerDispatcher.Instance().AddTrigger(
+                    "AutoPick",
+                    new AutoPickExternalConfig { ScrollPick = true });
+            }
+            catch (Exception e)
+            {
+                TaskControl.Logger.LogWarning(e, "自动开图：启用自动拾取租约失败");
+            }
+
+            if (smartConfig.EnableAutoEatInSmartTask)
+            {
+                try { autoEatLease = TaskTriggerDispatcher.Instance().AddTrigger("AutoEat"); }
+                catch (Exception e) { TaskControl.Logger.LogWarning(e, "自动开图：启用自动吃药租约失败"); }
+            }
+
+            perceptionBus = new LivePerceptionBus(_runtime, _config, skillSession, TaskControl.Logger);
+            skillSession.PerceptionBus = perceptionBus;
+            perceptionBus.Start(ct);
+
+            var observer = new GameObserver(_runtime, _config, new TrackerReader());
+            TaskControl.Logger.LogInformation(
+                "自动开图与探索启动：区域「{Region}」，待处理 {Count} 个点位（神像优先={StatuesFirst}，开锚点={Waypoints}，沿途开箱={Chest}，完成后推主线={Story}）",
+                targetRegion, targets.Count, unlockStatuesFirst, includeWaypoints, openChestsAlongWay, continueMainStory);
+
+            for (var idx = 0; idx < targets.Count; idx++)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                if (!await SmartForegroundGuard.WaitUntilOperableAsync(_runtime, TaskControl.Logger, ct).ConfigureAwait(false))
+                {
+                    stoppedForFocus = true;
+                    TaskControl.Logger.LogWarning("自动开图：游戏窗口持续不在前台或已关闭，停止后续开图点位");
+                    break;
+                }
+
+                var target = targets[idx];
+                TaskControl.Logger.LogInformation(
+                    "自动开图：[{Index}/{Total}] 前往{Kind}「{Name}」({X:0.#}, {Y:0.#})",
+                    idx + 1, targets.Count, target.IsStatue ? "七天神像" : "传送锚点", target.Name, target.X, target.Y);
+
+                // 先尝试传送到离目标最近的已解锁锚点（自动跳过未激活点，全失败则从原地出发）
+                await TryTeleportNearTargetAsync(target, unactivatedAnchorIds, ct).ConfigureAwait(false);
+
+                skillSession.ObjectiveWorldPosition = new MapCoordinate(target.X, target.Y, nameof(MapTypes.Teyvat));
+                skillSession.LastTool = null;
+                SmartToolResult? lastResult = null;
+                var goal = $"解锁「{target.Country}」{(target.IsStatue ? "七天神像" : "传送锚点")}：{target.Name}（目标坐标 {target.X:0.#}, {target.Y:0.#}）";
+                var profile = new SmartAgentProfile(
+                    ProfileId: $"{TaskId}_{target.Id}",
+                    Goal: goal,
+                    SystemPrompt: systemPrompt,
+                    AllowedTools: allowedTools,
+                    MaxSteps: MaxStepsPerTarget,
+                    MaxMinutes: maxMinutesPerTarget,
+                    MaxConsecutiveFailures: 5,
+                    MaxStepsWithoutProgress: 12,
+                    EnableDualModelRouting: false,
+                    EnableHumanTakeover: smartConfig.EnableHumanTakeover,
+                    HumanTakeoverTimeoutMinutes: smartConfig.HumanTakeoverTimeoutMinutes,
+                    HumanTakeoverTimeoutAction: SmartTaskConfig.ResolveTakeoverTimeoutAction(smartConfig.HumanTakeoverTimeoutAction));
+
+                using var session = SmartLlmClient.CreateSession(
+                    _config, plannerModel, systemPrompt, TaskControl.Logger, maxHistoryTurns: 14, enableSemanticCompaction: false);
+                var startedAt = DateTime.Now;
+                var llmCalls = 0;
+
+                var runtimeLoop = new SmartAgentRuntime(profile, TaskControl.Logger, SmartHumanTakeoverHub.Shared);
+                var runResult = await runtimeLoop.RunAsync(
+                    decide: async (step, prompt, _, token) =>
+                    {
+                        skillSession.CurrentStep = step + 1;
+                        var pause = await SmartForegroundGuard.EnsureOperableOrPauseDecisionAsync(
+                            _runtime, profile, SmartHumanTakeoverHub.Shared, step + 1, goal, TaskControl.Logger, token)
+                            .ConfigureAwait(false);
+                        if (pause != null)
+                        {
+                            stoppedForFocus = true;
+                            return (pause, "[FOREGROUND_GUARD] " + pause.Reason, null);
+                        }
+
+                        // 过场与对话 0-LLM 快反射
+                        using (var snap = _runtime.CaptureToRectArea())
+                        {
+                            if (Bv.IsInTalkUi(snap))
+                            {
+                                return (new SmartDecision("auto_dialogue", new JObject { ["seconds"] = 30 }, "对话快反射"), "[REFLEX] talk", null);
+                            }
+                        }
+
+                        GameObservation? obs = null;
+                        try { obs = observer.Observe(skillSession, lastResult, step, llmCalls, startedAt, token); }
+                        catch (Exception ex) when (ex is not NormalEndException and not OperationCanceledException)
+                        {
+                            TaskControl.Logger.LogDebug(ex, "自动开图：单步观察失败");
+                        }
+
+                        byte[]? jpeg = null;
+                        if (smartConfig.SendScreenshots)
+                        {
+                            using var frame = _runtime.CaptureToRectArea();
+                            jpeg = SmartScreenshot.ToJpeg(frame);
+                        }
+
+                        var sb = new StringBuilder(prompt).AppendLine();
+                        sb.AppendLine($"【目标点位】{(target.IsStatue ? "七天神像" : "传送锚点")}「{target.Name}」({target.X:0.#}, {target.Y:0.#})");
+                        if (obs?.PlayerPosition != null)
+                        {
+                            var dist = Math.Sqrt(
+                                (target.X - obs.PlayerPosition.X) * (target.X - obs.PlayerPosition.X)
+                                + (target.Y - obs.PlayerPosition.Y) * (target.Y - obs.PlayerPosition.Y));
+                            sb.AppendLine($"【当前位置】({obs.PlayerPosition.X:0.#}, {obs.PlayerPosition.Y:0.#})[{obs.PlayerPosition.MapName}]，距目标约 {dist:0.#}m");
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(obs?.RelativeDirectionToObjective))
+                        {
+                            sb.AppendLine($"【目标相对镜头方向】{obs.RelativeDirectionToObjective}");
+                        }
+
+                        llmCalls++;
+                        var llmRes = await session.AskAsync(sb.ToString(), jpeg, timeout, token).ConfigureAwait(false);
+                        if (llmRes.Error != null)
+                        {
+                            return (null, llmRes.Reply, llmRes.Error);
+                        }
+
+                        var decision = SmartDecisionParser.Parse(llmRes.Reply, allowedTools);
+                        return decision != null
+                            ? (decision, llmRes.Reply, null)
+                            : (null, llmRes.Reply, "模型输出不是合法的 JSON 决策");
+                    },
+                    execute: async (decision, token) =>
+                    {
+                        if (!skills.TryGetValue(decision.Tool, out var skill))
+                        {
+                            return new SmartToolResult(false, "unknown_tool", $"未注册技能：{decision.Tool}");
+                        }
+
+                        var revive = await SmartSurvivalHelper.TryRecoverIfDefeatedAsync(_runtime, _config, skillSession, token)
+                            .ConfigureAwait(false);
+                        if (revive != null)
+                        {
+                            lastResult = revive;
+                            return revive;
+                        }
+
+                        skillSession.LastTool = decision.Tool;
+                        var res = await skill.ExecuteAsync(_runtime, _config, skillSession, decision.Args, token)
+                            .ConfigureAwait(false);
+                        lastResult = res;
+                        return res;
+                    },
+                    log: null,
+                    ct: ct).ConfigureAwait(false);
+
+                if (stoppedForFocus)
+                {
+                    break;
+                }
+
+                if (runResult.Success)
+                {
+                    unlockedCount++;
+                    MapUnlockProgressStore.MarkUnlocked(target.Id, logger: TaskControl.Logger);
+                    TaskControl.Logger.LogInformation("自动开图：已完成「{Name}」（累计成功 {Unlocked}，跳过 {Skipped}）",
+                        target.Name, unlockedCount, skippedCount);
+                }
+                else
+                {
+                    skippedCount++;
+                    TaskControl.Logger.LogWarning("自动开图：跳过「{Name}」：{Reason}", target.Name, runResult.Message);
+                }
+            }
+        }
+        finally
+        {
+            skillSession.PerceptionBus = null;
+            if (perceptionBus != null)
+            {
+                await perceptionBus.DisposeAsync().ConfigureAwait(false);
+            }
+
+            autoEatLease?.Dispose();
+            autoPickLease?.Dispose();
+        }
+
+        if (stoppedForFocus)
+        {
+            return SoloTaskResult.Partial("map_unlock_paused",
+                $"游戏窗口失焦或已关闭，自动开图已安全暂停（已解锁 {unlockedCount} 个，跳过 {skippedCount} 个）。");
+        }
+
+        var unlockSummary = $"自动开图完成：区域「{targetRegion}」已解锁 {unlockedCount}/{targets.Count} 个，跳过 {skippedCount} 个。";
+        if (continueMainStory && !ct.IsCancellationRequested)
+        {
+            TaskControl.Logger.LogInformation("自动开图：{Summary} 即将自动衔接智能主线/世界任务", unlockSummary);
+            Notify.Event(NotificationEvent.SmartTaskStart).Success($"{unlockSummary} 开始推进主线");
+            var storyRes = await new SmartStoryQuestTask(_runtime, _config)
+                .RunAsync(new SmartStoryQuestParam(), ct)
+                .ConfigureAwait(false);
+            var combined = $"{unlockSummary} 主线结果：{storyRes.Message}";
+            return storyRes.Kind == SoloTaskResultKind.Succeeded
+                ? SoloTaskResult.Success(combined)
+                : SoloTaskResult.Partial("map_unlock_story_partial", combined);
+        }
+
+        return unlockedCount > 0 || targets.Count == 0
+            ? SoloTaskResult.Success(unlockSummary)
+            : SoloTaskResult.Partial("map_unlock_partial", unlockSummary);
+    }
+
+    private async Task TryTeleportNearTargetAsync(
+        MapUnlockTarget target,
+        HashSet<string> unactivatedAnchorIds,
+        CancellationToken ct)
+    {
+        try
+        {
+            var tpTask = new TpTask(_runtime, _config, ct);
+            var nearest = tpTask.GetNearestNTpPoints(target.X, target.Y, nameof(MapTypes.Teyvat), 12)
+                .Where(p => !string.Equals(p.Id, target.Id, StringComparison.Ordinal)
+                            && !unactivatedAnchorIds.Contains(p.Id)
+                            && (p.Type == "Goddess" || p.Type == "TeleportWaypoint"))
+                .Take(MaxAnchorFailoverAttempts)
+                .ToList();
+
+            foreach (var anchor in nearest)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    await tpTask.Tp(anchor.X, anchor.Y, nameof(MapTypes.Teyvat)).ConfigureAwait(false);
+                    return;
+                }
+                catch (TpPointNotActivate)
+                {
+                    unactivatedAnchorIds.Add(anchor.Id);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (ex is not NormalEndException)
+                {
+                    TaskControl.Logger.LogDebug(ex, "自动开图：候选锚点 {Name} 传送失败，尝试下一个", anchor.Name);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception e) when (e is not NormalEndException)
+        {
+            TaskControl.Logger.LogDebug(e, "自动开图：传送至目标附近失败，改从当前位置出发");
+        }
+    }
+}
