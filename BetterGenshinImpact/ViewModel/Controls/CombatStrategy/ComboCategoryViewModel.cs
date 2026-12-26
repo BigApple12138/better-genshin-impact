@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using BetterGenshinImpact.GameTask.AutoCombo;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboRun;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.AutoFight.Strategy;
@@ -21,12 +22,27 @@ public partial class ComboCategoryViewModel : StrategyCategoryViewModel
     /// <summary>创建自动连招类别。</summary>
     public ComboCategoryViewModel(Action<CombatStrategyRef> select) : base(CombatStrategyKind.Combo, AutoFightParam.ComboStrategyName) => _select = select;
 
-    /// <summary>每次打开时读取最新建树会话。</summary>
+    /// <summary>每次打开时读取最新建树会话，若内存为空则检查本地持久化缓存。</summary>
     public void Refresh()
     {
         var session = AutoComboRuntime.Session;
-        IsTreeBuilt = session != null;
-        StatusText = session == null ? "⚠ 尚未建树，请先运行一次“自动连招建树”。" : "已建树：" + string.Join(" · ", session.Avatars.Select(a => a.Name));
+        if (session != null)
+        {
+            IsTreeBuilt = true;
+            StatusText = "已建树：" + string.Join(" · ", session.Avatars.Select(a => a.Name));
+            return;
+        }
+
+        var cachedTeams = AutoComboCacheStore.ListCachedTeamDisplayNames();
+        if (cachedTeams.Count > 0)
+        {
+            IsTreeBuilt = true;
+            StatusText = "已缓存队伍：" + string.Join(" / ", cachedTeams) + "（匹配当前队伍时自动加载，否则自动建树）";
+            return;
+        }
+
+        IsTreeBuilt = false;
+        StatusText = "⚠ 尚未建树，运行时将自动调用 LLM 建树并缓存到本地。";
     }
 
     /// <summary>使用自动连招，实际运行时由工厂检查建树状态。</summary>

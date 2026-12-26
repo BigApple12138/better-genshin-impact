@@ -129,6 +129,7 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
             var existing = AutoComboRuntime.Session;
             if (existing != null && existing.Avatars.Select(a => a.Name).SequenceEqual(avatarNames, StringComparer.Ordinal))
             {
+                logger.LogInformation("自动连招：命中当前内存连招会话，跳过 LLM 建树");
                 return existing;
             }
 
@@ -158,6 +159,7 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
         var existing = AutoComboRuntime.Session;
         if (existing != null && existing.Avatars.Select(a => a.Name).SequenceEqual(avatars.Select(a => a.Name), StringComparer.Ordinal))
         {
+            logger.LogInformation("自动连招：命中当前内存连招会话，跳过 LLM 建树");
             return existing;
         }
 

@@ -860,22 +860,15 @@ public partial class TaskSettingsPageViewModel : ViewModel
             return;
         }
 
-        // 预检查：未建树时提示用户且不启动任务
-        if (AutoComboRuntime.Session == null)
-        {
-            UIDispatcherHelper.Invoke(() => { Toast.Warning("尚未构建行为树，请先运行一次自动连招任务完成建树"); });
-            return;
-        }
-
         _autoComboRunRunning = true;
         _autoComboRunPaused = false;
         SwitchAutoComboRunButtonText = "暂停";
         try
         {
-            // 消费最近一次建树任务暂存的会话；独立运行需显式开启自带战斗结束检测（AutoFightParam 默认关闭）
-            var session = AutoComboRuntime.Session!;
+            // 统一传 null 会话，由 AutoComboRunTask 自动复用同队内存会话、从 User\AutoComboCache 加载本地缓存或按需建树；
+            // 独立运行需显式开启自带战斗结束检测（AutoFightParam 默认关闭）
             await new TaskRunner()
-                .RunSoloTaskAsync(rt => new AutoComboRunTask(rt, Config, session),
+                .RunSoloTaskAsync(rt => new AutoComboRunTask(rt, Config, null),
                     new AutoFightParam { FightFinishDetectEnabled = true });
         }
         finally

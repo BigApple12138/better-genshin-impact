@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Recorder;
 using BetterGenshinImpact.Core.Script;
+using BetterGenshinImpact.GameTask.AutoCombo;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboRun;
 using BetterGenshinImpact.GameTask.AutoFight.Strategy;
 using BetterGenshinImpact.View.Pages;
@@ -76,9 +77,9 @@ public partial class CombatStrategyPickerViewModel : ObservableObject
     };
     /// <summary>是否为自动模式，用描边标签显示。</summary>
     public bool IsAutomatic => Current?.Kind is null or CombatStrategyKind.AutoSelect or CombatStrategyKind.Combo;
-    /// <summary>当前值失效、不被入口支持或连招未建树。</summary>
+    /// <summary>当前值失效、不被入口支持，或自动连招既无内存会话也无本地缓存。</summary>
     public bool HasWarning => Current is { } current && (!current.Exists || (AllowedKinds & current.Kind) == 0
-        || current.Kind == CombatStrategyKind.Combo && AutoComboRuntime.Session == null);
+        || current.Kind == CombatStrategyKind.Combo && AutoComboRuntime.Session == null && !AutoComboCacheStore.HasAnyValidCache());
     /// <summary>当前失效值的固定警告，连招建树警告在对应类别显示。</summary>
     public string CurrentWarning => Current is { Exists: false } ? $"当前值不存在：{_value}" : Current is { } current && (AllowedKinds & current.Kind) == 0
         ? $"当前入口不支持此策略：{_value}" : "";

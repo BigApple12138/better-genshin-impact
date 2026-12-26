@@ -347,7 +347,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
             if (string.IsNullOrEmpty(_taskParam.Combat.PartyName))
             {
                 var avatars = await AutoComboBuildTask.EnsureMainUiAndRecognizeTeamAsync(_runtime, _allConfig, Logger, ct);
-                Logger.LogInformation("自动秘境：识别队伍：{Avatars}，后台启动 LLM 建树", string.Join("、", avatars.Select(a => a.Name)));
+                Logger.LogInformation("自动秘境：识别队伍：{Avatars}，后台准备自动连招行为树（优先加载本地缓存）", string.Join("、", avatars.Select(a => a.Name)));
 
                 _comboBuildCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 _comboBuildTask = AutoComboBuildTask.BuildOrLoadComboAsync(avatars, _allConfig, Logger, _comboBuildCts.Token);
@@ -462,7 +462,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
                 if (_comboBuildTask == null)
                 {
                     var avatars = await AutoComboBuildTask.EnsureMainUiAndRecognizeTeamAsync(_runtime, _allConfig, Logger, _ct);
-                    Logger.LogInformation("自动秘境：识别队伍：{Avatars}，启动 LLM 建树", string.Join("、", avatars.Select(a => a.Name)));
+                    Logger.LogInformation("自动秘境：识别队伍：{Avatars}，准备自动连招行为树（优先加载本地缓存）", string.Join("、", avatars.Select(a => a.Name)));
 
                     _comboBuildCts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
                     _comboBuildTask = AutoComboBuildTask.BuildOrLoadComboAsync(avatars, _allConfig, Logger, _comboBuildCts!.Token);
@@ -470,7 +470,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
 
                 if (!_comboBuildTask.IsCompleted)
                 {
-                    Logger.LogInformation("自动秘境：{Text}", "0. 等待 LLM 建树完成");
+                    Logger.LogInformation("自动秘境：{Text}", "0. 等待自动连招行为树就绪");
                 }
                 await _comboBuildTask; // 建树失败在此抛出快速结束任务，结果由 StartComboFight 内再次 await 获取
 

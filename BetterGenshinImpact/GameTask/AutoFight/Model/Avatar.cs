@@ -185,26 +185,48 @@ public class Avatar
     /// <returns></returns>
     public static void ThrowWhenDefeated(GameRuntime runtime, AllConfig config, ImageRegion region, CancellationToken ct)
     {
-        if (Bv.IsInRevivePrompt(region))
+        // 合并判定与点击：同一帧仅执行一次 Confirm 模板匹配 + 半屏 OCR；
+        // 仅在确认命中复苏弹窗时才先松开左键（会中断持续普攻状态，后续动作由战斗循环重新触发）
+        if (Bv.TryClickConfirmInRevivePrompt(region, () => InputHub.Foreground.Mouse.LeftButtonUp()))
         {
-            // 先尝试原地复苏（主动点击复苏按钮，消耗复苏道具/食物），避免一死亡就退出秘境浪费时间；
-            // 仅当原地无法复苏时才前往七天神像
-            Logger.LogInformation("检测到复苏界面，先尝试原地复苏，避免直接退出");
-            for (var i = 0; i < 6; i++)
+            Logger.LogInformation("检测到复苏界面，已尝试点击「确认」原地复苏，避免直接退出");
+
+            for (var i = 0; i < 5; i++)
             {
+                ct.ThrowIfCancellationRequested();
                 runtime.Sleep(500, ct);
                 using var recheck = runtime.CaptureToRectArea();
-                if (!Bv.IsInRevivePrompt(recheck))
+
+                // 若仍停留在单人复苏弹窗，前 3 次继续补点「确认」
+                if (i < 3)
+                {
+                    if (Bv.TryClickConfirmInRevivePrompt(recheck))
+                    {
+                        continue;
+                    }
+                }
+                else if (Bv.IsInRevivePrompt(recheck))
+                {
+                    continue;
+                }
+
+                // 若切到全队阵亡底部「复苏」弹窗，尝试点击兜底而不是误判成功
+                if (Bv.ClickIfInReviveModal(recheck))
+                {
+                    Logger.LogInformation("检测到全队阵亡复苏界面，已点击底部「复苏」按钮");
+                    continue;
+                }
+
+                // 正向确认已回到主界面/秘境可操作态才视为复活成功
+                if (Bv.IsInMainUi(recheck) || Bv.IsInDomain(recheck))
                 {
                     Logger.LogInformation("原地复活成功，继续战斗");
                     return;
                 }
-
-                // 主动点击复苏按钮而非被动等待：带奶/复苏道具的队伍可原地站起来继续打，按钮不存在时安全空操作
-                Bv.ClickIfInReviveModal(recheck);
             }
 
-            Logger.LogWarning("原地复活失败，前往七天神像复活");
+            Logger.LogWarning("原地复活失败（可能复苏食物冷却中或数量不足），前往七天神像复活");
+            ct.ThrowIfCancellationRequested();
             // 先打开地图
             InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE); // NOTE: 此处按下Esc是为了关闭复苏界面，无需改键
             runtime.Sleep(600, ct);

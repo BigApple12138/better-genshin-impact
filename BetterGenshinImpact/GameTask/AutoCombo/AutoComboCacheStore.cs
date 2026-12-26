@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
+using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.ViewModel.Windows;
 using CsTrees.Blackboard;
 using CsTrees.Composites;
@@ -25,10 +26,9 @@ namespace BetterGenshinImpact.GameTask.AutoCombo;
 /// </summary>
 public static class AutoComboCacheStore
 {
-    private const int CurrentSchemaVersion = 3;
-
     /// <summary>
     /// 默认本地缓存根目录（位于 BetterGI 程序目录下的 User\AutoComboCache）。
+    /// 每个队伍固定只保存一份文件，更新时直接覆盖，不区分版本号。
     /// </summary>
     public static string DefaultCacheDirectory => Global.Absolute(@"User\AutoComboCache");
 
@@ -37,7 +37,6 @@ public static class AutoComboCacheStore
     /// </summary>
     public sealed class AutoComboCacheDocument
     {
-        public int Version { get; set; } = CurrentSchemaVersion;
         public string TeamKey { get; set; } = string.Empty;
         public List<string> Avatars { get; set; } = [];
         public string ModelName { get; set; } = string.Empty;
@@ -92,20 +91,38 @@ public static class AutoComboCacheStore
     }
 
     /// <summary>
+    /// UI 缓存列表快照（按目录和指纹短时复用，避免在属性 getter 中反复同步反序列化全部 JSON）。
+    /// </summary>
+    private static readonly object ListCacheLock = new();
+    private static string _cachedSnapshotDir = string.Empty;
+    private static string _cachedSnapshotFingerprint = string.Empty;
+    private static IReadOnlyList<string> _cachedTeamDisplayNames = [];
+
+    /// <summary>
     /// 从 MEAI 响应消息中提取已执行的工具调用序列。
+    /// 若建树过程中出现 <c>ResetTree</c>，仅保留重置之前的 <c>SetManualSkillCd</c> 设置调用，
+    /// 剔除被丢弃的旧草稿调用，使落盘文件与质检输入保持简洁干净。
     /// </summary>
     public static List<RecordedToolCall> ExtractExecutedCalls(ChatResponse response)
     {
         var executedCallIds = response.Messages
             .SelectMany(m => m.Contents)
             .OfType<FunctionResultContent>()
+            .Where(r => !string.IsNullOrEmpty(r.CallId))
             .Select(r => r.CallId)
             .ToHashSet(StringComparer.Ordinal);
+
+        if (executedCallIds.Count == 0)
+        {
+            return [];
+        }
 
         var result = new List<RecordedToolCall>();
         foreach (var call in response.Messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>())
         {
-            if (executedCallIds.Count > 0 && !executedCallIds.Contains(call.CallId))
+            if (string.IsNullOrWhiteSpace(call.Name)
+                || string.IsNullOrEmpty(call.CallId)
+                || !executedCallIds.Contains(call.CallId))
             {
                 continue;
             }
@@ -117,7 +134,115 @@ public static class AutoComboCacheStore
             });
         }
 
+        // 若途中调用过 ResetTree，剔除被重置丢弃的旧节点草稿（但保留非树结构的 SetManualSkillCd 配置）；
+        // 若 ResetTree 后没有任何树调用，返回空列表避免落盘无树空壳缓存
+        var lastResetIndex = result.FindLastIndex(c => string.Equals(c.Name, "ResetTree", StringComparison.OrdinalIgnoreCase));
+        if (lastResetIndex >= 0)
+        {
+            var afterReset = result.Skip(lastResetIndex + 1).ToList();
+            if (afterReset.Count == 0)
+            {
+                return [];
+            }
+
+            var preservedSettings = result
+                .Take(lastResetIndex)
+                .Where(c => string.Equals(c.Name, nameof(AutoComboBuildTools.SetManualSkillCd), StringComparison.OrdinalIgnoreCase));
+            result = [.. preservedSettings, .. afterReset];
+        }
+
         return result;
+    }
+
+    /// <summary>
+    /// 轻量检查本地缓存目录中是否存在至少一份可用的队伍连招文件（带文件指纹内存快照，不检查版本号）。
+    /// </summary>
+    /// <param name="cacheDirectory">可选缓存目录；为空时使用 <see cref="DefaultCacheDirectory"/>。</param>
+    /// <returns>存在至少一份有效缓存文件时返回 true。</returns>
+    public static bool HasAnyValidCache(string? cacheDirectory = null)
+    {
+        return ListCachedTeamDisplayNames(cacheDirectory).Count > 0;
+    }
+
+    /// <summary>
+    /// 列出本地缓存目录中所有有效队伍的展示名称（按目录文件指纹缓存快照，不检查版本号，损坏或空文件自动忽略）。
+    /// </summary>
+    /// <param name="cacheDirectory">可选缓存目录；为空时使用 <see cref="DefaultCacheDirectory"/>。</param>
+    /// <returns>队伍展示名列表（如「白术·夜兰·纳西妲·八重神子」）。</returns>
+    public static IReadOnlyList<string> ListCachedTeamDisplayNames(string? cacheDirectory = null)
+    {
+        var dir = string.IsNullOrWhiteSpace(cacheDirectory) ? DefaultCacheDirectory : cacheDirectory;
+        if (!Directory.Exists(dir))
+        {
+            return [];
+        }
+
+        List<string> files;
+        string fingerprint;
+        try
+        {
+            files = Directory.EnumerateFiles(dir, "*.json").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
+            if (files.Count == 0)
+            {
+                return [];
+            }
+
+            var parts = new List<string>(files.Count);
+            foreach (var f in files)
+            {
+                var info = new FileInfo(f);
+                parts.Add($"{info.Name}:{info.Length}:{info.LastWriteTimeUtc.Ticks}");
+            }
+
+            fingerprint = string.Join("|", parts);
+        }
+        catch
+        {
+            return [];
+        }
+
+        lock (ListCacheLock)
+        {
+            if (string.Equals(_cachedSnapshotDir, dir, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(_cachedSnapshotFingerprint, fingerprint, StringComparison.Ordinal))
+            {
+                return _cachedTeamDisplayNames;
+            }
+        }
+
+        var names = new List<string>();
+        foreach (var file in files)
+        {
+            try
+            {
+                var json = File.ReadAllText(file);
+                var doc = JsonConvert.DeserializeObject<AutoComboCacheDocument>(json);
+                if (doc == null || doc.MainCalls is not { Count: > 0 })
+                {
+                    continue;
+                }
+
+                var avatars = doc.Avatars ?? [];
+                var display = avatars.Count > 0
+                    ? string.Join("·", avatars)
+                    : (string.IsNullOrWhiteSpace(doc.TeamKey) ? Path.GetFileNameWithoutExtension(file) : doc.TeamKey);
+                names.Add(display);
+            }
+            catch
+            {
+                // 单个损坏或被占用的缓存文件不影响其他队伍识别
+            }
+        }
+
+        IReadOnlyList<string> snapshot = names.ToArray();
+        lock (ListCacheLock)
+        {
+            _cachedSnapshotDir = dir;
+            _cachedSnapshotFingerprint = fingerprint;
+            _cachedTeamDisplayNames = snapshot;
+        }
+
+        return snapshot;
     }
 
     /// <summary>
@@ -144,7 +269,6 @@ public static class AutoComboCacheStore
 
         var doc = new AutoComboCacheDocument
         {
-            Version = CurrentSchemaVersion,
             TeamKey = BuildTeamKey(names),
             Avatars = names,
             ModelName = modelName ?? string.Empty,
@@ -156,9 +280,25 @@ public static class AutoComboCacheStore
         };
 
         var json = JsonConvert.SerializeObject(doc, Formatting.Indented);
-        var tempPath = filePath + ".tmp";
-        File.WriteAllText(tempPath, json);
-        File.Move(tempPath, filePath, overwrite: true);
+        var tempPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tempPath, json);
+            File.Move(tempPath, filePath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
+        }
+
+        lock (ListCacheLock)
+        {
+            _cachedSnapshotFingerprint = string.Empty;
+        }
+
         logger?.LogInformation("自动连招：已将队伍 [{Team}] 的连招行为树缓存至本地：{Path}", string.Join("、", names), filePath);
         return filePath;
     }
@@ -189,10 +329,9 @@ public static class AutoComboCacheStore
         {
             var json = await File.ReadAllTextAsync(filePath, ct).ConfigureAwait(false);
             var doc = JsonConvert.DeserializeObject<AutoComboCacheDocument>(json);
-            if (doc == null || doc.Version != CurrentSchemaVersion || doc.MainCalls.Count == 0)
+            if (doc == null || doc.MainCalls is not { Count: > 0 })
             {
-                logger?.LogWarning("自动连招：本地缓存无效或版本不兼容（v{Old} != v{New}），将重新建树：{Path}",
-                    doc?.Version ?? 0, CurrentSchemaVersion, filePath);
+                logger?.LogWarning("自动连招：本地缓存为空或格式无效，将重新建树并覆盖更新：{Path}", filePath);
                 return null;
             }
 
@@ -217,7 +356,8 @@ public static class AutoComboCacheStore
             // 重放兜底树；失败或为空时降级为队伍首角色普攻叶子
             AutoComboBuildFallbackBuilder fallbackBuilder;
             var fallbackAscii = string.Empty;
-            if (doc.FallbackCalls.Count > 0)
+            var fallbackCalls = doc.FallbackCalls ?? [];
+            if (fallbackCalls.Count > 0)
             {
                 try
                 {
@@ -225,7 +365,7 @@ public static class AutoComboCacheStore
                         .WithBlackboard(blackboard)
                         .PushComposite(children => new Sequence("兜底攻击序列", true, children));
                     var fallbackTools = new AutoComboBuildFallbackTools(fallbackBuilder);
-                    await ReplayCallsAsync(fallbackTools.Tools, doc.FallbackCalls, logger, ct).ConfigureAwait(false);
+                    await ReplayCallsAsync(fallbackTools.Tools, fallbackCalls, logger, ct).ConfigureAwait(false);
                     var fallbackRoot = fallbackBuilder.Build();
                     fallbackAscii = Display.AsciiTree(fallbackRoot);
                 }
@@ -242,15 +382,19 @@ public static class AutoComboCacheStore
 
             try
             {
-                AutoComboTreeViewModel.Instance.LatestTreeAscii = mainAscii;
-                if (!string.IsNullOrEmpty(fallbackAscii))
+                UIDispatcherHelper.BeginInvoke(() =>
                 {
-                    AutoComboTreeViewModel.Instance.LatestFallbackTreeAscii = fallbackAscii;
-                }
+                    AutoComboTreeViewModel.Instance.LatestTreeAscii = mainAscii;
+                    if (!string.IsNullOrEmpty(fallbackAscii))
+                    {
+                        AutoComboTreeViewModel.Instance.LatestFallbackTreeAscii = fallbackAscii;
+                    }
+                });
             }
-            catch
+            catch (Exception uiEx)
             {
-                // 无 UI 上下文（如单元测试）时忽略浮窗通知异常
+                // 无 UI 上下文（如单元测试）时安全跳过浮窗更新
+                logger?.LogDebug(uiEx, "自动连招：更新行为树浮窗预览跳过");
             }
 
             logger?.LogInformation("自动连招：命中本地队伍缓存（{Path}，建树时间 {BuiltAt:yyyy-MM-dd HH:mm}），已跳过 LLM 建树",
@@ -265,7 +409,7 @@ public static class AutoComboCacheStore
                 BuiltAt = doc.BuiltAt
             };
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
@@ -324,7 +468,7 @@ public static class AutoComboCacheStore
             {
                 await fn.InvokeAsync(aiArgs, ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 throw;
             }

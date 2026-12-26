@@ -12,19 +12,20 @@ namespace BetterGenshinImpact.GameTask.AutoFight.Factory;
 /// <summary>
 /// 自动连招（LLM 行为树）工厂 — 创建 AutoComboRunTask
 /// 不对应任何策略文件：策略名为 AutoFightParam.ComboStrategyName 时路由到此，
-/// 消费 AutoComboRuntime 中已构建的建树会话（尚未建树时由工厂报错终止）
+/// 统一传 null 会话交由 AutoComboRunTask 按当前队伍自动复用内存会话、重放本地缓存或按需 LLM 建树
 /// </summary>
 public class ComboCombatTaskFactory : ICombatTaskFactory
 {
     /// <summary>
-    /// 创建消费当前建树会话的连招行为树运行任务；重启后内存会话为空时，由 <see cref="AutoComboRunTask"/> 自动从 <c>User\AutoComboCache</c> 加载缓存或按需建树
+    /// 创建连招行为树运行任务：统一传 null 会话，由 <see cref="AutoComboRunTask"/> 按当前真实队伍
+    /// 依次尝试「同队内存会话 → 本地 <c>User\AutoComboCache</c> 0-LLM 重放 → 按需 LLM 建树」，避免误用旧队伍会话。
     /// </summary>
     /// <param name="runtime">战斗任务所在的运行环境</param>
     /// <param name="config">配置根</param>
     /// <returns>连招行为树运行任务</returns>
     public ISoloTask<AutoFightParam, NoData> CreateTask(GameRuntime runtime, AllConfig config)
     {
-        return new AutoComboRunTask(runtime, config, AutoComboRuntime.Session);
+        return new AutoComboRunTask(runtime, config, null);
     }
 
     /// <summary>本工厂支持的策略类型。</summary>

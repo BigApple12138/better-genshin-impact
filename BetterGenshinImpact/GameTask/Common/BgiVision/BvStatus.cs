@@ -257,53 +257,122 @@ public static partial class Bv
     }
 
     /// <summary>
+    /// 在指定 ROI 内执行 OCR 并判断是否包含目标关键字。
+    /// `finally` 中做防御性释放（当前 `FindMulti` OCR 分支返回的基类 `Region` 不持有 `Mat`，临时 `Mat` 已在内部释放）。
+    /// </summary>
+    private static bool HasOcrTextInRect(ImageRegion region, Rect roi, string? keyword)
+    {
+        if (string.IsNullOrWhiteSpace(keyword))
+        {
+            return false;
+        }
+
+        var list = region.FindMulti(new RecognitionObject
+        {
+            RecognitionType = RecognitionTypes.Ocr,
+            RegionOfInterest = roi
+        });
+        try
+        {
+            return list.Any(r => r.Text.Contains(keyword, StringComparison.Ordinal));
+        }
+        finally
+        {
+            foreach (var item in list)
+            {
+                item.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
     /// 是否出现复苏提示
     /// </summary>
     /// <param name="region"></param>
     /// <returns></returns>
     internal static bool IsInRevivePrompt(ImageRegion region)
     {
-        using var confirmRectArea = region.Find(RecognitionAssets.Get("AutoFight", "Confirm", region));
-        if (!confirmRectArea.IsEmpty())
+        string revival = GameTextService.Instance.Get(GameTextKeys.Common.Revive, Config.OtherConfig.GameCultureInfoName);
+        if (string.IsNullOrWhiteSpace(revival))
         {
-            var list = region.FindMulti(new RecognitionObject
-            {
-                RecognitionType = RecognitionTypes.Ocr,
-                RegionOfInterest = new Rect(0, 0, region.Width, region.Height / 2)
-            });
-
-            string revival = GameTextService.Instance.Get(GameTextKeys.Common.Revive, Config.OtherConfig.GameCultureInfoName);
-            if (list.Any(r => r.Text.Contains(revival)))
-            {
-                return true;
-            }
+            return false;
         }
 
-        return false;
+        using var confirmRectArea = region.Find(RecognitionAssets.Get("AutoFight", "Confirm", region));
+        if (confirmRectArea.IsEmpty())
+        {
+            return false;
+        }
+
+        return HasOcrTextInRect(region, new Rect(0, 0, region.Width, region.Height / 2), revival);
     }
 
     /// <summary>
-    /// 是否出现全队死亡和复苏提示
+    /// 合并判定与点击战中单人复苏弹窗：一次模板匹配 + 一次上半屏 OCR，命中时先执行 <paramref name="beforeClick"/>（如松开左键）再点击右下角「确认」按钮。
+    /// </summary>
+    /// <param name="region">当前游戏画面截图区域。</param>
+    /// <param name="beforeClick">确认命中弹窗后、发出点击前的回调。</param>
+    /// <returns>命中单人复苏弹窗并已点击「确认」时返回 true。</returns>
+    public static bool TryClickConfirmInRevivePrompt(ImageRegion region, Action? beforeClick = null)
+    {
+        string revival = GameTextService.Instance.Get(GameTextKeys.Common.Revive, Config.OtherConfig.GameCultureInfoName);
+        if (string.IsNullOrWhiteSpace(revival))
+        {
+            return false;
+        }
+
+        using var confirmRectArea = region.Find(RecognitionAssets.Get("AutoFight", "Confirm", region));
+        if (confirmRectArea.IsEmpty())
+        {
+            return false;
+        }
+
+        if (!HasOcrTextInRect(region, new Rect(0, 0, region.Width, region.Height / 2), revival))
+        {
+            return false;
+        }
+
+        beforeClick?.Invoke();
+        confirmRectArea.Click();
+        return true;
+    }
+
+    /// <summary>
+    /// 是否出现全队死亡和复苏提示（命中下半屏「复苏」文字时直接点击）。
     /// </summary>
     /// <param name="region"></param>
     /// <returns></returns>
     public static bool ClickIfInReviveModal(ImageRegion region)
     {
+        string revival = GameTextService.Instance.Get(GameTextKeys.Common.Revive, Config.OtherConfig.GameCultureInfoName);
+        if (string.IsNullOrWhiteSpace(revival))
+        {
+            return false;
+        }
+
         var list = region.FindMulti(new RecognitionObject
         {
             RecognitionType = RecognitionTypes.Ocr,
             RegionOfInterest = new Rect(0, region.Height / 4 * 3, region.Width, region.Height / 4)
         });
-
-        string revival = GameTextService.Instance.Get(GameTextKeys.Common.Revive, Config.OtherConfig.GameCultureInfoName);
-        using var r = list.FirstOrDefault(r => r.Text.Contains(revival));
-        if (r != null)
+        try
         {
-            r.Click();
-            return true;
-        }
+            var r = list.FirstOrDefault(r => r.Text.Contains(revival, StringComparison.Ordinal));
+            if (r != null)
+            {
+                r.Click();
+                return true;
+            }
 
-        return false;
+            return false;
+        }
+        finally
+        {
+            foreach (var item in list)
+            {
+                item.Dispose();
+            }
+        }
     }
 
     /// <summary>
