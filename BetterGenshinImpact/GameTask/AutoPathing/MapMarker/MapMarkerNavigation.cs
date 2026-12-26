@@ -348,7 +348,6 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
             height = frame.Height;
         }
 
-        bool cleared = false;
         bool sawLightBull = false;
         MarkerView? created = null;
         // 只在本节点提交后使用，不跨缩放、清理或下一个节点复用屏幕位置。
@@ -394,14 +393,7 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
                 }
                 if (selection == MarkerStep.CheckOverlap)
                 {
-                    if (!await panel.ConfirmBlockerAsync(runtime, width, height, ct))
-                        throw new InvalidOperationException("未打开牛头详情，禁止清理。");
-                    Logger.LogWarning("标记导航 搜索范围内牛头不唯一或精度不足，将批量删除当前场景全部牛头");
-                    movement = movement with { PlayerOrigin = movement.PlayerOrigin ?? view.Value.Grid.WorldCenter(width, height) };
-                    await panel.ClearBullsAsync(runtime, width, height, ct);
-                    cleared = true;
-                    zoomCenter = null;
-                    continue;
+                    throw new InvalidOperationException("目标附近已有牛头标记重叠且不满足复用精度，为保护已有标记已放弃标记导航（不执行批量删除）。");
                 }
                 if (selection == MarkerStep.Create)
                 {
@@ -467,20 +459,7 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
                 bullsBeforeCreation, sawLightBull);
             var view = new MarkerView(choice, projected, zoom, grid, world);
             if (choice.Step != MarkerStep.CheckOverlap) return view;
-            if (cleared || created != null) return null;
-
-            // 局部判断不能授权清理。校准可能平移投影，先保留全图地标并要求初判完全一致。
-            targets = detector.DetectForPlacement(frame.CacheGreyMat, projected, MarkerScan.Full);
-            var full = MarkerPlacement.Decide(destination, movement, grid, targets, width, height,
-                bullsBeforeCreation, sawLightBull);
-            if (full != choice) return null;
-
-            // 清理不可撤销，独立地标校准失败时不能改为点击空白处。
-            var calibration = tp.CalibrateMarkerLocation(frame, mapName, world, projected);
-            if (calibration is not { } verified) return null;
-            var corrected = MarkerPlacement.Recheck(destination, movement, grid, choice, targets, width, height,
-                verified.Transform, verified.Residual);
-            return new MarkerView(corrected.Choice, corrected.Grid.Project(destination), zoom, corrected.Grid, world);
+            return null;
         }
 
         async Task<MarkerView?> ReadAndClickAsync()
