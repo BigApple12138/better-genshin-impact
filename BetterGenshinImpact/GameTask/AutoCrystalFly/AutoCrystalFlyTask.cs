@@ -225,7 +225,8 @@ public sealed class AutoCrystalFlyTask : ISoloTask<AutoCrystalFlyParam, NoData>
                     {
                         FastPickNonExcluded = enableFastPick,
                         PreferYapOcr = true,
-                        FastPickLogName = CrystalFlyRoutePlanner.CrystalCoreItemName
+                        FastPickLogName = CrystalFlyRoutePlanner.CrystalCoreItemName,
+                        ScrollPick = true
                     });
                 if (autoPickLease == null)
                 {

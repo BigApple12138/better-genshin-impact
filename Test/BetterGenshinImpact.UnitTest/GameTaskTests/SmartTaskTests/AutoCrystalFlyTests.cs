@@ -80,5 +80,6 @@ public sealed class AutoCrystalFlyTests
         Assert.False(ext.FastPickNonExcluded);
         Assert.False(ext.PreferYapOcr);
         Assert.False(ext.ForceInteraction);
+        Assert.False(ext.ScrollPick);
     }
 }
