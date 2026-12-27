@@ -356,6 +356,7 @@ public sealed class SmartAgentLoop
         var forceSwitchCursor = 0;
         var consecutiveTalkReflexes = 0;
         var consecutiveDialogueFReflexes = 0;
+        var verifyFailStreak = 0;
         var recentDistanceShrinking = false;
         double? prevObsDistance = observation.Tracker?.DistanceMeters;
         var prevTrackerText = observation.Tracker?.Text;
@@ -381,15 +382,21 @@ public sealed class SmartAgentLoop
             if (forceSwitchCommission && observation.Commissions is { Entries.Count: > 0 })
             {
                 var entries = observation.Commissions.Entries;
+                var untrackableNorms = (observation.UntrackableCommissions ?? Array.Empty<string>())
+                    .Select(SmartSkillSession.NormalizeCommissionName)
+                    .ToHashSet(StringComparer.Ordinal);
+                var available = entries
+                    .Where(e => !untrackableNorms.Contains(SmartSkillSession.NormalizeCommissionName(e.Name)))
+                    .ToList();
                 var currentTitle = prevBuiltinTitle ?? observation.ActiveCommission?.Title;
                 var pool = string.IsNullOrWhiteSpace(currentTitle)
-                    ? entries
-                    : entries.Where(e => string.IsNullOrWhiteSpace(e.Name)
-                                         || (!e.Name.Contains(currentTitle, StringComparison.Ordinal)
-                                             && !currentTitle.Contains(e.Name, StringComparison.Ordinal))).ToList();
+                    ? available
+                    : available.Where(e => string.IsNullOrWhiteSpace(e.Name)
+                                           || (!e.Name.Contains(currentTitle, StringComparison.Ordinal)
+                                               && !currentTitle.Contains(e.Name, StringComparison.Ordinal))).ToList();
                 if (pool.Count == 0)
                 {
-                    pool = entries.ToList();
+                    pool = available.Count > 0 ? available : entries.ToList();
                 }
 
                 var nextEntry = pool[forceSwitchCursor++ % pool.Count];
@@ -509,7 +516,7 @@ public sealed class SmartAgentLoop
             var madeProgress = tag != "[回退]"
                 || doneCount > prevDoneCount
                 || (lastResult?.Success == true
-                    && decision.Tool is "auto_dialogue" or "interact")
+                    && (decision.Tool is "auto_dialogue" or "interact" || decision.Tool == "auto_fight" && lastResult.Code == "ok"))
                 || realStepProgress;
             if (madeProgress)
             {
@@ -518,12 +525,6 @@ public sealed class SmartAgentLoop
             else
             {
                 consecutiveFallbackStall++;
-                if (consecutiveFallbackStall >= MaxConsecutiveFallbackStallSteps)
-                {
-                    var message = $"连续 {consecutiveFallbackStall} 步回退仍无委托进展，已熔断停止（已完成 {doneCount}/{RequiredCommissions}），共 {steps} 步、调用 LLM {llmCalls} 次；日志目录：{logDirectory ?? "未记录"}";
-                    _logger.LogWarning("智能委托状态机熔断停止：{Message}", message);
-                    return new SmartAgentLoopResult(false, doneCount > 0, message, steps, llmCalls, doneCount, logDirectory);
-                }
             }
 
             // walk↔fight 往返无进展计数：连续 10 步无真实推进则下一步强制切换委托
@@ -573,6 +574,7 @@ public sealed class SmartAgentLoop
                                     || CommissionIntentClassifier.IsActiveTimedChallenge(observation.Tracker?.Text);
 
             var verificationJustRan = false;
+            var verifyFailedThisStep = false;
             if (!deferVerification)
             {
                 verificationJustRan = true;
@@ -584,20 +586,38 @@ public sealed class SmartAgentLoop
                 var verifyPrevDone = doneCount;
                 var verifyDecision = new SmartDecision(ReadCommissionsTool, new JObject(), "自动校验委托进度");
                 observation = await ExecuteStepAsync(verifyDecision, null, "[校验]").ConfigureAwait(false);
-                stepsSinceVerification = 0;
-                if (UpdateDoneCount(observation, ref doneCount))
+                var verifySucceeded = lastResult?.Success == true;
+                if (verifySucceeded)
                 {
-                    return CompleteResult();
+                    verifyFailStreak = 0;
+                    stepsSinceVerification = 0;
+                    if (UpdateDoneCount(observation, ref doneCount))
+                    {
+                        return CompleteResult();
+                    }
+                    if (doneCount > verifyPrevDone)
+                    {
+                        consecutiveFallbackStall = 0;
+                        stepsSinceCommissionProgress = 0;
+                    }
                 }
-                if (doneCount > verifyPrevDone)
+                else
                 {
-                    consecutiveFallbackStall = 0;
-                    stepsSinceCommissionProgress = 0;
+                    verifyFailedThisStep = true;
+                    verifyFailStreak++;
                 }
             }
 
+            if (consecutiveFallbackStall >= MaxConsecutiveFallbackStallSteps && !(keyToolFinished && !verificationJustRan))
+            {
+                var stallMessage = $"连续 {consecutiveFallbackStall} 步回退仍无委托进展，已熔断停止（已完成 {doneCount}/{RequiredCommissions}），共 {steps} 步、调用 LLM {llmCalls} 次；日志目录：{logDirectory ?? "未记录"}";
+                _logger.LogWarning("智能委托状态机熔断停止：{Message}", stallMessage);
+                return new SmartAgentLoopResult(false, doneCount > 0, stallMessage, steps, llmCalls, doneCount, logDirectory);
+            }
+
             // 全局无进展熔断：即使 LLM 持续返回合法 JSON，连续 45 步未推进完成数也强制止损（放在校验后避免抢先误杀已完成的最后一步）
-            if (stepsSinceCommissionProgress >= MaxStepsWithoutCommissionProgress && !(keyToolFinished && !verificationJustRan))
+            var deferBreakerForFailedVerify = keyToolFinished && (!verificationJustRan || (verifyFailedThisStep && verifyFailStreak <= 2));
+            if (stepsSinceCommissionProgress >= MaxStepsWithoutCommissionProgress && !deferBreakerForFailedVerify)
             {
                 var message = $"连续 {stepsSinceCommissionProgress} 步未推进每日委托完成进度，已触发无进展熔断（已完成 {doneCount}/{RequiredCommissions}），共 {steps} 步、调用 LLM {llmCalls} 次；日志目录：{logDirectory ?? "未记录"}";
                 _logger.LogWarning("智能委托状态机无进展熔断：{Message}", message);

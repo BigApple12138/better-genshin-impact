@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
@@ -464,17 +465,29 @@ public sealed class AutoFightSkill : ISmartSkill
                                           && recheckProgress is { Current: 0 }
                                           && IsCombatTrackerSwitchedCommission(afterSliceTracker?.Text, recheckTracker.Text);
                     if (recheckTracker == null
-                        || recheckProgress is { } done && done.Current >= done.Total
-                        || recheckSwitched
-                        || (recheckTracker.DistanceMeters is > 200))
+                        || recheckProgress is { } done && done.Current >= done.Total)
                     {
-                        TaskControl.Logger.LogInformation("智能委托：复核追踪发现任务已完成或已切换（{After}），按成功返回触发校验",
+                        TaskControl.Logger.LogInformation("智能委托：复核追踪发现任务已完成或目标已消失（{After}），按成功返回触发校验",
                             recheckTracker?.Text ?? "目标已消失");
-                        return new SmartToolResult(true, "ok", "追踪复核显示战斗目标已完成或已切换，自动校验委托进度");
+                        return new SmartToolResult(true, "ok", "追踪复核显示战斗目标已完成或追踪已消失，自动校验委托进度");
+                    }
+
+                    if (recheckSwitched)
+                    {
+                        TaskControl.Logger.LogInformation("智能委托：复核追踪发现追踪目标已切换（{Before} -> {After}），不按战斗完成返回",
+                            afterSliceTracker?.Text, recheckTracker.Text);
+                        return new SmartToolResult(false, "incomplete",
+                            $"追踪复核显示左侧追踪目标已切换为“{recheckTracker.Text}”（不再是当前战斗目标），请按最新追踪目标行动，勿原地重复 auto_fight");
+                    }
+
+                    if (recheckTracker.DistanceMeters is > 200)
+                    {
+                        return new SmartToolResult(false, "incomplete",
+                            $"追踪复核显示残余目标距离约 {recheckTracker.DistanceMeters:0}m（{recheckTracker.Text}），已脱离近战圈，请先传送靠近或前往目标点后再调用 auto_fight");
                     }
 
                     var areaHint = afterSliceTracker?.DistanceMeters == null && progress.Current == 0
-                        ? "注意：当前虽无距离（可能处于水平圈内）但 0/N 未接敌，目标很可能在头顶高台/山崖另一侧或已被遮挡；请换高处候选传送点 teleport_near_objective(candidate_index=1~3) 或绕坡上行，严禁原地重复 auto_fight。"
+                        ? "注意：当前虽无距离（可能处于水平圈内）但 0/N 未接敌，目标很可能在头顶高台/山崖另一侧或已被遮挡；请换高处候选传送点 teleport_near_objective(candidate_index=0~7) 或绕坡上行，严禁原地重复 auto_fight。"
                         : "残余敌人需继续索敌或贴近后再次调用 auto_fight，请勿把本委托当作已完成";
                     return new SmartToolResult(false, "incomplete",
                         $"战斗未完成：追踪显示 {progress.Current}/{progress.Total}（{afterSliceTracker?.Text}），{areaHint}");
@@ -973,12 +986,55 @@ public sealed class AutoFightSkill : ISmartSkill
 
         var beforeCore = StripBuiltinTitlesForCompare(beforeText);
         var recheckCore = StripBuiltinTitlesForCompare(recheckText);
-        return SmartAgentLoop.HasMeaningfulTrackerChange(beforeCore, recheckCore);
+        if (IsDegenerateObjectiveCore(beforeCore) || IsDegenerateObjectiveCore(recheckCore))
+        {
+            return false;
+        }
+
+        if (!SmartAgentLoop.HasMeaningfulTrackerChange(beforeCore, recheckCore))
+        {
+            return false;
+        }
+
+        var beforeBody = ExtractObjectiveBodyCore(beforeText);
+        var recheckBody = ExtractObjectiveBodyCore(recheckText);
+        if (beforeBody != null && recheckBody != null && !IsDegenerateObjectiveCore(beforeBody) && !IsDegenerateObjectiveCore(recheckBody))
+        {
+            return SmartAgentLoop.HasMeaningfulTrackerChange(beforeBody, recheckBody);
+        }
+
+        return true;
+    }
+
+    private static bool IsDegenerateObjectiveCore(string core)
+    {
+        return core.Length < 4 || Regex.IsMatch(core, @"^\d+/\d+$");
+    }
+
+    private static readonly string[] ObjectiveBodyPrefixes =
+    [
+        "消灭", "击败", "摧毁", "收集", "与", "前往", "调查", "保护", "护送", "驱赶", "清理", "清扫", "激活", "开启", "找到"
+    ];
+
+    private static string? ExtractObjectiveBodyCore(string text)
+    {
+        var normalized = SmartAgentLoop.NormalizeTrackerObjective(text);
+        var pos = -1;
+        foreach (var prefix in ObjectiveBodyPrefixes)
+        {
+            var idx = normalized.IndexOf(prefix, StringComparison.Ordinal);
+            if (idx >= 0 && (pos < 0 || idx < pos))
+            {
+                pos = idx;
+            }
+        }
+
+        return pos < 0 ? null : string.Concat(normalized.Substring(pos).Where(c => !char.IsWhiteSpace(c)));
     }
 
     private static string StripBuiltinTitlesForCompare(string text)
     {
-        var normalized = SmartAgentLoop.NormalizeTrackerObjective(text);
+        var normalized = string.Concat(SmartAgentLoop.NormalizeTrackerObjective(text).Where(c => !char.IsWhiteSpace(c)));
         foreach (var entry in CommissionKnowledgeBase.BuiltinEntries)
         {
             if (!string.IsNullOrWhiteSpace(entry.Title))
@@ -990,7 +1046,7 @@ public sealed class AutoFightSkill : ISmartSkill
             {
                 foreach (var alias in entry.Aliases)
                 {
-                    if (!string.IsNullOrWhiteSpace(alias))
+                    if (!string.IsNullOrWhiteSpace(alias) && alias.Length >= 3)
                     {
                         normalized = normalized.Replace(alias, string.Empty, StringComparison.Ordinal);
                     }
@@ -998,7 +1054,7 @@ public sealed class AutoFightSkill : ISmartSkill
             }
         }
 
-        return string.Concat(normalized.Where(c => !char.IsWhiteSpace(c)));
+        return normalized;
     }
 
     private static TrackerObservation? ReadTrackerSafe(GameRuntime runtime, TrackerReader tracker, SmartSkillSession? session = null, bool forceFresh = false)

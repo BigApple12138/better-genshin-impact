@@ -314,6 +314,11 @@ public sealed class SmartSkillTests
         var order = TeleportNearObjectiveSkill.BuildCandidateAttemptOrder(candidates, requestedIndex: 2, maxAttempts: 4, excludeId: "tp_3");
 
         Assert.Equal(["tp_2"], order.Select(c => c.Id));
+
+        var failedReq = candidates.Select(c => c.Id == "tp_2" ? c with { Failed = true } : c).ToList();
+        var orderFailedReq = TeleportNearObjectiveSkill.BuildCandidateAttemptOrder(failedReq, requestedIndex: 2, maxAttempts: 4, excludeId: "tp_0");
+        Assert.DoesNotContain(orderFailedReq, c => c.Id is "tp_0" or "tp_1" or "tp_2");
+        Assert.Equal(["tp_3"], orderFailedReq.Select(c => c.Id));
     }
 
     [Fact]

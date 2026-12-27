@@ -215,5 +215,21 @@ public sealed class AutoMapUnlockTests
         Assert.False(AutoFightSkill.IsCombatTrackerSwitchedCommission("邪恶的扩张 消灭所有魔物 0/5", "消灭所有魔物0/5 102m"));
         Assert.False(AutoFightSkill.IsCombatTrackerSwitchedCommission("消灭所有魔物0/5", "邪恶的扩张 消灭所有魔物 0/5"));
         Assert.True(AutoFightSkill.IsCombatTrackerSwitchedCommission("丘丘人的一小步 消灭所有魔物 0/8", "攀高危险 摧毁哨塔 0/2"));
+        Assert.False(AutoFightSkill.IsCombatTrackerSwitchedCommission("绝云间遇险\n消灭所有魔物 0/5", "消灭所有魔物0/5"));
+        Assert.False(AutoFightSkill.IsCombatTrackerSwitchedCommission("绝云间遇险 消灭所有魔物 0/5", "消灭所有魔物0/5 102m"));
+        Assert.False(AutoFightSkill.IsCombatTrackerSwitchedCommission("吹散落叶 0/3", "0/3 45m"));
+        Assert.False(AutoFightSkill.IsCombatTrackerSwitchedCommission("与鲁道夫 对话", "与鲁道夫对话 3m"));
+    }
+
+    [Fact]
+    public void IsMapCenterNearExpectedObjective_RejectsPlayerCenterAndMismatchedDistance()
+    {
+        var player = new MapCoordinate(1000, 2000, "Teyvat");
+
+        Assert.False(TeleportNearObjectiveSkill.IsMapCenterNearExpectedObjective(null, new MapCoordinate(1000, 2300, "Teyvat"), 300));
+        Assert.False(TeleportNearObjectiveSkill.IsMapCenterNearExpectedObjective(player, new MapCoordinate(1000, 2000.5, "Teyvat"), 300));
+        Assert.False(TeleportNearObjectiveSkill.IsMapCenterNearExpectedObjective(player, new MapCoordinate(1000, 2300, "Enkanomiya"), 300));
+        Assert.False(TeleportNearObjectiveSkill.IsMapCenterNearExpectedObjective(player, new MapCoordinate(1000, 2050, "Teyvat"), 800));
+        Assert.True(TeleportNearObjectiveSkill.IsMapCenterNearExpectedObjective(player, new MapCoordinate(1000, 2320, "Teyvat"), 300));
     }
 }

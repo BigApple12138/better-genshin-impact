@@ -18,7 +18,7 @@ public static class SmartPrompt
         "- read_commissions：无参数，读取冒险之证委托页的进度与候选委托名。\n" +
         "- track_commission：参数 index（0~3，从 Commissions.Entries 的序号选择未完成的委托），在委托页点击该行追踪按钮，并自动加载该委托的知识库条目。\n" +
         "- fetch_quest_playbook：参数 quest_title（必填，任务/委托名）、source（可选 bwiki/fandom，默认 bwiki），当知识库未命中或需要查看特殊机制/解谜步骤时主动查阅攻略。\n" +
-        "- teleport_near_objective：参数 candidate_index（可选 0~4，默认自动选离目标最近且未因地形受阻的传送点；若某个传送点隔河/隔山走不过去，可传 1~4 换同侧/高处候选传送点）、use_pathing（可选布尔，默认 true，命中本地委托路径脚本时自动沿路前往）；失败返回 teleport_failed 时不要原样重复调用，限时挑战倒计时期间严禁传送。\n" +
+        "- teleport_near_objective：参数 candidate_index（可选 0~7，默认自动选离目标最近且未因地形受阻的传送点；若某个传送点隔河/隔山走不过去，可传 1~7 换同侧/高处候选传送点）、use_pathing（可选布尔，默认 true，命中本地委托路径脚本时自动沿路前往）；失败返回 teleport_failed 时不要原样重复调用，限时挑战倒计时期间严禁传送。\n" +
         "- walk_toward_objective：参数 seconds（1~15，可选）、sprint（可选布尔）、stop_on_f（可选布尔；对话类自动开启且只认目标 NPC 的 F，不会被「坐下」「离开教堂」误停）、exact_reach（可选布尔，默认 false，压力石盘精确踩点）、target_name（可选目标 NPC 名）；对话意图未出现目标 NPC 的 F 提示前不会仅凭距离报 arrived。\n" +
         "- walk_to_tracked_npc：近距/室内走向目标 NPC 的闭环寻路（自动检测卡在桌椅/长椅并左右绕障，OCR 校验 F 提示名字、忽略「坐下」）。参数 target_name（建议填目标 NPC 名如「鲁道夫」）、seconds（2~18，默认 12）、marker_color（每日委托请传 purple；酒馆来客用 blue）。返回 arrived_target 后调 interact(target_name) 或已由自动交互接管。\n" +
         "- move_character：短距移动角色或转动水平视角绕开室内桌椅/柱体。参数 direction（forward/backward/left/right/forward_left/forward_right/none）、duration_ms（100~3000）、turn_x（可选水平转视角像素，正右负左 -1200~1200）、stop_on_target_f（可选目标 NPC 名，检测到对应 F 停步）。\n" +

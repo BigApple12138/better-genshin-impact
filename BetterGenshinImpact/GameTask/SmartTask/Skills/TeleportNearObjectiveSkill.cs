@@ -53,7 +53,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
 
     /// <inheritdoc />
     public string Description =>
-        "读取当前追踪目标的真实提瓦特坐标：若命中本地委托路径脚本则沿路自动跑图；否则列出目标附近最多 8 个候选传送点并精准传送（遇未激活锚点会自动拉黑并顺延尝试下一个候选；可选参数 candidate_index 0~7 用于地形受阻时换同侧/高处传送点，use_pathing 默认 true）。结果码：ok / no_objective / teleport_candidates_unactivated / teleport_failed。";
+        "读取当前追踪目标的真实提瓦特坐标：若命中本地委托路径脚本则沿路自动跑图；否则列出目标附近最多 8 个候选传送点并精准传送（遇未激活锚点会自动拉黑并顺延尝试下一个候选；可选参数 candidate_index（0~7，默认 -1 自动选择）用于地形受阻时换同侧/高处传送点，use_pathing 默认 true）。结果码：ok / no_objective / teleport_candidates_unactivated / teleport_failed。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
@@ -192,20 +192,34 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 await new ReturnMainUiTask(runtime).Start(ct).ConfigureAwait(false);
                 InputHub.Foreground.SimulateAction(GIActions.OpenMap);
                 await runtime.Delay(MapReadyDelayMs, ct);
-                for (var attempt = 0; attempt < 2 && objectivePos == null; attempt++)
+                foreach (var mapName in candidateMaps)
                 {
-                    try
+                    for (var attempt = 0; attempt < 2 && objectivePos == null; attempt++)
                     {
-                        var found = tpTask.GetPositionFromBigMapNullable(nameof(MapTypes.Teyvat));
-                        if (found is { } fp && (Math.Abs(fp.X) > 0.01f || Math.Abs(fp.Y) > 0.01f))
+                        try
                         {
-                            objectivePos = fp;
-                            resolvedMapName = nameof(MapTypes.Teyvat);
+                            var found = tpTask.GetPositionFromBigMapNullable(mapName);
+                            if (found is { } fp && (Math.Abs(fp.X) > 0.01f || Math.Abs(fp.Y) > 0.01f)
+                                && IsMapCenterNearExpectedObjective(session.LastPlayerPosition, new MapCoordinate(fp.X, fp.Y, mapName), initialDistance))
+                            {
+                                objectivePos = fp;
+                                resolvedMapName = mapName;
+                            }
+                            else if (found is { } rejected)
+                            {
+                                TaskControl.Logger.LogWarning("智能任务：M 键重开大地图中心坐标 ({X:0.#}, {Y:0.#})[{Map}] 与追踪距离 {Dist} 或玩家位置不符，判定非目标中心并放弃采用",
+                                    rejected.X, rejected.Y, mapName, initialDistance);
+                            }
+                        }
+                        catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+                        {
+                            TaskControl.Logger.LogDebug(e, "智能任务：M 键重开大地图坐标识别失败（{Map} 第 {Attempt} 次）", mapName, attempt + 1);
                         }
                     }
-                    catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+
+                    if (objectivePos != null)
                     {
-                        TaskControl.Logger.LogDebug(e, "智能任务：M 键重开大地图坐标识别失败（第 {Attempt} 次）", attempt + 1);
+                        break;
                     }
                 }
             }
@@ -461,6 +475,33 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         return points.Take(maxCount).ToList();
     }
 
+    internal static bool IsMapCenterNearExpectedObjective(
+        MapCoordinate? playerPos,
+        MapCoordinate? centerPos,
+        double? trackerDistanceMeters)
+    {
+        if (playerPos == null || centerPos == null || trackerDistanceMeters is not > 30)
+        {
+            return false;
+        }
+
+        if (!string.Equals(playerPos.MapName, centerPos.MapName, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var dx = centerPos.X - playerPos.X;
+        var dy = centerPos.Y - playerPos.Y;
+        var coordDist = Math.Sqrt(dx * dx + dy * dy);
+        if (coordDist < 30)
+        {
+            return false;
+        }
+
+        var tolerance = Math.Max(150.0, trackerDistanceMeters.Value * 0.35);
+        return Math.Abs(coordDist - trackerDistanceMeters.Value) <= tolerance;
+    }
+
     /// <summary>
     /// 校验兜底复用的旧目标坐标是否与当前追踪距离一致，防止跨章节/跨国后仍把玩家传回上一章的旧锚点。
     /// </summary>
@@ -588,21 +629,9 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             return order;
         }
 
-        var first = SelectCandidateTeleport(candidates, requestedIndex);
-        if (first == null || first.Failed)
-        {
-            return order;
-        }
-
-        var startPos = 0;
-        for (var i = 0; i < candidates.Count; i++)
-        {
-            if (string.Equals(candidates[i].Id, first.Id, StringComparison.Ordinal))
-            {
-                startPos = i;
-                break;
-            }
-        }
+        var startPos = requestedIndex >= 0 && requestedIndex < candidates.Count
+            ? requestedIndex
+            : Math.Max(0, candidates.ToList().FindIndex(c => !c.Failed));
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (var i = startPos; i < candidates.Count && order.Count < maxAttempts; i++)
