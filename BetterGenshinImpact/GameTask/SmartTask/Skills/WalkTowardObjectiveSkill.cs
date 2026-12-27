@@ -675,7 +675,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             return new SmartToolResult(true, "arrived", "目标附近已检测到 F 交互提示，停止前进");
                         }
 
-                        var verifyInterval = lastFVerifiedMatch ? 350 : 900;
+                        const int verifyInterval = 900;
                         if (elapsedMs - lastFVerifyMs >= verifyInterval)
                         {
                             lastFVerifyMs = elapsedMs;

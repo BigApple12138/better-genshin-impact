@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -352,6 +353,7 @@ public sealed class SmartAgentLoop
         // 3. 主循环：稀疏 LLM 决策 + 确定性快反射/回退，直到完成、超时或无法决策
         var futileCombatWalk = 0;
         var forceSwitchCommission = false;
+        var forceSwitchCursor = 0;
         var consecutiveTalkReflexes = 0;
         var consecutiveDialogueFReflexes = 0;
         var recentDistanceShrinking = false;
@@ -376,7 +378,29 @@ public sealed class SmartAgentLoop
             SmartDecision? decision = null;
             string? rawReply = null;
             string? tag = null;
-            if (observation.UiState == SmartUiState.MainUi
+            if (forceSwitchCommission && observation.Commissions is { Entries.Count: > 0 })
+            {
+                var entries = observation.Commissions.Entries;
+                var currentTitle = prevBuiltinTitle ?? observation.ActiveCommission?.Title;
+                var pool = string.IsNullOrWhiteSpace(currentTitle)
+                    ? entries
+                    : entries.Where(e => string.IsNullOrWhiteSpace(e.Name)
+                                         || (!e.Name.Contains(currentTitle, StringComparison.Ordinal)
+                                             && !currentTitle.Contains(e.Name, StringComparison.Ordinal))).ToList();
+                if (pool.Count == 0)
+                {
+                    pool = entries.ToList();
+                }
+
+                var nextEntry = pool[forceSwitchCursor++ % pool.Count];
+                decision = new SmartDecision("track_commission",
+                    new JObject { ["index"] = nextEntry.Index },
+                    "回退：当前委托连续无进展，0-LLM 切换其它未完成候选委托");
+                tag = "[回退]";
+                forceSwitchCommission = false;
+                consecutiveDialogueFReflexes = 0;
+            }
+            else if (observation.UiState == SmartUiState.MainUi
                 && !string.IsNullOrWhiteSpace(observation.DialogueInteractTargetName)
                 && consecutiveDialogueFReflexes < 2)
             {
@@ -426,17 +450,6 @@ public sealed class SmartAgentLoop
                 tag = "[回退]";
             }
 
-            // 战斗/行走往返长期无进展时强制切换委托，避免在不可达目标上烧尽 LLM 预算
-            if (forceSwitchCommission && observation.Commissions is { Entries.Count: > 0 })
-            {
-                var nextEntry = observation.Commissions.Entries[steps % observation.Commissions.Entries.Count];
-                decision = new SmartDecision("track_commission",
-                    new JObject { ["index"] = nextEntry.Index },
-                    "回退：战斗/行走往返无进展，切换委托");
-                tag = "[回退]";
-                forceSwitchCommission = false;
-            }
-
             // 3.2 执行决策并观察；若本步是决策选择的 read_commissions 则按进度判定完成，
             //     并重置自动校验计数，避免下一步立刻重复读取委托页
             var prevDoneCount = doneCount;
@@ -467,8 +480,9 @@ public sealed class SmartAgentLoop
             var switchedToDifferentCommission = !string.IsNullOrEmpty(prevBuiltinTitle)
                                                 && !string.IsNullOrEmpty(currentBuiltinTitle)
                                                 && !string.Equals(prevBuiltinTitle, currentBuiltinTitle, StringComparison.Ordinal);
-            if (switchedToDifferentCommission
-                || (HasMeaningfulTrackerChange(prevTrackerCore, trackerCore) && !seenTrackerCores.Contains(trackerCore)))
+            if (!string.IsNullOrWhiteSpace(trackerCore)
+                && (switchedToDifferentCommission || HasMeaningfulTrackerChange(prevTrackerCore, trackerCore))
+                && !seenTrackerCores.Contains(trackerCore))
             {
                 stepsSinceCommissionProgress = 0;
             }

@@ -597,6 +597,7 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
         return markerColor switch
         {
             "auto" => DetectBlueCardMarkerCenter(ra.SrcMat)
+                      ?? QuestMarkerDetector.FindPixelCenter(ra)
                       ?? QuestMarkerDetector.FindPixelCenter(ra, ignoreCharacterBodyMask: true),
             "purple" => QuestMarkerDetector.FindPixelCenter(ra)
                         ?? QuestMarkerDetector.FindPixelCenter(ra, ignoreCharacterBodyMask: true),
