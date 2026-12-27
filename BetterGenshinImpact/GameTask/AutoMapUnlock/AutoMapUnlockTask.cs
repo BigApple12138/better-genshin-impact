@@ -1,14 +1,19 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Script.Dependence.Model.TimerConfig;
+using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoCrystalFly;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
+using BetterGenshinImpact.GameTask.AutoPathing.MapMarker;
+using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 using BetterGenshinImpact.GameTask.AutoTrackPath;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
@@ -20,10 +25,13 @@ using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SmartTask;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
 using BetterGenshinImpact.GameTask.SoloTask;
+using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Service.Notification;
 using BetterGenshinImpact.Service.Notification.Model.Enum;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
+using OpenCvSharp;
+using Vanara.PInvoke;
 
 namespace BetterGenshinImpact.GameTask.AutoMapUnlock;
 
@@ -47,6 +55,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
 
     private readonly GameRuntime _runtime;
     private readonly AllConfig _config;
+    private readonly AllConfig _navConfig;
 
     /// <summary>
     /// 创建自动开图与探索任务。
@@ -55,7 +64,33 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
     {
         _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
         _config = config ?? throw new ArgumentNullException(nameof(config));
+        try
+        {
+            _navConfig = JsonSerializer.Deserialize<AllConfig>(
+                JsonSerializer.Serialize(config, ConfigService.JsonOptions), ConfigService.JsonOptions) ?? new AllConfig();
+            _navConfig.TpConfig.BigMapPositioningMode = BigMapPositioningMode.LandmarkFirst;
+        }
+        catch (Exception ex)
+        {
+            TaskControl.Logger.LogWarning(ex, "自动开图：克隆导航配置失败，回退到基础配置克隆");
+            _navConfig = config;
+        }
+
+        try
+        {
+            _landmarkTpConfig = JsonSerializer.Deserialize<TpConfig>(
+                JsonSerializer.Serialize(_navConfig.TpConfig, ConfigService.JsonOptions), ConfigService.JsonOptions)
+                ?? new TpConfig();
+        }
+        catch (Exception ex)
+        {
+            TaskControl.Logger.LogWarning(ex, "自动开图：克隆 TpConfig 失败，使用默认 TpConfig");
+            _landmarkTpConfig = new TpConfig();
+        }
+        _landmarkTpConfig.BigMapPositioningMode = BigMapPositioningMode.LandmarkFirst;
     }
+
+    private readonly TpConfig _landmarkTpConfig;
 
     /// <inheritdoc />
     public async Task<SoloTaskResult<NoData>> RunAsync(AutoMapUnlockParam param, CancellationToken ct)
@@ -74,9 +109,10 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
         var smartConfig = _config.SmartTaskConfig;
         var plannerModel = SmartLlmClient.ResolveModelName(_config, SmartModelTier.Planner);
         var configError = SmartLlmClient.ValidateConfiguration(_config, plannerModel);
-        if (configError != null)
+        var llmAvailable = configError == null;
+        if (!llmAvailable)
         {
-            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, $"LLM 配置不可用：{configError}");
+            TaskControl.Logger.LogWarning("自动开图：LLM 配置不可用（{Error}），非黑雾兜底段将跳过，黑雾段仍使用网络定位与标记导航推进", configError);
         }
 
         // 1. 从全量 tp.json 规划本轮待解锁点位（区分“该区域无点位配置”与“已全部解锁”）
@@ -132,18 +168,14 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
             ["return_main_ui"] = new ReturnMainUiSkill(),
             ["ocr_screen"] = new OcrScreenSkill()
         };
-        if (smartConfig.EnableHumanTakeover)
-        {
-            skills["request_human_takeover"] = new RequestHumanTakeoverSkill(SmartHumanTakeoverHub.Shared);
-        }
-
         var allowedTools = skills.Keys
             .Concat([SmartAgentToolkit.ToolUpdatePlan, SmartAgentRuntime.ToolFinishTask])
             .ToHashSet(StringComparer.Ordinal);
-        var systemPrompt = MapUnlockPlanner.BuildSystemPrompt(skills.Values, openChestsAlongWay, smartConfig.EnableHumanTakeover);
+        var systemPrompt = MapUnlockPlanner.BuildSystemPrompt(skills.Values, openChestsAlongWay, false);
 
         IDisposable? autoPickLease = null;
         IDisposable? autoEatLease = null;
+        SmartRunLogger? runLogger = null;
         LivePerceptionBus? perceptionBus = null;
         var unlockedCount = 0;
         var skippedCount = 0;
@@ -154,6 +186,15 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
 
         try
         {
+            try
+            {
+                runLogger = new SmartRunLogger(Global.Absolute(Path.Combine("log", "AutoMapUnlock")));
+            }
+            catch (Exception ex)
+            {
+                TaskControl.Logger.LogWarning(ex, "自动开图：创建决策日志目录失败，本次仅写主日志");
+            }
+
             // 挂载精准滚轮自动拾取与自动吃药
             try
             {
@@ -194,11 +235,11 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
 
                 var target = targets[idx];
                 TaskControl.Logger.LogInformation(
-                    "自动开图：[{Index}/{Total}] 前往{Kind}「{Name}」({X:0.#}, {Y:0.#})",
-                    idx + 1, targets.Count, target.IsStatue ? "七天神像" : "传送锚点", target.Name, target.X, target.Y);
+                    "自动开图：[{Index}/{Total}] 前往{Kind}「{Name}」(ID={Id}, {X:0.#}, {Y:0.#})",
+                    idx + 1, targets.Count, target.IsStatue ? "七天神像" : "传送锚点", target.Name, target.Id, target.X, target.Y);
 
                 // 先尝试传送到离目标最近的已解锁锚点；若遇黑雾区大地图范围识别失败，立刻改走可见蓝锚点直传不再空转
-                var (teleportedNear, detectedFog) = await TryTeleportNearTargetAsync(
+                var (teleportedNear, detectedFog, anchorX, anchorY) = await TryTeleportNearTargetAsync(
                     teyvatScene.Points, target, unactivatedAnchorIds, regionInFogOfWar, unlockedCount == 0, fogBluePickIndex, ct)
                     .ConfigureAwait(false);
                 if (detectedFog)
@@ -233,6 +274,41 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                     }
                 }
 
+                if (regionInFogOfWar || detectedFog)
+                {
+                    SmartToolResult markerRes;
+                    try
+                    {
+                        markerRes = await TryUnlockByMarkerAsync(target, skillSession, maxMinutesPerTarget, anchorX, anchorY, ct)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
+                    {
+                        markerRes = new SmartToolResult(false, "marker_nav_exception", $"标记开图流程异常：{ex.Message}");
+                    }
+                    if (markerRes.Success)
+                    {
+                        unlockedCount++;
+                        fogBluePickIndex = 0;
+                        if (target.IsStatue)
+                        {
+                            regionInFogOfWar = false;
+                        }
+                        MapUnlockProgressStore.MarkUnlocked(target.Id, logger: TaskControl.Logger);
+                        TaskControl.Logger.LogInformation("自动开图：已完成「{Name}」(ID={Id})（累计成功 {Unlocked}，跳过 {Skipped}）",
+                            target.Name, target.Id, unlockedCount, skippedCount);
+                    }
+                    else
+                    {
+                        skippedCount++;
+                        fogBluePickIndex++;
+                        TaskControl.Logger.LogWarning("自动开图：跳过「{Name}」(ID={Id})：{Reason}（锚点轮换索引={Pick}）",
+                            target.Name, target.Id, markerRes.Message, fogBluePickIndex);
+                    }
+
+                    continue;
+                }
+
                 skillSession.LastTool = null;
                 SmartToolResult? lastResult = null;
                 var goal = $"解锁「{target.Country}」{(target.IsStatue ? "七天神像" : "传送锚点")}：{target.Name}（目标坐标 {target.X:0.#}, {target.Y:0.#}）";
@@ -246,7 +322,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                     MaxConsecutiveFailures: 5,
                     MaxStepsWithoutProgress: 12,
                     EnableDualModelRouting: false,
-                    EnableHumanTakeover: smartConfig.EnableHumanTakeover,
+                    EnableHumanTakeover: false,
                     HumanTakeoverTimeoutMinutes: smartConfig.HumanTakeoverTimeoutMinutes,
                     HumanTakeoverTimeoutAction: SmartTaskConfig.ResolveTakeoverTimeoutAction(smartConfig.HumanTakeoverTimeoutAction));
 
@@ -256,7 +332,19 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                 var llmCalls = 0;
 
                 var runtimeLoop = new SmartAgentRuntime(profile, TaskControl.Logger, SmartHumanTakeoverHub.Shared);
-                var runResult = await runtimeLoop.RunAsync(
+                if (!llmAvailable)
+                {
+                    skippedCount++;
+                    TaskControl.Logger.LogWarning("自动开图：「{Name}」(ID={Id}) 非黑雾段需要 LLM 但配置不可用，跳过", target.Name, target.Id);
+                    continue;
+                }
+
+                SmartAgentRunResult? runResult = null;
+                using var targetLoopCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                targetLoopCts.CancelAfter(TimeSpan.FromMinutes(maxMinutesPerTarget));
+                try
+                {
+                    runResult = await runtimeLoop.RunAsync(
                     decide: async (step, prompt, _, token) =>
                     {
                         skillSession.CurrentStep = step + 1;
@@ -305,7 +393,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
 
                         else
                         {
-                            sb.AppendLine("【黑雾区无坐标提示】当前小地图处于黑雾区暂无法读取坐标，请勿调用 walk_to_coordinate！请直接观察左上角小地图里的灰色神像/锚点图标方向，并结合 3D 画面里冲天的红色光柱，用 move_character 转向并直奔红光柱点亮。");
+                            sb.AppendLine("【黑雾区无坐标提示】当前小地图处于黑雾区暂无法读取坐标，请勿调用 walk_to_coordinate！请结合 3D 画面里冲天的红色光柱、神像轮廓与道路走向，用 move_character 转向推进。");
                         }
 
                         if (!string.IsNullOrWhiteSpace(obs?.RelativeDirectionToObjective))
@@ -346,15 +434,22 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                         lastResult = res;
                         return res;
                     },
-                    log: null,
-                    ct: ct).ConfigureAwait(false);
+                    log: entry => runLogger?.LogStep(entry),
+                    ct: targetLoopCts.Token,
+                    logDirectory: runLogger?.RunDirectory).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested && targetLoopCts.IsCancellationRequested)
+                {
+                    TaskControl.Logger.LogWarning("自动开图：「{Name}」(ID={Id}) 达到单点最大运行时间 {Min} 分钟，安全跳过",
+                        target.Name, target.Id, maxMinutesPerTarget);
+                }
 
                 if (stoppedForFocus)
                 {
                     break;
                 }
 
-                if (runResult.Success)
+                if (runResult?.Success == true)
                 {
                     unlockedCount++;
                     if (target.IsStatue)
@@ -373,12 +468,14 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                     {
                         fogBluePickIndex++;
                     }
-                    TaskControl.Logger.LogWarning("自动开图：跳过「{Name}」：{Reason}", target.Name, runResult.Message);
+                    TaskControl.Logger.LogWarning("自动开图：跳过「{Name}」(ID={Id})：{Reason}",
+                        target.Name, target.Id, runResult?.Message ?? "单点超时或被中断");
                 }
             }
         }
         finally
         {
+            runLogger?.Dispose();
             skillSession.PerceptionBus = null;
             if (perceptionBus != null)
             {
@@ -436,7 +533,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
         return false;
     }
 
-    private async Task<(bool Teleported, bool DetectedFogOfWar)> TryTeleportNearTargetAsync(
+    private async Task<(bool Teleported, bool DetectedFogOfWar, double? AnchorX, double? AnchorY)> TryTeleportNearTargetAsync(
         IReadOnlyList<AutoTrackPath.Model.GiTpPosition> allTeyvatPoints,
         MapUnlockTarget target,
         HashSet<string> unactivatedAnchorIds,
@@ -448,7 +545,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
         var detectedFog = regionInFogOfWar;
         try
         {
-            var tpTask = new TpTask(_runtime, _config, ct);
+            var tpTask = new TpTask(_runtime, _navConfig, ct);
             var regionSwitchFailed = false;
 
             // 首座神像先用 ~2.6s 切到目标大区做 50ms 黑雾快判，命中黑雾立刻省掉 TpTask.Tp 的 30s 无效重试
@@ -481,8 +578,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                 }
                 catch (Exception switchEx) when (switchEx is not NormalEndException and not OperationCanceledException)
                 {
-                    regionSwitchFailed = true;
-                    TaskControl.Logger.LogDebug(switchEx, "自动开图：黑雾预检切换区域「{Country}」失败", target.Country);
+                    TaskControl.Logger.LogDebug(switchEx, "自动开图：黑雾预检切换区域「{Country}」失败，继续常规锚点传送路径", target.Country);
                 }
             }
 
@@ -501,7 +597,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                     try
                     {
                         await tpTask.Tp(anchor.X, anchor.Y, nameof(MapTypes.Teyvat)).ConfigureAwait(false);
-                        return (true, false);
+                        return (true, false, null, null);
                     }
                     catch (TpPointNotActivate)
                     {
@@ -545,37 +641,36 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                 var areaReady = true;
                 if (!onBigMap)
                 {
-                    InputHub.Foreground.Keyboard.KeyPress(Vanara.PInvoke.User32.VK.VK_M);
+                    InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_M);
                     await _runtime.Delay(700, ct).ConfigureAwait(false);
-                    if (!string.IsNullOrWhiteSpace(target.Country))
+                }
+
+                if (!string.IsNullOrWhiteSpace(target.Country))
+                {
+                    try
                     {
-                        try
-                        {
-                            await tpTask.SwitchArea(target.Country).ConfigureAwait(false);
-                        }
-                        catch (Exception switchEx) when (switchEx is not NormalEndException and not OperationCanceledException)
-                        {
-                            regionSwitchFailed = true;
-                            areaReady = false;
-                            TaskControl.Logger.LogDebug(switchEx, "自动开图：黑雾区切换区域「{Country}」失败，放弃在旧区点击蓝锚点", target.Country);
-                        }
+                        await tpTask.SwitchArea(target.Country).ConfigureAwait(false);
+                    }
+                    catch (Exception switchEx) when (switchEx is not NormalEndException and not OperationCanceledException)
+                    {
+                        regionSwitchFailed = true;
+                        areaReady = false;
+                        TaskControl.Logger.LogDebug(switchEx, "自动开图：黑雾区切换区域「{Country}」失败，放弃在旧区点击蓝锚点", target.Country);
                     }
                 }
 
                 if (areaReady)
                 {
-                    var blueTeleported = await TeleportNearObjectiveSkill
-                        .TryTeleportViaVisibleBlueWaypointAsync(
-                            _runtime,
-                            QuestMarkerMode.StoryGoldAndBlue,
-                            ct,
-                            preferredAnchor: null,
-                            blueWaypointRankIndex: fogBluePickIndex)
+                    var bluePick = await TeleportNearObjectiveSkill
+                        .TryTeleportNearestBlueToWorldTargetAsync(
+                            _runtime, target.X, target.Y, nameof(MapTypes.Teyvat), _landmarkTpConfig, fogBluePickIndex, ct)
                         .ConfigureAwait(false);
-                    if (blueTeleported)
+                    if (bluePick.Teleported)
                     {
-                        return (true, true);
+                        return (true, true, bluePick.AnchorX, bluePick.AnchorY);
                     }
+
+                    TaskControl.Logger.LogDebug("自动开图：网络定位选蓝锚点未成功：{Reason}", bluePick.Reason);
                 }
 
                 // 未点击成功时安全退出大地图回到主界面，避免影响后续动作
@@ -605,7 +700,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                     try
                     {
                         await tpTask.Tp(border.X, border.Y, nameof(MapTypes.Teyvat)).ConfigureAwait(false);
-                        return (true, detectedFog);
+                        return (true, detectedFog, null, null);
                     }
                     catch (TpPointNotActivate)
                     {
@@ -631,6 +726,253 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
             TaskControl.Logger.LogDebug(e, "自动开图：传送至目标附近失败，改从当前位置出发");
         }
 
-        return (false, detectedFog);
+        return (false, detectedFog, null, null);
+    }
+
+    private async Task<SmartToolResult> TryUnlockByMarkerAsync(
+        MapUnlockTarget target,
+        SmartSkillSession session,
+        int maxMinutes,
+        double? anchorX,
+        double? anchorY,
+        CancellationToken ct)
+    {
+        using var targetCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        targetCts.CancelAfter(TimeSpan.FromMinutes(maxMinutes));
+        var token = targetCts.Token;
+        var destination = new Point2d(target.X, target.Y);
+        var leg = new MarkerMovement(MoveModeEnum.Dash.Code, true, 0, MapTypes.Teyvat);
+        if (anchorX.HasValue && anchorY.HasValue)
+        {
+            var d = Math.Sqrt((target.X - anchorX.Value) * (target.X - anchorX.Value)
+                              + (target.Y - anchorY.Value) * (target.Y - anchorY.Value));
+            leg = leg with { WorldLength = d };
+        }
+
+        try
+        {
+            using (var mainCheck = _runtime.CaptureToRectArea())
+            {
+                if (!GameObserver.IsPlayableMainUi(mainCheck))
+                {
+                    await new ReturnMainUiTask(_runtime).Start(token).ConfigureAwait(false);
+                }
+            }
+
+            var tp = new TpTask(_runtime, _navConfig, token);
+            var nav = new MapMarkerNavigation(_runtime, tp);
+            var reachedEnd = false;
+            try
+            {
+                await nav.MoveAsync(leg, destination, token, frame =>
+                {
+                    if (Bv.IsInTalkUi(frame) || Bv.FindF(frame))
+                    {
+                        throw new HandledException("marker_f_prompt");
+                    }
+                }).ConfigureAwait(false);
+                reachedEnd = true;
+            }
+            catch (HandledException hex) when (hex.Message == "marker_f_prompt")
+            {
+            }
+
+            if (reachedEnd)
+            {
+                try
+                {
+                    await nav.StopTrackingAsync(leg, destination, token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    TaskControl.Logger.LogDebug(ex, "自动开图：标记到达后停追未完成，继续检查交互提示");
+                }
+            }
+
+            var sawInteract = false;
+            for (var step = 0; step < 8; step++)
+            {
+                token.ThrowIfCancellationRequested();
+                using (var frame = _runtime.CaptureToRectArea())
+                {
+                    if (Bv.IsInTalkUi(frame))
+                    {
+                        sawInteract = true;
+                        break;
+                    }
+
+                    if (Bv.FindF(frame))
+                    {
+                        var interact = await new InteractSkill()
+                            .ExecuteAsync(_runtime, _config, session, new JObject(), token).ConfigureAwait(false);
+                        sawInteract = interact.Success;
+                        break;
+                    }
+                }
+
+                InputHub.Foreground.Keyboard.KeyDown(User32.VK.VK_W);
+                try
+                {
+                    await _runtime.Delay(320, token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_W);
+                }
+
+                await _runtime.Delay(160, token).ConfigureAwait(false);
+            }
+
+            if (!sawInteract)
+            {
+                await CloseBigMapBestEffortAsync(token).ConfigureAwait(false);
+                return new SmartToolResult(false, "no_f_prompt", "标记导航后未出现 F 交互提示，跳过以免误记完成");
+            }
+
+            await _runtime.Delay(1200, token).ConfigureAwait(false);
+            var settled = false;
+            var nonUiStreak = 0;
+            var deadline = DateTime.UtcNow.AddSeconds(35);
+            while (DateTime.UtcNow < deadline)
+            {
+                token.ThrowIfCancellationRequested();
+                using (var frame = _runtime.CaptureToRectArea())
+                {
+                    if (GameObserver.IsPlayableMainUi(frame))
+                    {
+                        settled = true;
+                        break;
+                    }
+
+                    if (Bv.IsInTalkUi(frame))
+                    {
+                        await new AutoDialogueSkill()
+                            .ExecuteAsync(_runtime, _config, session, new JObject { ["seconds"] = 20 }, token)
+                            .ConfigureAwait(false);
+                        continue;
+                    }
+                }
+
+                nonUiStreak++;
+                if (nonUiStreak >= 6 && nonUiStreak % 4 == 0)
+                {
+                    InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
+                }
+
+                await _runtime.Delay(700, token).ConfigureAwait(false);
+            }
+
+            if (!settled)
+            {
+                await CloseBigMapBestEffortAsync(token).ConfigureAwait(false);
+                return new SmartToolResult(false, "post_ui_stuck", "点亮交互后 35 秒内未回到可操作主界面，暂不记为成功");
+            }
+
+            var verified = await VerifyTargetLitOnBigMapAsync(tp, target, token).ConfigureAwait(false);
+            return verified
+                ? new SmartToolResult(true, "unlocked_verified", $"已点亮并在地图上确认「{target.Name}」(ID={target.Id}) 图标状态")
+                : new SmartToolResult(false, "verify_not_confirmed", "地图上未能确认该神像/锚点已解锁（未写入完成记录）");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && targetCts.IsCancellationRequested)
+        {
+            await CloseBigMapBestEffortAsync(CancellationToken.None).ConfigureAwait(false);
+            return new SmartToolResult(false, "target_timeout", $"达到单点最大运行时间 {maxMinutes} 分钟，安全跳过");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
+        {
+            await CloseBigMapBestEffortAsync(CancellationToken.None).ConfigureAwait(false);
+            return new SmartToolResult(false, "marker_nav_failed", $"标记导航失败：{ex.Message}");
+        }
+    }
+
+    private async Task<bool> VerifyTargetLitOnBigMapAsync(TpTask tp, MapUnlockTarget target, CancellationToken ct)
+    {
+        InputHub.Foreground.SimulateAction(GIActions.OpenMap);
+        await _runtime.Delay(900, ct).ConfigureAwait(false);
+
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(target.Country))
+            {
+                await tp.SwitchArea(target.Country).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is not NormalEndException and not OperationCanceledException)
+        {
+            TaskControl.Logger.LogDebug(ex, "自动开图：校验前切换大区失败");
+        }
+
+        bool verified;
+        using (var mapCapture = _runtime.CaptureToRectArea())
+        {
+            var positioning = new BigMapPositioning(_landmarkTpConfig, TaskControl.Logger);
+            if (!positioning.CheckMap(mapCapture, out var zoom) || zoom is not double z)
+            {
+                verified = false;
+            }
+            else
+            {
+                var grid = positioning.GetGrid(mapCapture.CacheGreyMat, nameof(MapTypes.Teyvat), z);
+                if (grid == null)
+                {
+                    verified = false;
+                }
+                else
+                {
+                    var px = grid.OffsetX - grid.PixelsPerUnit * target.X;
+                    var py = grid.OffsetY - grid.PixelsPerUnit * target.Y;
+                    verified = HasBlueCoreAt(mapCapture.SrcMat, px, py);
+                    TaskControl.Logger.LogInformation("自动开图：点亮校验「{Name}」(ID={Id}) 网格RMS={Rms:0.00}px，像素({Px:0.#},{Py:0.#})，含蓝芯={Blue}",
+                        target.Name, target.Id, grid.ErrorPx, px, py, verified);
+                }
+            }
+        }
+
+        await CloseBigMapBestEffortAsync(ct).ConfigureAwait(false);
+        return verified;
+    }
+
+    private static bool HasBlueCoreAt(Mat bgr, double px, double py)
+    {
+        var rect = new Rect((int)Math.Round(px) - 16, (int)Math.Round(py) - 16, 32, 32)
+            .Intersect(new Rect(0, 0, bgr.Cols, bgr.Rows));
+        if (rect.Width < 16 || rect.Height < 16)
+        {
+            return false;
+        }
+
+        using var roi = new Mat(bgr, rect);
+        using var hsv = roi.CvtColor(ColorConversionCodes.BGR2HSV);
+        using var blueMask = new Mat();
+        Cv2.InRange(hsv, new Scalar(90, 90, 140), new Scalar(120, 255, 255), blueMask);
+        var ratio = Cv2.CountNonZero(blueMask) / (double)(rect.Width * rect.Height);
+        return ratio >= 0.04;
+    }
+
+    private async Task CloseBigMapBestEffortAsync(CancellationToken ct)
+    {
+        try
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                bool openMap;
+                using (var frame = _runtime.CaptureToRectArea())
+                {
+                    openMap = Bv.IsInBigMapUi(frame);
+                }
+
+                if (!openMap)
+                {
+                    break;
+                }
+
+                InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
+                await _runtime.Delay(500, ct).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            TaskControl.Logger.LogDebug(ex, "自动开图：关闭大地图兜底异常");
+        }
     }
 }

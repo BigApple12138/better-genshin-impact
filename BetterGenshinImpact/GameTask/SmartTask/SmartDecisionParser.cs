@@ -52,6 +52,7 @@ public static class SmartDecisionParser
             return null;
         }
 
+        var hasNonWhitelistToolRoot = false;
         try
         {
             // 去掉 Markdown 代码围栏，先截取第一个 { 到最后一个 } 之间的单对象 JSON 尝试解析
@@ -60,7 +61,12 @@ public static class SmartDecisionParser
             var end = cleaned.LastIndexOf('}');
             if (start < 0 || end <= start)
             {
-                return TryParseDsmlInvoke(reply, allowedTools, out var dsmlOnly) ? dsmlOnly : null;
+                if (TryParseDsmlInvoke(reply, allowedTools, out var dsmlOnly))
+                {
+                    return dsmlOnly;
+                }
+
+                return TrySalvageToolCall(reply, allowedTools);
             }
 
             try
@@ -69,6 +75,11 @@ public static class SmartDecisionParser
                 if (TryBuildDecision(root, allowedTools, out var single))
                 {
                     return single;
+                }
+
+                if (root["tool"] is JValue { Type: JTokenType.String })
+                {
+                    hasNonWhitelistToolRoot = true;
                 }
             }
             catch (JsonException)
@@ -113,13 +124,156 @@ public static class SmartDecisionParser
             }
 
             // 标准 JSON 解析均未命中时，兜底解析 DeepSeek 原生 DSML 工具调用 XML
-            return TryParseDsmlInvoke(reply, allowedTools, out var dsmlDecision) ? dsmlDecision : null;
+            if (TryParseDsmlInvoke(reply, allowedTools, out var dsmlDecision))
+            {
+                return dsmlDecision;
+            }
+
+            return hasNonWhitelistToolRoot ? null : TrySalvageToolCall(reply, allowedTools);
         }
         catch (Exception)
         {
             // 非法 JSON、类型异常等一律视为无效决策
             return null;
         }
+    }
+
+    private static readonly Regex ToolFieldPattern = new(
+        @"""tool""\s*:\s*""(?<tool>[A-Za-z_][A-Za-z0-9_]*)""",
+        RegexOptions.Compiled);
+
+    private static readonly Regex ArgsFieldPattern = new(
+        @"""args""\s*:\s*",
+        RegexOptions.Compiled);
+
+    private static readonly Regex ReasonFieldPattern = new(
+        @"""reason""\s*:\s*""(?<reason>(?:\\.|[^""\\])*)""",
+        RegexOptions.Compiled);
+
+    private static SmartDecision? TrySalvageToolCall(string reply, IReadOnlySet<string> allowedTools)
+    {
+        var allTools = ToolFieldPattern.Matches(reply);
+        for (var i = 0; i < allTools.Count; i++)
+        {
+            var match = allTools[i];
+            var tool = match.Groups["tool"].Value;
+            if (!allowedTools.Contains(tool))
+            {
+                continue;
+            }
+
+            var sliceStart = match.Index + match.Length;
+            var nextToolIdx = i + 1 < allTools.Count ? allTools[i + 1].Index : reply.Length;
+            var windowEnd = Math.Min(reply.Length, Math.Min(sliceStart + 1500, nextToolIdx));
+            if (windowEnd <= sliceStart)
+            {
+                continue;
+            }
+
+            var slice = reply[sliceStart..windowEnd];
+            var args = new JObject();
+            var argsMatch = ArgsFieldPattern.Match(slice);
+            if (argsMatch.Success)
+            {
+                var p = argsMatch.Index + argsMatch.Length;
+                while (p < slice.Length && char.IsWhiteSpace(slice[p]))
+                {
+                    p++;
+                }
+
+                if (p >= slice.Length || slice[p] != '{')
+                {
+                    continue;
+                }
+
+                if (!TryExtractBalancedObject(slice, p, out var jsonText))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if (JObject.Parse(jsonText) is not JObject parsed)
+                    {
+                        continue;
+                    }
+
+                    args = parsed;
+                }
+                catch (JsonException)
+                {
+                    continue;
+                }
+            }
+
+            var reason = "salvage_fallback";
+            var reasonMatch = ReasonFieldPattern.Match(slice);
+            if (reasonMatch.Success)
+            {
+                reason = reasonMatch.Groups["reason"].Value;
+            }
+
+            var candidate = new JObject
+            {
+                ["tool"] = tool,
+                ["args"] = args,
+                ["reason"] = reason
+            };
+            if (TryBuildDecision(candidate, allowedTools, out var decision))
+            {
+                return decision;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool TryExtractBalancedObject(string text, int openIndex, out string json)
+    {
+        json = string.Empty;
+        var depth = 0;
+        var inString = false;
+        var escaped = false;
+        for (var i = openIndex; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (inString)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                }
+                else if (ch == '\\')
+                {
+                    escaped = true;
+                }
+                else if (ch == '"')
+                {
+                    inString = false;
+                }
+                continue;
+            }
+
+            if (ch == '"')
+            {
+                inString = true;
+            }
+            else if (ch == '{')
+            {
+                depth++;
+            }
+            else if (ch == '}')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    json = text[openIndex..(i + 1)];
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

@@ -195,6 +195,14 @@ public sealed class SmartAgentRuntime
                     consecutiveFailures++;
                     lastToolFailed = true;
                     var errText = error ?? "模型未返回合法决策 JSON";
+                    var replyPreview = (rawReply ?? string.Empty).Replace("\r", " ").Replace("\n", " ");
+                    if (replyPreview.Length > 500)
+                    {
+                        replyPreview = replyPreview[..500];
+                    }
+
+                    _logger.LogWarning("智能任务决策失败（{Count}/{Max}）：{Error}，原始回复：{Reply}",
+                        consecutiveFailures, _profile.MaxConsecutiveFailures, errText, replyPreview);
                     _hub.PublishTrace(steps, "WARN", $"决策失败（{consecutiveFailures}/{_profile.MaxConsecutiveFailures}）：{errText}");
                     log?.Invoke(new SmartLogEntry(steps, $"tier={tier}", rawReply, "invalid_decision", errText, Math.Round(Elapsed().TotalSeconds, 3)));
 
@@ -302,6 +310,8 @@ public sealed class SmartAgentRuntime
                 {
                     if (_profile.EnableHumanTakeover)
                     {
+                        _logger.LogWarning("智能任务连续 {Stalls} 步无进展，准备请求人工接管（超时 {Minutes} 分钟），最近动作：{Tool}",
+                            stepsWithoutProgress, _profile.HumanTakeoverTimeoutMinutes, decision.Tool);
                         var resolution = await _hub.RequestTakeoverAsync(
                             SmartTakeoverReason.MaxStallsReached,
                             $"连续 {stepsWithoutProgress} 步未取得明显进展（最近动作：{decision.Tool}），请手动脱困后点击“继续”。",

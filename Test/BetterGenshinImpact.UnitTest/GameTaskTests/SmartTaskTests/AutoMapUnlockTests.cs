@@ -2,6 +2,7 @@ using System.IO;
 using System.Reflection;
 using BetterGenshinImpact.GameTask.AutoMapUnlock;
 using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
+using BetterGenshinImpact.GameTask.SmartTask;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
 using BetterGenshinImpact.GameTask.SoloTask;
 using OpenCvSharp;
@@ -146,5 +147,36 @@ public sealed class AutoMapUnlockTests
         Assert.NotNull(attr);
         Assert.Equal(AutoMapUnlockTask.TaskId, attr!.Id);
         Assert.Equal("自动开图与探索", attr.DisplayName);
+    }
+
+    [Fact]
+    public void FilterUnlockedBlueWaypoints_DeduplicatesOverlappingTemplateHitsAndSkipsHud()
+    {
+        using var canvas = new Mat(new Size(1920, 1080), MatType.CV_8UC3, new Scalar(25, 22, 18));
+        var a = new Rect(600, 400, 28, 36);
+        var aDup1 = new Rect(602, 401, 27, 35);
+        var aDup2 = new Rect(599, 399, 29, 36);
+        var hud = new Rect(1760, 100, 28, 36);
+        foreach (var r in new[] { a, aDup1, aDup2, hud })
+        {
+            Cv2.Rectangle(canvas, r, new Scalar(235, 195, 65), -1);
+        }
+
+        var filtered = TeleportNearObjectiveSkill.FilterUnlockedBlueWaypoints(canvas, [a, aDup1, aDup2, hud]);
+
+        Assert.Single(filtered);
+        Assert.Equal(a, filtered[0]);
+    }
+
+    [Fact]
+    public void IsDarkFeaturelessMiniMap_DetectsFogRingAndRejectsBrightMinimap()
+    {
+        using var darkFog = new Mat(new Size(212, 212), MatType.CV_8UC3, new Scalar(22, 24, 28));
+        Assert.True(GameObserver.IsDarkFeaturelessMiniMap(darkFog));
+
+        using var normal = darkFog.Clone();
+        Cv2.Rectangle(normal, new Rect(30, 30, 152, 152), new Scalar(170, 175, 180), -1);
+
+        Assert.False(GameObserver.IsDarkFeaturelessMiniMap(normal));
     }
 }

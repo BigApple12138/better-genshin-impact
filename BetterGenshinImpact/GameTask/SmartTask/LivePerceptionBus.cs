@@ -35,7 +35,8 @@ public sealed record LiveWorldState(
     double? MarkerCenterY = null,
     bool EnemyVisible = false,
     float? CameraAngle = null,
-    DateTimeOffset? PlayerPositionUpdatedUtc = null)
+    DateTimeOffset? PlayerPositionUpdatedUtc = null,
+    bool FogBlocked = false)
 {
     public static LiveWorldState Empty { get; } = new(
         SmartUiState.Unknown,
@@ -103,6 +104,10 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
     private readonly CameraAngleFilter _cameraAngleFilter = new();
     private readonly MiniMapSceneLocator _sceneLocator = new();
     private readonly NavigationInstance _navigation = new();
+    private int _fogEnterStreak;
+    private int _fogExitStreak;
+    private bool _isFogMinimap;
+    private bool _wasFogSuppressed;
     private CameraAngleReader? _cameraAngleReader;
     private volatile bool _stopping;
     private int _visionUnknownStreak;
@@ -313,13 +318,56 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                 if (ra != null && GameObserver.IsPlayableMainUi(ra))
                 {
                     var trackerObs = _tracker.Read(ra, _session.MarkerMode, modalChecked: true);
-                    var playerCoord = GameObserver.TryLocatePlayer(ra, config, _sceneLocator, _navigation);
-                    if (playerCoord != null)
+                    var rawDark = GameObserver.IsDarkFeaturelessMiniMap(ra);
+                    if (rawDark)
                     {
-                        _session.LastPlayerPosition = playerCoord;
+                        _fogEnterStreak++;
+                        _fogExitStreak = 0;
+                    }
+                    else
+                    {
+                        _fogExitStreak++;
+                        _fogEnterStreak = 0;
                     }
 
-                    PublishOcrUpdate(trackerObs, playerCoord, frameTime, ocrReadAttempted: true);
+                    if (_isFogMinimap && _fogExitStreak >= 3)
+                    {
+                        _isFogMinimap = false;
+                    }
+                    else if (!_isFogMinimap && _fogEnterStreak >= 2)
+                    {
+                        _isFogMinimap = true;
+                    }
+
+                    var fogBlocked = _isFogMinimap || rawDark;
+                    MapCoordinate? playerCoord = null;
+                    if (fogBlocked)
+                    {
+                        _session.LastPlayerPosition = null;
+                        ResetPlayerPosition();
+                        if (!_wasFogSuppressed)
+                        {
+                            _sceneLocator.Reset();
+                            _navigation.Reset();
+                        }
+                    }
+                    else
+                    {
+                        playerCoord = GameObserver.TryLocatePlayer(ra, config, _sceneLocator, _navigation, out var singleFrameFog);
+                        if (singleFrameFog)
+                        {
+                            fogBlocked = true;
+                            _session.LastPlayerPosition = null;
+                            ResetPlayerPosition();
+                        }
+                        else if (playerCoord != null)
+                        {
+                            _session.LastPlayerPosition = playerCoord;
+                        }
+                    }
+
+                    _wasFogSuppressed = fogBlocked;
+                    PublishOcrUpdate(trackerObs, playerCoord, frameTime, ocrReadAttempted: true, fogBlocked: fogBlocked);
                 }
 
                 await Task.Delay(OcrLoopIntervalMs, ct).ConfigureAwait(false);
@@ -416,7 +464,8 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
         TrackerObservation? tracker,
         MapCoordinate? playerPosition,
         DateTimeOffset nowUtc,
-        bool ocrReadAttempted = false)
+        bool ocrReadAttempted = false,
+        bool fogBlocked = false)
     {
         lock (_mergeLock)
         {
@@ -458,9 +507,10 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
             var next = prev with
             {
                 Tracker = nextTracker,
-                PlayerPosition = playerPosition ?? prev.PlayerPosition,
-                PlayerPositionUpdatedUtc = playerPosition != null ? nowUtc : prev.PlayerPositionUpdatedUtc,
-                OcrUpdatedUtc = nextOcrUtc
+                PlayerPosition = fogBlocked ? null : (playerPosition ?? prev.PlayerPosition),
+                PlayerPositionUpdatedUtc = fogBlocked ? null : (playerPosition != null ? nowUtc : prev.PlayerPositionUpdatedUtc),
+                OcrUpdatedUtc = nextOcrUtc,
+                FogBlocked = fogBlocked
             };
             Volatile.Write(ref _latest, next);
         }

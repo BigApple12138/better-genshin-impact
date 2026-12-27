@@ -172,4 +172,43 @@ public sealed class SmartDecisionParserTests
         Assert.Equal("walk_toward_objective", decision!.Tool);
         Assert.Equal(3, SmartArgumentReader.Int(decision.Args, "seconds", 1, 15, 8));
     }
+
+    [Fact]
+    public void Parse_BrokenDsmlMixedPrefixWithoutClosingTag_SalvagesToolAndArgs()
+    {
+        var reply = "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"tool\":\"move_character\",\"args\":{\"direction\":\"left\",\"duration_ms\":2000,\"note\":\"转弯{并加速}\"},\"reason\":\"绕开岩壁\"}";
+
+        var decision = SmartDecisionParser.Parse(reply, new HashSet<string> { "move_character", "wait" });
+
+        Assert.NotNull(decision);
+        Assert.Equal("move_character", decision!.Tool);
+        Assert.Equal("left", decision.Args["direction"]?.Value<string>());
+        Assert.Equal(2000, decision.Args["duration_ms"]?.Value<int>());
+        Assert.Equal("转弯{并加速}", decision.Args["note"]?.Value<string>());
+        Assert.Equal("绕开岩壁", decision.Reason);
+    }
+
+    [Fact]
+    public void Parse_SalvageRejectsNonWhitelistTool()
+    {
+        var reply = "name=\"tool\":\"wish_pull\",\"args\":{\"count\":10}";
+
+        Assert.Null(SmartDecisionParser.Parse(reply, new HashSet<string> { "wait" }));
+    }
+
+    [Fact]
+    public void Parse_SalvageDoesNotFallbackToEmptyArgsWhenArgsMalformed()
+    {
+        var reply = "<｜DSML｜ invoke name=\"tool\":\"press_key\",\"args\":{\"key\":unclosed";
+
+        Assert.Null(SmartDecisionParser.Parse(reply, new HashSet<string> { "press_key" }));
+    }
+
+    [Fact]
+    public void Parse_ValidNonWhitelistJson_DoesNotSalvageEmbeddedToolExample()
+    {
+        var reply = "{\"tool\":\"forbidden_tool\",\"args\":{\"example\":\"\\\"tool\\\":\\\"wait\\\",\\\"args\\\":{}\"}}";
+
+        Assert.Null(SmartDecisionParser.Parse(reply, new HashSet<string> { "wait" }));
+    }
 }

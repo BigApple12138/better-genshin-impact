@@ -11,6 +11,7 @@ using BetterGenshinImpact.GameTask.MapMask;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
+using OpenCvSharp;
 
 namespace BetterGenshinImpact.GameTask.SmartTask;
 
@@ -116,15 +117,34 @@ public sealed class GameObserver
             observation.InteractionPromptVisible = Bv.FindF(ra);
             observation.TaskIntent = CommissionIntentClassifier.Classify(observation.Tracker?.Text);
 
-            var playerCoord = useLiveOcr && live!.PlayerPosition != null
-                ? live.PlayerPosition
-                : TryLocatePlayer(ra, _config, _sceneLocator, _navigation);
+            MapCoordinate? playerCoord;
+            var fogBlocked = false;
+            if (live?.FogBlocked == true)
+            {
+                fogBlocked = true;
+                playerCoord = null;
+            }
+            else if (useLiveOcr && live!.PlayerPosition != null && live.IsPlayerPositionFresh(TimeSpan.FromSeconds(3)))
+            {
+                playerCoord = live.PlayerPosition;
+            }
+            else
+            {
+                playerCoord = TryLocatePlayer(ra, _config, _sceneLocator, _navigation, out fogBlocked);
+            }
+
+            if (fogBlocked)
+            {
+                session.LastPlayerPosition = null;
+                session.PerceptionBus?.ResetPlayerPosition();
+            }
+
             if (playerCoord != null)
             {
                 session.LastPlayerPosition = playerCoord;
                 observation.PlayerPosition = playerCoord;
             }
-            else if (session.LastPlayerPosition != null)
+            else if (!fogBlocked && session.LastPlayerPosition != null)
             {
                 observation.PlayerPosition = session.LastPlayerPosition;
             }
@@ -240,8 +260,37 @@ public sealed class GameObserver
         MiniMapSceneLocator? sceneLocator = null,
         NavigationInstance? navigation = null)
     {
+        return TryLocatePlayer(ra, config, sceneLocator, navigation, out _);
+    }
+
+    internal static MapCoordinate? TryLocatePlayer(
+        ImageRegion ra,
+        AllConfig config,
+        MiniMapSceneLocator? sceneLocator,
+        NavigationInstance? navigation,
+        out bool fogBlocked)
+    {
+        fogBlocked = false;
         try
         {
+            using (var miniMat = new Mat(ra.SrcMat, MapAssets.Get(ra).MimiMapRect))
+            {
+                if (IsDarkFeaturelessMiniMap(miniMat))
+                {
+                    fogBlocked = true;
+                    sceneLocator?.Reset();
+                    navigation?.Reset();
+                    lock (LocateLock)
+                    {
+                        if (navigation == null)
+                        {
+                            Navigation.Reset();
+                        }
+                    }
+                    return null;
+                }
+            }
+
             var method = config.PathingConditionConfig?.MapMatchingMethod;
             if (string.IsNullOrWhiteSpace(method))
             {
@@ -326,6 +375,43 @@ public sealed class GameObserver
         }
 
         return null;
+    }
+
+    internal static bool IsDarkFeaturelessMiniMap(ImageRegion ra)
+    {
+        using var miniMat = new Mat(ra.SrcMat, MapAssets.Get(ra).MimiMapRect);
+        return IsDarkFeaturelessMiniMap(miniMat);
+    }
+
+    internal static bool IsDarkFeaturelessMiniMap(Mat minimapBgr)
+    {
+        if (minimapBgr == null || minimapBgr.Empty() || minimapBgr.Cols < 40 || minimapBgr.Rows < 40)
+        {
+            return false;
+        }
+
+        using var gray = minimapBgr.CvtColor(ColorConversionCodes.BGR2GRAY);
+        using var darkMask = new Mat();
+        Cv2.Threshold(gray, darkMask, 70, 255, ThresholdTypes.BinaryInv);
+
+        var w = minimapBgr.Cols;
+        var h = minimapBgr.Rows;
+        var rIn = w * 0.24;
+        var rOut = w * 0.46;
+        var cx = w / 2d;
+        var cy = h / 2d;
+        using var ring = new Mat(new OpenCvSharp.Size(w, h), MatType.CV_8UC1, Scalar.All(0));
+        using var inner = new Mat();
+        Cv2.Circle(ring, new OpenCvSharp.Point((int)cx, (int)cy), (int)rOut, Scalar.All(255), -1);
+        Cv2.Circle(ring, new OpenCvSharp.Point((int)cx, (int)cy), (int)rIn, Scalar.All(0), -1);
+        Cv2.BitwiseAnd(darkMask, ring, inner);
+        var ringArea = Cv2.CountNonZero(ring);
+        if (ringArea <= 0)
+        {
+            return false;
+        }
+
+        return Cv2.CountNonZero(inner) / (double)ringArea >= 0.88;
     }
 
     /// <summary>

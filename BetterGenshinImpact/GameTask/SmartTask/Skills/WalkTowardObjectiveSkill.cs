@@ -472,9 +472,13 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
 
                     // 2.15 实时提瓦特坐标：优先读后台感知总线零耗时快照，否则按间隔同步采样一次
                     MapCoordinate? worldPos = null;
-                    if (hasFreshLiveOcr && live!.PlayerPosition != null)
+                    if (hasFreshLiveOcr && !live!.FogBlocked && live.PlayerPosition != null)
                     {
                         worldPos = live.PlayerPosition;
+                    }
+                    else if (live?.FogBlocked == true)
+                    {
+                        lastWorldPos = null;
                     }
                     else if (ra != null && elapsedMs >= nextPositionCheckMs)
                     {

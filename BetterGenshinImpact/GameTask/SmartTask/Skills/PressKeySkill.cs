@@ -51,14 +51,19 @@ public sealed class PressKeySkill : ISmartSkill
         ["d"] = User32.VK.VK_D,
         ["shift"] = User32.VK.VK_LSHIFT,
         ["enter"] = User32.VK.VK_RETURN,
-        ["return"] = User32.VK.VK_RETURN
+        ["return"] = User32.VK.VK_RETURN,
+        ["x"] = User32.VK.VK_X,
+        ["1"] = User32.VK.VK_1,
+        ["2"] = User32.VK.VK_2,
+        ["3"] = User32.VK.VK_3,
+        ["4"] = User32.VK.VK_4
     };
 
     /// <inheritdoc />
     public string Name => "press_key";
 
     /// <inheritdoc />
-    public string Description => "发送白名单内的游戏按键（Escape/F/Space/V/M/J/T/E/Q/W/A/S/D/Shift/Enter）；参数 key（必填）、hold_ms（可选 0~2000，默认 0 表示点按）。结果码：ok / invalid_key。";
+    public string Description => "发送白名单内的游戏按键（Escape/F/Space/V/M/J/T/E/Q/W/A/S/D/Shift/Enter/X/1/2/3/4，X 为攀爬松手脱离，1~4 为切换对应槽位角色）；参数 key（必填）、hold_ms（可选 0~2000，默认 0 表示点按）。结果码：ok / invalid_key / blocked_in_dialogue。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
@@ -80,13 +85,15 @@ public sealed class PressKeySkill : ISmartSkill
             var keyName = SmartArgumentReader.String(args, "key");
             if (!TryResolveKey(keyName, out var vk))
             {
+                TaskControl.Logger.LogWarning("press_key 拒绝非白名单按键：{Key}", keyName);
                 return new SmartToolResult(false, "invalid_key", $"不支持或不在白名单内的按键：{keyName}");
             }
 
             var holdMs = SmartArgumentReader.Int(args, "hold_ms", 0, MaxHoldMs, 0);
 
             // 1.5 对话界面安全门控：F/Enter/Space 在对话中会确认或推进选项，容易误选；对话推进应统一交给 auto_dialogue
-            if (vk is User32.VK.VK_F or User32.VK.VK_RETURN or User32.VK.VK_SPACE)
+            if (vk is User32.VK.VK_F or User32.VK.VK_RETURN or User32.VK.VK_SPACE or User32.VK.VK_X
+                or User32.VK.VK_1 or User32.VK.VK_2 or User32.VK.VK_3 or User32.VK.VK_4)
             {
                 using var talkCheck = runtime.CaptureToRectArea();
                 if (Bv.IsInTalkUi(talkCheck))

@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.Service.Notification;
 using BetterGenshinImpact.Service.Notification.Model.Enum;
+using Microsoft.Extensions.Logging;
 
 namespace BetterGenshinImpact.GameTask.SmartTask;
 
@@ -278,6 +280,10 @@ public sealed class SmartHumanTakeoverHub
         }
 
         PublishTrace(step, "HITL", $"等待人工接管（{reason}）：{checkpoint.Message}");
+        TaskControl.Logger.LogWarning("进入人工接管等待（{Reason}，超时={Timeout}）：{Message}",
+            reason,
+            timeout is { } limitSpan && limitSpan > TimeSpan.Zero ? $"{limitSpan.TotalMinutes:0.#} 分钟" : "无限",
+            checkpoint.Message);
         CheckpointChanged?.Invoke(this, checkpoint);
         TrySendTakeoverNotification(fail: true, $"[{reason}] {checkpoint.Message}");
 
@@ -314,6 +320,7 @@ public sealed class SmartHumanTakeoverHub
                 {
                     var minutesText = $"{timeout!.Value.TotalMinutes:0.#}";
                     var timeoutMsg = $"人工接管等待已超过 {minutesText} 分钟，自动执行：{timeoutResolution}";
+                    TaskControl.Logger.LogWarning("{TimeoutMessage}", timeoutMsg);
                     PublishTrace(step, "HITL", timeoutMsg);
                     // 异步发送多渠道通知，避免阻塞 CancelAfter 的取消回调线程
                     _ = Task.Run(() => TrySendTakeoverNotification(fail: false, timeoutMsg));

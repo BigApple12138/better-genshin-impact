@@ -147,11 +147,11 @@ public static class MapUnlockPlanner
         sb.AppendLine("【核心执行流程】");
         if (openChestsAlongWay)
         {
-            sb.AppendLine("1. 若观察提示「黑雾区无坐标」，请勿调用 walk_to_coordinate！直接观察左上角小地图里的灰色神像/锚点图标方向与 3D 画面中的红色光柱，用 move_character 转向直奔。正常可定位时优先用 walk_to_coordinate(seconds=6, sprint=true, stop_on_f=true, stop_on_enemy=true) 短步推进以兼顾发现路边宝箱与神瞳。");
+            sb.AppendLine("1. 若观察提示「黑雾区无坐标」，请勿调用 walk_to_coordinate！直接结合 3D 画面中的神像红色光柱、神像轮廓与道路走向，用 move_character 转向直奔。正常可定位时优先用 walk_to_coordinate(seconds=6, sprint=true, stop_on_f=true, stop_on_enemy=true) 短步推进以兼顾发现路边宝箱与神瞳。");
         }
         else
         {
-            sb.AppendLine("1. 若观察提示「黑雾区无坐标」，请勿调用 walk_to_coordinate！直接观察左上角小地图里的灰色神像/锚点图标方向与 3D 画面中的红色光柱，用 move_character 转向直奔。正常可定位时优先用 walk_to_coordinate(seconds=10, sprint=true, stop_on_f=true, stop_on_enemy=true) 朝目标坐标直线靠近。");
+            sb.AppendLine("1. 若观察提示「黑雾区无坐标」，请勿调用 walk_to_coordinate！直接结合 3D 画面中的神像红色光柱、神像轮廓与道路走向，用 move_character 转向直奔。正常可定位时优先用 walk_to_coordinate(seconds=10, sprint=true, stop_on_f=true, stop_on_enemy=true) 朝目标坐标直线靠近。");
         }
 
         sb.AppendLine("2. 屏幕出现 F 交互提示时：若是「七天神像」「解锁传送锚点」「供奉」，立刻 interact 点亮；若触发解锁动画或黑屏转场，用 wait(wait_cutscene=true, seconds=15) 等待结束。");

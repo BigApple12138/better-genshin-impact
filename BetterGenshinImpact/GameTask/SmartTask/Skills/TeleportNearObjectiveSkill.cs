@@ -800,7 +800,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         }
     }
 
-    internal static async Task TryConfirmTeleportPanelAsync(GameRuntime runtime, CancellationToken ct)
+    internal static async Task TryConfirmTeleportPanelAsync(GameRuntime runtime, CancellationToken ct, bool allowCandidateFallback = true)
     {
         using (var panelCapture = runtime.CaptureToRectArea())
         {
@@ -814,18 +814,21 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 return;
             }
 
-            var assets = QuickTeleportAssets.Get(panelCapture);
-            var roi = assets.MapChooseIconRoi.Intersect(new Rect(0, 0, panelCapture.Width, panelCapture.Height));
-            if (roi.Width > 0 && roi.Height > 0)
+            if (allowCandidateFallback)
             {
-                using var roiMat = new Mat(panelCapture.CacheGreyMat, roi);
-                var options = MatchTemplateHelper.MatchMultiPicForOnePic(roiMat, assets.MapChooseIconGreyMatList, 0.75);
-                if (options.Count > 0)
+                var assets = QuickTeleportAssets.Get(panelCapture);
+                var roi = assets.MapChooseIconRoi.Intersect(new Rect(0, 0, panelCapture.Width, panelCapture.Height));
+                if (roi.Width > 0 && roi.Height > 0)
                 {
-                    var first = options[0];
-                    var clickRect = new Rect(roi.X + first.X, roi.Y + first.Y, first.Width, first.Height);
-                    using var clickRa = panelCapture.Derive(clickRect);
-                    clickRa.Click();
+                    using var roiMat = new Mat(panelCapture.CacheGreyMat, roi);
+                    var options = MatchTemplateHelper.MatchMultiPicForOnePic(roiMat, assets.MapChooseIconGreyMatList, 0.75);
+                    if (options.Count > 0)
+                    {
+                        var first = options[0];
+                        var clickRect = new Rect(roi.X + first.X, roi.Y + first.Y, first.Width, first.Height);
+                        using var clickRa = panelCapture.Derive(clickRect);
+                        clickRa.Click();
+                    }
                 }
             }
         }
@@ -884,6 +887,127 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         var confirmRes = await ConfirmAndWaitMainUiAfterMapClickAsync(runtime, ct, onConfirmed: null)
             .ConfigureAwait(false);
         return confirmRes.Success;
+    }
+
+    internal static async Task<(bool Teleported, string Reason, double? AnchorX, double? AnchorY)> TryTeleportNearestBlueToWorldTargetAsync(
+        GameRuntime runtime,
+        double targetX,
+        double targetY,
+        string mapName,
+        TpConfig tpConfig,
+        int pickIndex,
+        CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            LandmarkGrid? grid = null;
+            var candidates = new List<(double Px, double Py, double Wx, double Wy, double Dist)>();
+            var mapW = 1920;
+            var mapH = 1080;
+            using (var mapCapture = runtime.CaptureToRectArea())
+            {
+                if (!Bv.IsInBigMapUi(mapCapture))
+                {
+                    return (false, "not_on_big_map", null, null);
+                }
+
+                mapW = mapCapture.Width;
+                mapH = mapCapture.Height;
+                var positioning = new BigMapPositioning(tpConfig, TaskControl.Logger);
+                if (positioning.CheckMap(mapCapture, out var zoom) && zoom is double z)
+                {
+                    grid = positioning.GetGrid(mapCapture.CacheGreyMat, mapName, z);
+                }
+
+                if (grid != null)
+                {
+                    var sx = mapW / 1920.0;
+                    var sy = mapH / 1080.0;
+                    foreach (var p in MapLandmarkDetector.Detect(mapCapture.CacheGreyMat))
+                    {
+                        if (p.Kind != LandmarkKind.Waypoint)
+                        {
+                            continue;
+                        }
+
+                        var iconRect = new Rect((int)(p.X - 11 * sx), (int)(p.Y - 11 * sy), (int)(22 * sx), (int)(22 * sy));
+                        if (IsInBigMapHudArea(iconRect, mapW, mapH) || !IsUnlockedBlueWaypointIcon(mapCapture.SrcMat, iconRect))
+                        {
+                            continue;
+                        }
+
+                        if (p.X < 100 * sx || p.X > mapW - 220 * sx || p.Y < 180 * sy || p.Y > mapH - 200 * sy)
+                        {
+                            continue;
+                        }
+
+                        var wx = (grid.OffsetX - p.X) / grid.PixelsPerUnit;
+                        var wy = (grid.OffsetY - p.Y) / grid.PixelsPerUnit;
+                        var dist = Math.Sqrt((wx - targetX) * (wx - targetX) + (wy - targetY) * (wy - targetY));
+                        candidates.Add((p.X, p.Y, wx, wy, dist));
+                    }
+                }
+            }
+
+            if (candidates.Count > 0 && grid != null)
+            {
+                var ordered = candidates.OrderBy(c => c.Dist).ToList();
+                var startIdx = ((pickIndex % ordered.Count) + ordered.Count) % ordered.Count;
+                var tryCount = Math.Min(ordered.Count, 3);
+                string lastReason = "unknown";
+                for (var k = 0; k < tryCount; k++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var chosen = ordered[(startIdx + k) % ordered.Count];
+                    using (var mapCapture = runtime.CaptureToRectArea())
+                    {
+                        if (!Bv.IsInBigMapUi(mapCapture))
+                        {
+                            return (false, "map_closed_before_click", null, null);
+                        }
+
+                        TaskControl.Logger.LogInformation(
+                            "黑雾网络定位选点：地标 {Count} 个（网格RMS {Rms:0.00}px），蓝芯已解锁蓝锚点 {BlueCount} 个，尝试第 {Idx} 近候选（距目标约 {Dist:0}m）",
+                            grid.LandmarkCount, grid.ErrorPx, ordered.Count, k + 1, chosen.Dist);
+
+                        var clickHalf = Math.Max(6, (int)Math.Round(10 * (mapCapture.Height / 1080.0)));
+                        var clickRect = new Rect((int)chosen.Px - clickHalf, (int)chosen.Py - clickHalf, clickHalf * 2, clickHalf * 2)
+                            .Intersect(new Rect(0, 0, mapCapture.Width, mapCapture.Height));
+                        using var iconRa = mapCapture.Derive(clickRect);
+                        iconRa.Click();
+                    }
+
+                    var confirmRes = await ConfirmAndWaitMainUiAfterMapClickAsync(
+                        runtime, ct, onConfirmed: null, allowCandidateFallback: false).ConfigureAwait(false);
+                    if (confirmRes.Success)
+                    {
+                        return (true, "ok", chosen.Wx, chosen.Wy);
+                    }
+
+                    lastReason = confirmRes.Message;
+                    TaskControl.Logger.LogDebug("黑雾网络定位选点候选传送未确认成功，轮换下一候选：{Reason}", lastReason);
+                }
+
+                return (false, lastReason, null, null);
+            }
+
+            if (attempt == 0)
+            {
+                TaskControl.Logger.LogInformation("黑雾网络定位未取到网格或可见蓝锚点（网格存在={HasGrid}），缩小视野后重扫一次", grid != null);
+                runtime.GameRegionMove((rect, _) => (rect.Width / 2.0, rect.Height / 2.0));
+                for (var notch = 0; notch < 4; notch++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    InputHub.Foreground.Mouse.VerticalScroll(-1);
+                    await runtime.Delay(60, ct).ConfigureAwait(false);
+                }
+
+                await runtime.Delay(400, ct).ConfigureAwait(false);
+            }
+        }
+
+        return (false, "no_grid_or_blue_waypoint", null, null);
     }
 
     private static async Task<(bool Clicked, string? FailReason)> TryClickVisibleBlueOrFallbackWaypointAsync(
@@ -976,22 +1100,35 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
     private static async Task<SmartToolResult> ConfirmAndWaitMainUiAfterMapClickAsync(
         GameRuntime runtime,
         CancellationToken ct,
-        Action? onConfirmed)
+        Action? onConfirmed,
+        bool allowCandidateFallback = true)
     {
         await runtime.Delay(WaypointPanelDelayMs, ct).ConfigureAwait(false);
-        await TryConfirmTeleportPanelAsync(runtime, ct).ConfigureAwait(false);
+        await TryConfirmTeleportPanelAsync(runtime, ct, allowCandidateFallback).ConfigureAwait(false);
         await runtime.Delay(TeleportCompleteDelayMs, ct).ConfigureAwait(false);
 
         using (var afterTeleport = runtime.CaptureToRectArea())
         {
             if (Bv.IsInBigMapUi(afterTeleport))
             {
+                if (!allowCandidateFallback && TryClickTeleportButton(afterTeleport))
+                {
+                    await runtime.Delay(TeleportCompleteDelayMs, ct).ConfigureAwait(false);
+                }
+            }
+        }
+
+        using (var stillMapCheck = runtime.CaptureToRectArea())
+        {
+            if (Bv.IsInBigMapUi(stillMapCheck))
+            {
                 return new SmartToolResult(false, "teleport_failed", "点击传送点后仍在大地图界面，传送失败");
             }
         }
 
         var stopwatch = Stopwatch.StartNew();
-        while (stopwatch.ElapsedMilliseconds < MainUiWaitTimeoutMs)
+        var waitTimeoutMs = allowCandidateFallback ? MainUiWaitTimeoutMs : Math.Max(MainUiWaitTimeoutMs, 25000);
+        while (stopwatch.ElapsedMilliseconds < waitTimeoutMs)
         {
             ct.ThrowIfCancellationRequested();
             using (var current = runtime.CaptureToRectArea())
@@ -1006,7 +1143,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             await runtime.Delay(MainUiPollIntervalMs, ct).ConfigureAwait(false);
         }
 
-        return new SmartToolResult(false, "teleport_failed", "传送后等待进入主界面超时（10 秒）");
+        return new SmartToolResult(false, "teleport_failed", $"传送后等待进入主界面超时（{waitTimeoutMs / 1000} 秒）");
     }
 
     /// <summary>
@@ -1226,13 +1363,48 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
 
         foreach (var icon in icons)
         {
-            if (IsUnlockedBlueWaypointIcon(bgr, icon))
+            if (IsInBigMapHudArea(icon, bgr.Cols, bgr.Rows) || !IsUnlockedBlueWaypointIcon(bgr, icon))
+            {
+                continue;
+            }
+
+            var cx = icon.X + icon.Width / 2d;
+            var cy = icon.Y + icon.Height / 2d;
+            var dup = false;
+            foreach (var existing in result)
+            {
+                var ex = existing.X + existing.Width / 2d;
+                var ey = existing.Y + existing.Height / 2d;
+                if (Math.Abs(ex - cx) <= 12 && Math.Abs(ey - cy) <= 12)
+                {
+                    dup = true;
+                    break;
+                }
+            }
+
+            if (!dup)
             {
                 result.Add(icon);
             }
         }
 
         return result;
+    }
+
+    internal static bool IsInBigMapHudArea(Rect r, int w, int h)
+    {
+        if (w <= 0 || h <= 0)
+        {
+            return false;
+        }
+
+        var cx = r.X + r.Width / 2d;
+        var cy = r.Y + r.Height / 2d;
+        return cy < h * 0.18
+               || (cx < w * 0.24 && cy < h * 0.28)
+               || cx < w * 0.055
+               || (cy > h * 0.86 && cx < w * 0.08)
+               || (cy > h * 0.84 && cx > w * 0.85);
     }
 
     public static Rect? SelectNearestIcon(

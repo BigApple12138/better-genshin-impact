@@ -274,6 +274,18 @@ public sealed class SmartSkillTests
         Assert.False(PressKeySkill.TryResolveKey("", out _));
     }
 
+    [Fact]
+    public void PressKey_TryResolveKey_SupportsClimbReleaseAndPartySlotKeys()
+    {
+        Assert.True(PressKeySkill.TryResolveKey("X", out var vkX));
+        Assert.Equal(Vanara.PInvoke.User32.VK.VK_X, vkX);
+        Assert.True(PressKeySkill.TryResolveKey("1", out var vk1));
+        Assert.Equal(Vanara.PInvoke.User32.VK.VK_1, vk1);
+        Assert.True(PressKeySkill.TryResolveKey("4", out var vk4));
+        Assert.Equal(Vanara.PInvoke.User32.VK.VK_4, vk4);
+        Assert.False(PressKeySkill.TryResolveKey("Backspace", out _));
+    }
+
     [Theory]
     [InlineData(false, 5.0, false)]
     [InlineData(false, null, false)]

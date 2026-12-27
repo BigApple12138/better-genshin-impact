@@ -58,6 +58,12 @@ internal sealed class MiniMapSceneLocator
         }
     }
 
+    internal void Reset()
+    {
+        _navigation.Reset();
+        _currentMap = null;
+    }
+
     /// <summary>
     /// 返回候选地图。分类只看小地图内容，可能把提瓦特认成其他地图，因此最后总会再试提瓦特；
     /// 分类资源缺失时也只剩提瓦特
