@@ -207,4 +207,13 @@ public sealed class AutoMapUnlockTests
         Assert.True(AutoMapUnlockTask.HasBlueCoreAt(canvas, 200, 200));
         Assert.False(AutoMapUnlockTask.HasBlueCoreAt(canvas, -20, -20));
     }
+
+    [Fact]
+    public void IsCombatTrackerSwitchedCommission_IgnoresSpacingAndTitleLineFormatVariations()
+    {
+        Assert.False(AutoFightSkill.IsCombatTrackerSwitchedCommission("消灭所有魔物 0/5", "消灭所有魔物0/5 102m"));
+        Assert.False(AutoFightSkill.IsCombatTrackerSwitchedCommission("邪恶的扩张 消灭所有魔物 0/5", "消灭所有魔物0/5 102m"));
+        Assert.False(AutoFightSkill.IsCombatTrackerSwitchedCommission("消灭所有魔物0/5", "邪恶的扩张 消灭所有魔物 0/5"));
+        Assert.True(AutoFightSkill.IsCombatTrackerSwitchedCommission("丘丘人的一小步 消灭所有魔物 0/8", "攀高危险 摧毁哨塔 0/2"));
+    }
 }

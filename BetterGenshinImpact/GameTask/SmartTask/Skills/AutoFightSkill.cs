@@ -460,10 +460,9 @@ public sealed class AutoFightSkill : ISmartSkill
                     var recheckTracker = ReadTrackerSafe(runtime, tracker, session, forceFresh: true);
                     var recheckProgress = TrackerReader.ParseProgress(recheckTracker?.Text);
                     var recheckSwitched = recheckTracker != null
-                                          && !string.IsNullOrWhiteSpace(recheckTracker.Text)
                                           && CommissionIntentClassifier.Classify(recheckTracker.Text) == CommissionIntent.Combat
-                                          && !string.Equals(recheckTracker.Text, afterSliceTracker?.Text, StringComparison.Ordinal)
-                                          && recheckProgress is { Current: 0 };
+                                          && recheckProgress is { Current: 0 }
+                                          && IsCombatTrackerSwitchedCommission(afterSliceTracker?.Text, recheckTracker.Text);
                     if (recheckTracker == null
                         || recheckProgress is { } done && done.Current >= done.Total
                         || recheckSwitched
@@ -474,9 +473,11 @@ public sealed class AutoFightSkill : ISmartSkill
                         return new SmartToolResult(true, "ok", "追踪复核显示战斗目标已完成或已切换，自动校验委托进度");
                     }
 
+                    var areaHint = afterSliceTracker?.DistanceMeters == null && progress.Current == 0
+                        ? "注意：当前虽无距离（可能处于水平圈内）但 0/N 未接敌，目标很可能在头顶高台/山崖另一侧或已被遮挡；请换高处候选传送点 teleport_near_objective(candidate_index=1~3) 或绕坡上行，严禁原地重复 auto_fight。"
+                        : "残余敌人需继续索敌或贴近后再次调用 auto_fight，请勿把本委托当作已完成";
                     return new SmartToolResult(false, "incomplete",
-                        $"战斗未完成：追踪显示 {progress.Current}/{progress.Total}（{afterSliceTracker?.Text}），" +
-                        "残余敌人需继续索敌或贴近后再次调用 auto_fight，请勿把本委托当作已完成");
+                        $"战斗未完成：追踪显示 {progress.Current}/{progress.Total}（{afterSliceTracker?.Text}），{areaHint}");
                 }
 
                 // 3.3 进行中的挑战（如“摧毁史莱姆气球 / P 中断挑战”）通常没有 x/y 进度与距离：
@@ -961,6 +962,43 @@ public sealed class AutoFightSkill : ISmartSkill
         }
 
         return false;
+    }
+
+    internal static bool IsCombatTrackerSwitchedCommission(string? beforeText, string? recheckText)
+    {
+        if (string.IsNullOrWhiteSpace(beforeText) || string.IsNullOrWhiteSpace(recheckText))
+        {
+            return false;
+        }
+
+        var beforeCore = StripBuiltinTitlesForCompare(beforeText);
+        var recheckCore = StripBuiltinTitlesForCompare(recheckText);
+        return SmartAgentLoop.HasMeaningfulTrackerChange(beforeCore, recheckCore);
+    }
+
+    private static string StripBuiltinTitlesForCompare(string text)
+    {
+        var normalized = SmartAgentLoop.NormalizeTrackerObjective(text);
+        foreach (var entry in CommissionKnowledgeBase.BuiltinEntries)
+        {
+            if (!string.IsNullOrWhiteSpace(entry.Title))
+            {
+                normalized = normalized.Replace(entry.Title, string.Empty, StringComparison.Ordinal);
+            }
+
+            if (entry.Aliases != null)
+            {
+                foreach (var alias in entry.Aliases)
+                {
+                    if (!string.IsNullOrWhiteSpace(alias))
+                    {
+                        normalized = normalized.Replace(alias, string.Empty, StringComparison.Ordinal);
+                    }
+                }
+            }
+        }
+
+        return string.Concat(normalized.Where(c => !char.IsWhiteSpace(c)));
     }
 
     private static TrackerObservation? ReadTrackerSafe(GameRuntime runtime, TrackerReader tracker, SmartSkillSession? session = null, bool forceFresh = false)

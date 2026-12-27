@@ -69,8 +69,8 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
 
         var candidateIndex = SmartArgumentReader.Int(args, "candidate_index", -1, MaxCandidateTeleports - 1, -1);
         var usePathing = SmartArgumentReader.Bool(args, "use_pathing", true);
-        // 显式序号越界/无候选时重置为 -1，避免永久短路 use_pathing 路径层
-        if (candidateIndex >= 0 && candidateIndex >= session.CandidateTeleports.Count)
+        // 仅在已有候选列表且显式序号越界时重置为 -1；候选列表为空时保留显式序号供后续重建候选后使用
+        if (candidateIndex >= 0 && session.CandidateTeleports.Count > 0 && candidateIndex >= session.CandidateTeleports.Count)
         {
             candidateIndex = -1;
         }
@@ -184,6 +184,29 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 if (objectivePos != null)
                 {
                     break;
+                }
+            }
+
+            if (objectivePos == null)
+            {
+                await new ReturnMainUiTask(runtime).Start(ct).ConfigureAwait(false);
+                InputHub.Foreground.SimulateAction(GIActions.OpenMap);
+                await runtime.Delay(MapReadyDelayMs, ct);
+                for (var attempt = 0; attempt < 2 && objectivePos == null; attempt++)
+                {
+                    try
+                    {
+                        var found = tpTask.GetPositionFromBigMapNullable(nameof(MapTypes.Teyvat));
+                        if (found is { } fp && (Math.Abs(fp.X) > 0.01f || Math.Abs(fp.Y) > 0.01f))
+                        {
+                            objectivePos = fp;
+                            resolvedMapName = nameof(MapTypes.Teyvat);
+                        }
+                    }
+                    catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+                    {
+                        TaskControl.Logger.LogDebug(e, "智能任务：M 键重开大地图坐标识别失败（第 {Attempt} 次）", attempt + 1);
+                    }
                 }
             }
 
@@ -330,6 +353,12 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                             $"兜底候选传送均失败（未激活 {skippedUnactivated} 个、异常 {skippedOther} 个、未尝试 {remaining} 个）；请改用 walk_toward_objective 步行前往，或打开大地图手动选择已解锁锚点");
                     }
                 }
+            }
+
+            if (session.ObjectiveWorldPosition == null && initialDistance is > 250)
+            {
+                return new SmartToolResult(false, "teleport_failed",
+                    $"未能从大地图读取追踪目标坐标且当前目标在 {initialDistance:0}m 外，放弃盲选屏幕蓝锚点以免误传无关锚点；请重试 teleport_near_objective 或先朝追踪方向 walk_toward_objective 缩短距离");
             }
 
             // 4. 兜底回退：无法识别大地图坐标时（如未解锁黑雾区），优先筛选已解锁蓝色传送锚点（模板+纯色双检），
@@ -550,7 +579,8 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
     internal static List<TeleportCandidateSummary> BuildCandidateAttemptOrder(
         IReadOnlyList<TeleportCandidateSummary> candidates,
         int requestedIndex,
-        int maxAttempts = MaxUnactivatedFailoverAttempts)
+        int maxAttempts = MaxUnactivatedFailoverAttempts,
+        string? excludeId = null)
     {
         var order = new List<TeleportCandidateSummary>();
         if (candidates.Count == 0 || maxAttempts <= 0)
@@ -564,18 +594,26 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             return order;
         }
 
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        order.Add(first);
-        seen.Add(first.Id);
-
-        foreach (var candidate in candidates)
+        var startPos = 0;
+        for (var i = 0; i < candidates.Count; i++)
         {
-            if (order.Count >= maxAttempts)
+            if (string.Equals(candidates[i].Id, first.Id, StringComparison.Ordinal))
             {
+                startPos = i;
                 break;
             }
+        }
 
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = startPos; i < candidates.Count && order.Count < maxAttempts; i++)
+        {
+            var candidate = candidates[i];
             if (candidate.Failed || !seen.Add(candidate.Id))
+            {
+                continue;
+            }
+
+            if (excludeId != null && string.Equals(candidate.Id, excludeId, StringComparison.Ordinal))
             {
                 continue;
             }
@@ -598,7 +636,8 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         int requestedIndex,
         CancellationToken ct)
     {
-        var attemptOrder = BuildCandidateAttemptOrder(session.CandidateTeleports, requestedIndex);
+        var attemptOrder = BuildCandidateAttemptOrder(session.CandidateTeleports, requestedIndex,
+            excludeId: requestedIndex >= 0 ? session.LastTeleportId : null);
         var totalAvailable = session.CandidateTeleports.Count(c => !c.Failed);
         var unactivatedCount = 0;
         var otherErrorCount = 0;
@@ -678,7 +717,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             AddUnique(knowledge.Title);
         }
 
-        if (string.IsNullOrWhiteSpace(activeTitle) && lastCommissions?.Entries != null)
+        if (lastCommissions?.Entries != null)
         {
             foreach (var entry in lastCommissions.Entries)
             {

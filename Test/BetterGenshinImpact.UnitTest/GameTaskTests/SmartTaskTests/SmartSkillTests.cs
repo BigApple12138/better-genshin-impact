@@ -301,6 +301,22 @@ public sealed class SmartSkillTests
     }
 
     [Fact]
+    public void BuildCandidateAttemptOrder_ExplicitIndexDoesNotWrapBackToEarlierCandidatesOrExcludeCurrent()
+    {
+        var candidates = new List<TeleportCandidateSummary>
+        {
+            new(0, "tp_0", "南锚点0", "蒙德", -700, 3000, 119, "正南 119", Failed: false),
+            new(1, "tp_1", "北锚点1", "蒙德", -700, 3200, 150, "正北 150", Failed: false),
+            new(2, "tp_2", "东锚点2", "蒙德", -500, 3100, 180, "正东 180", Failed: false),
+            new(3, "tp_3", "西锚点3", "蒙德", -900, 3100, 200, "正西 200", Failed: false)
+        };
+
+        var order = TeleportNearObjectiveSkill.BuildCandidateAttemptOrder(candidates, requestedIndex: 2, maxAttempts: 4, excludeId: "tp_3");
+
+        Assert.Equal(["tp_2"], order.Select(c => c.Id));
+    }
+
+    [Fact]
     public void HasMeaningfulTrackerChange_IgnoresSingleCharOcrNoiseButDetectsRealStageChange()
     {
         Assert.False(SmartAgentLoop.HasMeaningfulTrackerChange("安 与鲁道夫对话", "与鲁道夫对话"));

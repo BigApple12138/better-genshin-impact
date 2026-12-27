@@ -411,7 +411,7 @@ public sealed class SmartAgentLoop
                     $"检测到目标 NPC「{observation.DialogueInteractTargetName}」的 F 提示，0-LLM 立即交互");
                 tag = "[快反射]";
             }
-            else if (observation.UiState == SmartUiState.Talk && consecutiveTalkReflexes < 3)
+            else if (observation.UiState == SmartUiState.Talk && consecutiveTalkReflexes < 3 && lastResult?.Code != "timeout")
             {
                 consecutiveDialogueFReflexes = 0;
                 consecutiveTalkReflexes++;
@@ -544,18 +544,7 @@ public sealed class SmartAgentLoop
                 futileCombatWalk = 0;
             }
 
-            // 全局无进展熔断：即使 LLM 持续返回合法 JSON，连续 45 步未推进完成数也强制止损
-            if (stepsSinceCommissionProgress >= MaxStepsWithoutCommissionProgress)
-            {
-                var message = $"连续 {stepsSinceCommissionProgress} 步未推进每日委托完成进度，已触发无进展熔断（已完成 {doneCount}/{RequiredCommissions}），共 {steps} 步、调用 LLM {llmCalls} 次；日志目录：{logDirectory ?? "未记录"}";
-                _logger.LogWarning("智能委托状态机无进展熔断：{Message}", message);
-                return new SmartAgentLoopResult(false, doneCount > 0, message, steps, llmCalls, doneCount, logDirectory);
-            }
-
-            // 3.3 自动校验：关键完成类工具（对话/战斗）结束后，或距上次读取委托页满 6 步时，确定性重新读取委托页；
-            //     赶路过程中若追踪器仍明确显示目标在 >10m 处，不中途强行开 F1 打断行进节奏。
-            //     仅在主界面且非限时挑战倒计时中执行，避免打断对话或破坏限时挑战
-            // auto_fight 返回 progressed（如 3/8 未清完）不代表战斗结束，不应压过 fightingUnfinished 强插 F1 校验
+            // 3.3 自动校验先于 45 步熔断执行：确保刚打完最后一场战斗/结束对话的步先刷新 doneCount，再判断无进展熔断
             var keyToolFinished = lastResult?.Success == true
                 && (decision.Tool == "auto_dialogue"
                     || (decision.Tool == "auto_fight" && lastResult.Code != "progressed"));
@@ -563,58 +552,56 @@ public sealed class SmartAgentLoop
                 && decision.Tool is "walk_toward_objective" or "walk_to_tracked_npc" or "move_character" or "teleport_near_objective" or "press_key"
                 && observation.Tracker?.DistanceMeters is > 10.0
                 && stepsSinceVerification < VerificationIntervalSteps * 2;
-            // 多阶段非战斗委托移动类动作距离持续缩短且未见“任务完成”时顺延定时校验，避免 OCR 抖动或战斗步跳过校验
             var activelyProgressingNonCombat = lastResult?.Success == true
                                                && decision.Tool is "walk_toward_objective" or "walk_to_tracked_npc" or "move_character" or "teleport_near_objective" or "press_key"
                                                && observation.TaskIntent != CommissionIntent.Combat
                                                && recentDistanceShrinking
                                                && (trackerText == null || !trackerText.Contains("任务完成", StringComparison.Ordinal))
                                                && stepsSinceVerification < VerificationIntervalSteps * 2;
-            // 近距（≤10m）对话/交互绕行期间同样暂缓自动 F1 校验，避免打断室内绕障节奏（满 12 步仍兜底校验）
             var activelyApproachingDialogue = lastResult?.Success == true
                 && decision.Tool is "walk_toward_objective" or "walk_to_tracked_npc" or "move_character" or "press_key"
                 && observation.TaskIntent is CommissionIntent.Dialogue or CommissionIntent.Interact
                 && observation.Tracker?.DistanceMeters is > 0 and <= 10.0
                 && stepsSinceVerification < VerificationIntervalSteps * 2;
-            // 战斗类目标进度未满（如 7/8）或挑战进行中（如“摧毁史莱姆气球 / P 中断挑战”）时不打开委托页校验：
-            // F1 会打断战斗/挑战，且留下菜单残留导致后续开战失败
             var fightingUnfinished = (TrackerReader.IsCombatProgressIncomplete(observation.Tracker)
                                       || TrackerReader.IsChallengeActive(observation.Tracker?.Text))
                                      && stepsSinceVerification < VerificationIntervalSteps * 3;
-            if (!keyToolFinished && !switchedToDifferentCommission
-                && (activelyTraveling || activelyProgressingNonCombat || activelyApproachingDialogue || stepsSinceVerification < VerificationIntervalSteps))
+            var deferVerification = (!keyToolFinished && !switchedToDifferentCommission
+                                     && (activelyTraveling || activelyProgressingNonCombat || activelyApproachingDialogue || stepsSinceVerification < VerificationIntervalSteps))
+                                    || (fightingUnfinished && !keyToolFinished && !switchedToDifferentCommission)
+                                    || observation.UiState != SmartUiState.MainUi
+                                    || CommissionIntentClassifier.IsActiveTimedChallenge(observation.Tracker?.Text);
+
+            var verificationJustRan = false;
+            if (!deferVerification)
             {
-                continue;
-            }
-            // 关键完成类工具（对话/战斗）成功后必须校验，不被旧总线快照的 fightingUnfinished 压制，
-            // 避免 auto_fight 已返回 ok 却因 ≤2.5s 旧追踪仍显 7/8 而反复再开战
-            if (fightingUnfinished && !keyToolFinished && !switchedToDifferentCommission)
-            {
-                continue;
-            }
-            if (observation.UiState != SmartUiState.MainUi
-                || CommissionIntentClassifier.IsActiveTimedChallenge(observation.Tracker?.Text))
-            {
-                continue;
+                verificationJustRan = true;
+                ct.ThrowIfCancellationRequested();
+                if (maxDuration > TimeSpan.Zero && clock() >= maxDuration)
+                {
+                    return TimeoutResult();
+                }
+                var verifyPrevDone = doneCount;
+                var verifyDecision = new SmartDecision(ReadCommissionsTool, new JObject(), "自动校验委托进度");
+                observation = await ExecuteStepAsync(verifyDecision, null, "[校验]").ConfigureAwait(false);
+                stepsSinceVerification = 0;
+                if (UpdateDoneCount(observation, ref doneCount))
+                {
+                    return CompleteResult();
+                }
+                if (doneCount > verifyPrevDone)
+                {
+                    consecutiveFallbackStall = 0;
+                    stepsSinceCommissionProgress = 0;
+                }
             }
 
-            ct.ThrowIfCancellationRequested();
-            if (maxDuration > TimeSpan.Zero && clock() >= maxDuration)
+            // 全局无进展熔断：即使 LLM 持续返回合法 JSON，连续 45 步未推进完成数也强制止损（放在校验后避免抢先误杀已完成的最后一步）
+            if (stepsSinceCommissionProgress >= MaxStepsWithoutCommissionProgress && !(keyToolFinished && !verificationJustRan))
             {
-                return TimeoutResult();
-            }
-            var verifyPrevDone = doneCount;
-            var verifyDecision = new SmartDecision(ReadCommissionsTool, new JObject(), "自动校验委托进度");
-            observation = await ExecuteStepAsync(verifyDecision, null, "[校验]").ConfigureAwait(false);
-            stepsSinceVerification = 0;
-            if (UpdateDoneCount(observation, ref doneCount))
-            {
-                return CompleteResult();
-            }
-            if (doneCount > verifyPrevDone)
-            {
-                consecutiveFallbackStall = 0;
-                stepsSinceCommissionProgress = 0;
+                var message = $"连续 {stepsSinceCommissionProgress} 步未推进每日委托完成进度，已触发无进展熔断（已完成 {doneCount}/{RequiredCommissions}），共 {steps} 步、调用 LLM {llmCalls} 次；日志目录：{logDirectory ?? "未记录"}";
+                _logger.LogWarning("智能委托状态机无进展熔断：{Message}", message);
+                return new SmartAgentLoopResult(false, doneCount > 0, message, steps, llmCalls, doneCount, logDirectory);
             }
         }
     }

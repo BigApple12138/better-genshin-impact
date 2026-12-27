@@ -58,7 +58,7 @@ public static class SmartPrompt
         "6. 不要输出解释、Markdown 代码块或 JSON 之外的任何文字。\n" +
         "7. 同一工具返回失败（如 teleport_failed / terrain_blocked）或收到 StuckWarning 时，严禁原样重复调用：立刻切换策略！优先换候选传送点、绕障或用 click_point / press_key / return_main_ui 脱困。\n" +
         "8. track_commission 返回的“当前追踪”文字若与点击的委托不符，说明该按钮没有切换追踪目标：不要反复调用 track_commission，直接按当前追踪目标继续执行，完成后再处理其它委托。\n" +
-        "9. 界面状态为 Unknown/OtherUi（如对话刚结束、转场中）时不代表卡死，可先 wait 1~2 秒再观察；靠近 NPC 后若没有追踪标记但距离很近，直接 interact 进入对话。\n" +
+        "9. 界面状态为 Unknown/OtherUi（如对话刚结束、转场中）时不代表卡死，可先 wait 1~2 秒再观察；靠近 NPC 后若没有追踪标记但距离很近，直接 interact 进入对话。若对话停在 NPC 分支菜单（如「关于礼物…/商店/闲聊」选项）auto_dialogue 返回 timeout，立刻用 click_point 点击目标选项文字，严禁在对话中按 F（会被 blocked_in_dialogue 拦截）。\n" +
         "10. 主界面（MainUi）下的 F 提示（F提示=是，常见于地面掉落物、薄荷或交互项）只是大世界交互提示，绝不是弹窗菜单！严禁在主界面按 Escape 试图“关闭拾取菜单”（主界面按 Escape 只会弹出派蒙暂停菜单）；战斗掉落物由后台自动拾取处理，不要手动按 F 或 Escape。\n\n" +
         ToolUsageGuide;
 
