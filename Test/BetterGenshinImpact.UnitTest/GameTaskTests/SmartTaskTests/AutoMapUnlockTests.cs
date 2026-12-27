@@ -179,4 +179,32 @@ public sealed class AutoMapUnlockTests
 
         Assert.False(GameObserver.IsDarkFeaturelessMiniMap(normal));
     }
+
+    [Fact]
+    public void ShouldSkipAfterFailedTeleport_EnforcesGuardUsingCapturedPreResetPosition()
+    {
+        Assert.False(AutoMapUnlockTask.ShouldSkipAfterFailedTeleport(true, null, 8000, -1400, true, out _));
+
+        Assert.True(AutoMapUnlockTask.ShouldSkipAfterFailedTeleport(false, new MapCoordinate(200, 200, "Teyvat"), 8000, -1400, true, out var farDist));
+        Assert.True(farDist > 1800);
+
+        Assert.True(AutoMapUnlockTask.ShouldSkipAfterFailedTeleport(false, null, 8000, -1400, true, out var nullDist));
+        Assert.Null(nullDist);
+
+        Assert.False(AutoMapUnlockTask.ShouldSkipAfterFailedTeleport(false, new MapCoordinate(7950, -1420, "Teyvat"), 8000, -1400, true, out var nearDist));
+        Assert.True(nearDist < 1800);
+
+        Assert.False(AutoMapUnlockTask.ShouldSkipAfterFailedTeleport(false, null, 8000, -1400, false, out _));
+    }
+
+    [Fact]
+    public void HasBlueCoreAt_ChecksBlueRatioAndBounds()
+    {
+        using var canvas = new Mat(new Size(400, 400), MatType.CV_8UC3, new Scalar(20, 22, 25));
+        Assert.False(AutoMapUnlockTask.HasBlueCoreAt(canvas, 200, 200));
+
+        Cv2.Rectangle(canvas, new Rect(190, 190, 20, 20), new Scalar(235, 195, 65), -1);
+        Assert.True(AutoMapUnlockTask.HasBlueCoreAt(canvas, 200, 200));
+        Assert.False(AutoMapUnlockTask.HasBlueCoreAt(canvas, -20, -20));
+    }
 }

@@ -246,32 +246,41 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                 {
                     regionInFogOfWar = true;
                 }
+                MapCoordinate? posBeforeReset = null;
+                if (!teleportedNear)
+                {
+                    if (perceptionBus.Latest.IsPlayerPositionFresh(TimeSpan.FromSeconds(2)) && perceptionBus.Latest.PlayerPosition != null)
+                    {
+                        posBeforeReset = perceptionBus.Latest.PlayerPosition;
+                    }
+                    else
+                    {
+                        try
+                        {
+                            using var cap = _runtime.CaptureToRectArea();
+                            posBeforeReset = GameObserver.TryLocatePlayer(cap, _config);
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            TaskControl.Logger.LogDebug(ex, "自动开图：传送失败后现读位置失败");
+                        }
+                    }
+                }
+
                 // 立即清空旧坐标残留（含感知总线快照），防止黑雾区定位失败时沿用传送前旧地图坐标
                 skillSession.LastPlayerPosition = null;
                 perceptionBus.ResetPlayerPosition();
                 skillSession.ObjectiveWorldPosition = new MapCoordinate(target.X, target.Y, nameof(MapTypes.Teyvat));
 
                 // 若传送未成功且当前可定位位置距目标仍超过 1800m，绝不从蒙德/枫丹硬跑 10km 浪费额度
-                if (!teleportedNear)
+                if (ShouldSkipAfterFailedTeleport(teleportedNear, posBeforeReset, target.X, target.Y, regionInFogOfWar || detectedFog, out var remainDist))
                 {
-                    var latestPos = perceptionBus.Latest.IsPlayerPositionFresh(TimeSpan.FromSeconds(2))
-                        ? perceptionBus.Latest.PlayerPosition
-                        : null;
-                    if (latestPos != null && string.Equals(latestPos.MapName, nameof(MapTypes.Teyvat), StringComparison.OrdinalIgnoreCase))
-                    {
-                        var remainDist = Math.Sqrt(
-                            (target.X - latestPos.X) * (target.X - latestPos.X)
-                            + (target.Y - latestPos.Y) * (target.Y - latestPos.Y));
-                        if (remainDist > 1800)
-                        {
-                            skillSession.ObjectiveWorldPosition = null;
-                            skippedCount++;
-                            TaskControl.Logger.LogWarning(
-                                "自动开图：未能传送到「{Name}」附近（当前距离约 {Dist:0}m），已跳过以免超远徒步",
-                                target.Name, remainDist);
-                            continue;
-                        }
-                    }
+                    skillSession.ObjectiveWorldPosition = null;
+                    skippedCount++;
+                    TaskControl.Logger.LogWarning(
+                        "自动开图：未能传送到「{Name}」(ID={Id}) 附近（当前距离约 {Dist}m，位置可读={HasPos}），已跳过以免超远徒步或盲走",
+                        target.Name, target.Id, remainDist.HasValue ? $"{remainDist.Value:0}" : "未知", posBeforeReset != null);
+                    continue;
                 }
 
                 if (regionInFogOfWar || detectedFog)
@@ -516,6 +525,27 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
         return unlockedCount > 0 || targets.Count == 0
             ? SoloTaskResult.Success(unlockSummary)
             : SoloTaskResult.Partial("map_unlock_partial", unlockSummary);
+    }
+
+    internal static bool ShouldSkipAfterFailedTeleport(
+        bool teleportedNear, MapCoordinate? currentPos, double targetX, double targetY, bool fogContext, out double? remainDist)
+    {
+        remainDist = null;
+        if (teleportedNear)
+        {
+            return false;
+        }
+
+        if (currentPos != null && string.Equals(currentPos.MapName, nameof(MapTypes.Teyvat), StringComparison.OrdinalIgnoreCase))
+        {
+            var dist = Math.Sqrt(
+                (targetX - currentPos.X) * (targetX - currentPos.X)
+                + (targetY - currentPos.Y) * (targetY - currentPos.Y));
+            remainDist = dist;
+            return dist > 1800;
+        }
+
+        return fogContext;
     }
 
     private static bool IsBigMapLocationFailure(Exception ex)
@@ -875,12 +905,16 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && targetCts.IsCancellationRequested)
         {
-            await CloseBigMapBestEffortAsync(CancellationToken.None).ConfigureAwait(false);
+            using var closeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            closeCts.CancelAfter(TimeSpan.FromSeconds(2));
+            await CloseBigMapBestEffortAsync(closeCts.Token).ConfigureAwait(false);
             return new SmartToolResult(false, "target_timeout", $"达到单点最大运行时间 {maxMinutes} 分钟，安全跳过");
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
         {
-            await CloseBigMapBestEffortAsync(CancellationToken.None).ConfigureAwait(false);
+            using var closeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            closeCts.CancelAfter(TimeSpan.FromSeconds(2));
+            await CloseBigMapBestEffortAsync(closeCts.Token).ConfigureAwait(false);
             return new SmartToolResult(false, "marker_nav_failed", $"标记导航失败：{ex.Message}");
         }
     }
@@ -890,49 +924,87 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
         InputHub.Foreground.SimulateAction(GIActions.OpenMap);
         await _runtime.Delay(900, ct).ConfigureAwait(false);
 
-        try
+        async Task<bool?> TryCurrentViewAsync()
         {
-            if (!string.IsNullOrWhiteSpace(target.Country))
+            for (var zr = 0; zr < 2; zr++)
+            {
+                ct.ThrowIfCancellationRequested();
+                using var mapCapture = _runtime.CaptureToRectArea();
+                if (!Bv.IsInBigMapUi(mapCapture))
+                {
+                    return null;
+                }
+
+                var pos = new BigMapPositioning(_landmarkTpConfig, TaskControl.Logger);
+                if (pos.CheckMap(mapCapture, out var z) && z is double zoomVal)
+                {
+                    var grid = pos.GetGrid(mapCapture.CacheGreyMat, nameof(MapTypes.Teyvat), zoomVal);
+                    if (grid != null)
+                    {
+                        var px = grid.OffsetX - grid.PixelsPerUnit * target.X;
+                        var py = grid.OffsetY - grid.PixelsPerUnit * target.Y;
+                        if (px >= 80 && px <= mapCapture.Width - 260 && py >= 160 && py <= mapCapture.Height - 120)
+                        {
+                            var hasBlue = HasBlueCoreAt(mapCapture.SrcMat, px, py);
+                            TaskControl.Logger.LogInformation("自动开图：点亮校验「{Name}」(ID={Id}) 网格RMS={Rms:0.00}px，像素({Px:0.#},{Py:0.#})，含蓝芯={Blue}",
+                                target.Name, target.Id, grid.ErrorPx, px, py, hasBlue);
+                            return hasBlue;
+                        }
+                    }
+                }
+
+                if (zr == 0)
+                {
+                    _runtime.GameRegionMove((rect, _) => (rect.Width / 2.0, rect.Height / 2.0));
+                    for (var notch = 0; notch < 4; notch++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        InputHub.Foreground.Mouse.VerticalScroll(-1);
+                        await _runtime.Delay(60, ct).ConfigureAwait(false);
+                    }
+
+                    await _runtime.Delay(400, ct).ConfigureAwait(false);
+                }
+            }
+
+            return null;
+        }
+
+        var result = await TryCurrentViewAsync().ConfigureAwait(false);
+        if (result == null)
+        {
+            try
+            {
+                await tp.MoveMapToMarker(target.X, target.Y, nameof(MapTypes.Teyvat), 4.0).ConfigureAwait(false);
+                await _runtime.Delay(500, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not NormalEndException and not OperationCanceledException)
+            {
+                TaskControl.Logger.LogDebug(ex, "自动开图：校验前拖图到目标位置失败");
+            }
+
+            result = await TryCurrentViewAsync().ConfigureAwait(false);
+        }
+
+        if (result == null && !string.IsNullOrWhiteSpace(target.Country))
+        {
+            try
             {
                 await tp.SwitchArea(target.Country).ConfigureAwait(false);
             }
-        }
-        catch (Exception ex) when (ex is not NormalEndException and not OperationCanceledException)
-        {
-            TaskControl.Logger.LogDebug(ex, "自动开图：校验前切换大区失败");
-        }
+            catch (Exception ex) when (ex is not NormalEndException and not OperationCanceledException)
+            {
+                TaskControl.Logger.LogDebug(ex, "自动开图：校验回退切区失败");
+            }
 
-        bool verified;
-        using (var mapCapture = _runtime.CaptureToRectArea())
-        {
-            var positioning = new BigMapPositioning(_landmarkTpConfig, TaskControl.Logger);
-            if (!positioning.CheckMap(mapCapture, out var zoom) || zoom is not double z)
-            {
-                verified = false;
-            }
-            else
-            {
-                var grid = positioning.GetGrid(mapCapture.CacheGreyMat, nameof(MapTypes.Teyvat), z);
-                if (grid == null)
-                {
-                    verified = false;
-                }
-                else
-                {
-                    var px = grid.OffsetX - grid.PixelsPerUnit * target.X;
-                    var py = grid.OffsetY - grid.PixelsPerUnit * target.Y;
-                    verified = HasBlueCoreAt(mapCapture.SrcMat, px, py);
-                    TaskControl.Logger.LogInformation("自动开图：点亮校验「{Name}」(ID={Id}) 网格RMS={Rms:0.00}px，像素({Px:0.#},{Py:0.#})，含蓝芯={Blue}",
-                        target.Name, target.Id, grid.ErrorPx, px, py, verified);
-                }
-            }
+            result = await TryCurrentViewAsync().ConfigureAwait(false);
         }
 
         await CloseBigMapBestEffortAsync(ct).ConfigureAwait(false);
-        return verified;
+        return result == true;
     }
 
-    private static bool HasBlueCoreAt(Mat bgr, double px, double py)
+    internal static bool HasBlueCoreAt(Mat bgr, double px, double py)
     {
         var rect = new Rect((int)Math.Round(px) - 16, (int)Math.Round(py) - 16, 32, 32)
             .Intersect(new Rect(0, 0, bgr.Cols, bgr.Rows));
@@ -970,7 +1042,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                 await _runtime.Delay(500, ct).ConfigureAwait(false);
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
             TaskControl.Logger.LogDebug(ex, "自动开图：关闭大地图兜底异常");
         }

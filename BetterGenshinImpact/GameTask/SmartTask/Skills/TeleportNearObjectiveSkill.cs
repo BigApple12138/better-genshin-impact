@@ -967,12 +967,37 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                             return (false, "map_closed_before_click", null, null);
                         }
 
+                        var clickX = chosen.Px;
+                        var clickY = chosen.Py;
+                        if (k > 0)
+                        {
+                            var freshPos = new BigMapPositioning(tpConfig, TaskControl.Logger);
+                            if (!freshPos.CheckMap(mapCapture, out var fz) || fz is not double fzz
+                                || freshPos.GetGrid(mapCapture.CacheGreyMat, mapName, fzz) is not { } freshGrid)
+                            {
+                                lastReason = "fresh_grid_unavailable";
+                                TaskControl.Logger.LogDebug("轮换候选前重算网格失败，跳过该旧像素点击");
+                                continue;
+                            }
+
+                            clickX = freshGrid.OffsetX - freshGrid.PixelsPerUnit * chosen.Wx;
+                            clickY = freshGrid.OffsetY - freshGrid.PixelsPerUnit * chosen.Wy;
+                            if (IsInBigMapHudArea(new Rect((int)clickX - 12, (int)clickY - 12, 24, 24), mapCapture.Width, mapCapture.Height)
+                                || clickX < 100 || clickX > mapCapture.Width - 260
+                                || clickY < 180 || clickY > mapCapture.Height - 150)
+                            {
+                                lastReason = "projected_click_obscured";
+                                TaskControl.Logger.LogDebug("轮换候选重投影落点超出安全区，跳过点击 ({Px:0},{Py:0})", clickX, clickY);
+                                continue;
+                            }
+                        }
+
                         TaskControl.Logger.LogInformation(
                             "黑雾网络定位选点：地标 {Count} 个（网格RMS {Rms:0.00}px），蓝芯已解锁蓝锚点 {BlueCount} 个，尝试第 {Idx} 近候选（距目标约 {Dist:0}m）",
                             grid.LandmarkCount, grid.ErrorPx, ordered.Count, k + 1, chosen.Dist);
 
                         var clickHalf = Math.Max(6, (int)Math.Round(10 * (mapCapture.Height / 1080.0)));
-                        var clickRect = new Rect((int)chosen.Px - clickHalf, (int)chosen.Py - clickHalf, clickHalf * 2, clickHalf * 2)
+                        var clickRect = new Rect((int)clickX - clickHalf, (int)clickY - clickHalf, clickHalf * 2, clickHalf * 2)
                             .Intersect(new Rect(0, 0, mapCapture.Width, mapCapture.Height));
                         using var iconRa = mapCapture.Derive(clickRect);
                         iconRa.Click();
