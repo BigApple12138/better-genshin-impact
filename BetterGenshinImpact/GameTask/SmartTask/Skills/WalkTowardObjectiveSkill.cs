@@ -612,11 +612,14 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             else if (wDown && wStallMs >= TerrainBlockedThresholdMs)
                             {
                                 // 连续按住 W 超过 5.5 秒且距离与地图坐标均无有效推进：判定被山崖/河流/城墙阻挡
-                                var nextHint = BlockedHint();
+                                var isNearDialogueBlock = isDialogueGoal && distance <= 8;
+                                var nextHint = isNearDialogueBlock
+                                    ? "近距长椅/柱体阻挡，请勿换传送点；改用 walk_to_tracked_npc 绕近或用 move_character 侧移绕到 NPC 正面。"
+                                    : BlockedHint();
                                 var posNote = lastWorldPos != null
                                     ? $"当前坐标 ({lastWorldPos.X:0.#},{lastWorldPos.Y:0.#})"
                                     : $"当前追踪距离 {distance:0.#}m";
-                                var blockCode = isDialogueGoal && distance <= 8 ? "nearby_obstacle" : "terrain_blocked";
+                                var blockCode = isNearDialogueBlock ? "nearby_obstacle" : "terrain_blocked";
                                 return new SmartToolResult(false, blockCode,
                                     $"连续前进超过 5.5 秒未推进（{posNote}），疑似被山崖、河流或障碍物阻挡，停止直线硬冲。{nextHint}");
                             }
@@ -672,11 +675,11 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             return new SmartToolResult(true, "arrived", "目标附近已检测到 F 交互提示，停止前进");
                         }
 
-                        if (elapsedMs - lastFVerifyMs >= 350)
+                        var verifyInterval = lastFVerifiedMatch ? 350 : 900;
+                        if (elapsedMs - lastFVerifyMs >= verifyInterval)
                         {
                             lastFVerifyMs = elapsedMs;
                             lastFVerifiedMatch = false;
-                            ReleaseMovementKeys(ref wDown, ref shiftDown);
                             using var fCap = runtime.CaptureToRectArea();
                             var npcName = targetNameArg;
                             if (string.IsNullOrEmpty(npcName))

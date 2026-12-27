@@ -142,7 +142,8 @@ public sealed class MoveCharacterSkill : ISmartSkill
                     if (Bv.FindF(ra))
                     {
                         var lines = WalkToTrackedNpcSkill.ReadInteractPromptLines(ra);
-                        if (WalkToTrackedNpcSkill.MatchesTargetPrompt(lines, stopOnTarget, out var matched))
+                        var highlightMatches = lines.Count <= 1 || Bv.FindF(ra, System.Text.RegularExpressions.Regex.Escape(stopOnTarget));
+                        if (highlightMatches && WalkToTrackedNpcSkill.MatchesTargetPrompt(lines, stopOnTarget, out var matched))
                         {
                             return new SmartToolResult(true, "arrived_target", $"移动途中已到达「{stopOnTarget}」面前（检测到 F 提示：{matched}）");
                         }

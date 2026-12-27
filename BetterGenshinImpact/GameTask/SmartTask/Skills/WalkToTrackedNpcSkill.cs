@@ -78,7 +78,7 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
     public string Name => "walk_to_tracked_npc";
 
     /// <inheritdoc />
-    public string Description => "在室内或近距场景朝头顶追踪标记（紫色委托菱形/金色主线/蓝色卡牌）闭环寻路走向目标 NPC；自动检测桌椅长椅卡顿并左右绕障，出现 F 提示时用 OCR 校验名字（自动忽略「坐下」和其他无关交互）。参数 target_name（建议填目标 NPC 名如「鲁道夫」）、seconds（2~18，默认 12）、marker_color（purple 每日委托紫标 / blue / gold / any，每日委托室内 NPC 请传 purple）。结果码：arrived_target / arrived / stuck_obstacle / lost_marker / timeout。";
+    public string Description => "在室内或近距场景朝头顶追踪标记（紫色委托菱形/金色主线/蓝色卡牌）闭环寻路走向目标 NPC；自动检测桌椅长椅卡顿并左右绕障，出现 F 提示时用 OCR 校验名字（自动忽略「坐下」和其他无关交互）。参数 target_name（建议填目标 NPC 名如「鲁道夫」）、seconds（2~18，默认 12）、marker_color（purple 每日委托紫标 / blue / gold / any，未传默认 auto 自动兼容紫标与蓝卡牌）。结果码：arrived_target / arrived / stuck_obstacle / lost_marker / timeout。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
@@ -94,7 +94,8 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
 
         var targetName = (SmartArgumentReader.String(args, "target_name") ?? string.Empty).Trim();
         var seconds = SmartArgumentReader.Int(args, "seconds", MinSeconds, MaxSeconds, DefaultSeconds);
-        var markerColor = (SmartArgumentReader.String(args, "marker_color") ?? "blue").Trim().ToLowerInvariant();
+        var markerColorRaw = SmartArgumentReader.String(args, "marker_color");
+        var markerColor = string.IsNullOrWhiteSpace(markerColorRaw) ? "auto" : markerColorRaw.Trim().ToLowerInvariant();
 
         var sw = Stopwatch.StartNew();
         var totalMs = seconds * 1000;
@@ -135,7 +136,8 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
                         return new SmartToolResult(true, "arrived", $"检测到 F 交互提示（{summary}），已停止前进");
                     }
 
-                    if (MatchesTargetPrompt(lines, targetName, out var matched))
+                    var highlightMatches = lines.Count <= 1 || Bv.FindF(ra, System.Text.RegularExpressions.Regex.Escape(targetName));
+                    if (highlightMatches && MatchesTargetPrompt(lines, targetName, out var matched))
                     {
                         ReleaseW(ref wDown);
                         var allOptions = string.Join(" / ", lines);
@@ -594,6 +596,8 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
 
         return markerColor switch
         {
+            "auto" => DetectBlueCardMarkerCenter(ra.SrcMat)
+                      ?? QuestMarkerDetector.FindPixelCenter(ra, ignoreCharacterBodyMask: true),
             "purple" => QuestMarkerDetector.FindPixelCenter(ra)
                         ?? QuestMarkerDetector.FindPixelCenter(ra, ignoreCharacterBodyMask: true),
             "gold" => DetectGoldMarkerCenter(ra.SrcMat),

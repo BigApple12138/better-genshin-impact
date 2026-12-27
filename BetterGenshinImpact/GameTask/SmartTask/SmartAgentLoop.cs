@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -357,6 +358,11 @@ public sealed class SmartAgentLoop
         double? prevObsDistance = observation.Tracker?.DistanceMeters;
         var prevTrackerText = observation.Tracker?.Text;
         var prevTrackerCore = NormalizeTrackerObjective(prevTrackerText);
+        var seenTrackerCores = new HashSet<string>(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(prevTrackerCore))
+        {
+            seenTrackerCores.Add(prevTrackerCore);
+        }
         var prevBuiltinTitle = CommissionKnowledgeBase.FindBestMatch(CommissionKnowledgeBase.BuiltinEntries, prevTrackerText)?.Title;
         while (true)
         {
@@ -461,9 +467,15 @@ public sealed class SmartAgentLoop
             var switchedToDifferentCommission = !string.IsNullOrEmpty(prevBuiltinTitle)
                                                 && !string.IsNullOrEmpty(currentBuiltinTitle)
                                                 && !string.Equals(prevBuiltinTitle, currentBuiltinTitle, StringComparison.Ordinal);
-            if (HasMeaningfulTrackerChange(prevTrackerCore, trackerCore))
+            if (switchedToDifferentCommission
+                || (HasMeaningfulTrackerChange(prevTrackerCore, trackerCore) && !seenTrackerCores.Contains(trackerCore)))
             {
                 stepsSinceCommissionProgress = 0;
+            }
+
+            if (!string.IsNullOrWhiteSpace(trackerCore))
+            {
+                seenTrackerCores.Add(trackerCore);
             }
             var curObsDistance = observation.Tracker?.DistanceMeters;
             recentDistanceShrinking = !switchedToDifferentCommission
@@ -479,7 +491,7 @@ public sealed class SmartAgentLoop
             // 只有真实推进（到达/进圈/距离缩短/见敌/完成数增长/对话交互成功）才算进展，
             // 避免 walk↔fight 反射循环把三种卡滞检测交替清零、烧尽预算
             var realStepProgress = lastResult?.Success == true
-                && lastResult.Code is "arrived" or "in_area" or "progressed" or "enemy_visible";
+                && lastResult.Code is "arrived" or "arrived_target" or "in_area" or "progressed" or "enemy_visible";
             var madeProgress = tag != "[回退]"
                 || doneCount > prevDoneCount
                 || (lastResult?.Success == true
@@ -501,7 +513,9 @@ public sealed class SmartAgentLoop
             }
 
             // walk↔fight 往返无进展计数：连续 10 步无真实推进则下一步强制切换委托
-            if (decision.Tool is "walk_toward_objective" or "auto_fight"
+            var helpfulNonWalk = lastResult?.Success == true && decision.Tool is "auto_dialogue" or "interact";
+            if (tag != "[回退]" && !helpfulNonWalk
+                && decision.Tool is "walk_toward_objective" or "auto_fight" or "walk_to_tracked_npc" or "move_character" or "press_key" or "interact"
                 && !realStepProgress && doneCount == prevDoneCount)
             {
                 futileCombatWalk++;
@@ -532,19 +546,19 @@ public sealed class SmartAgentLoop
                 && (decision.Tool == "auto_dialogue"
                     || (decision.Tool == "auto_fight" && lastResult.Code != "progressed"));
             var activelyTraveling = lastResult?.Success == true
-                && decision.Tool is "walk_toward_objective" or "teleport_near_objective" or "press_key"
+                && decision.Tool is "walk_toward_objective" or "walk_to_tracked_npc" or "move_character" or "teleport_near_objective" or "press_key"
                 && observation.Tracker?.DistanceMeters is > 10.0
                 && stepsSinceVerification < VerificationIntervalSteps * 2;
             // 多阶段非战斗委托移动类动作距离持续缩短且未见“任务完成”时顺延定时校验，避免 OCR 抖动或战斗步跳过校验
             var activelyProgressingNonCombat = lastResult?.Success == true
-                                               && decision.Tool is "walk_toward_objective" or "teleport_near_objective" or "press_key"
+                                               && decision.Tool is "walk_toward_objective" or "walk_to_tracked_npc" or "move_character" or "teleport_near_objective" or "press_key"
                                                && observation.TaskIntent != CommissionIntent.Combat
                                                && recentDistanceShrinking
                                                && (trackerText == null || !trackerText.Contains("任务完成", StringComparison.Ordinal))
                                                && stepsSinceVerification < VerificationIntervalSteps * 2;
             // 近距（≤10m）对话/交互绕行期间同样暂缓自动 F1 校验，避免打断室内绕障节奏（满 12 步仍兜底校验）
             var activelyApproachingDialogue = lastResult?.Success == true
-                && decision.Tool is "walk_toward_objective" or "press_key"
+                && decision.Tool is "walk_toward_objective" or "walk_to_tracked_npc" or "move_character" or "press_key"
                 && observation.TaskIntent is CommissionIntent.Dialogue or CommissionIntent.Interact
                 && observation.Tracker?.DistanceMeters is > 0 and <= 10.0
                 && stepsSinceVerification < VerificationIntervalSteps * 2;
