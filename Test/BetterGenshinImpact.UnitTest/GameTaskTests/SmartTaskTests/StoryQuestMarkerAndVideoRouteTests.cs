@@ -1,11 +1,16 @@
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Reflection;
+using System.Text;
+using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 using BetterGenshinImpact.GameTask.SmartTask;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
 using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.GuideRoute.Files;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using OpenCvSharp;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.SmartTaskTests;
@@ -391,5 +396,114 @@ public sealed class StoryQuestMarkerAndVideoRouteTests
         };
         Cv2.FillConvexPoly(mat, diamond, bgrColor);
         return mat;
+    }
+
+    [Fact]
+    public void BilibiliGuideSearcher_ExtractsBvidNormalizesKeywordAndParsesSearchJson()
+    {
+        var builtUrl = BilibiliGuideSearcher.BuildVideoUrl("BV1YkHPejEy5");
+        var builtPageUrl = BilibiliGuideSearcher.BuildVideoUrl("BV1YkHPejEy5", 3);
+        Assert.EndsWith("/video/BV1YkHPejEy5/", builtUrl);
+        Assert.EndsWith("/video/BV1YkHPejEy5/?p=3", builtPageUrl);
+
+        Assert.Equal("BV1YkHPejEy5", BilibiliGuideSearcher.TryExtractBvid("BV1YkHPejEy5"));
+        Assert.Equal("BV1YkHPejEy5", BilibiliGuideSearcher.TryExtractBvid(builtPageUrl));
+        Assert.Null(BilibiliGuideSearcher.TryExtractBvid("没有BV号"));
+
+        Assert.Equal("原神 纳塔 隐藏锚点", BilibiliGuideSearcher.NormalizeSearchKeyword("纳塔 隐藏锚点"));
+        Assert.Equal("原神 纳塔神像", BilibiliGuideSearcher.NormalizeSearchKeyword("原神 纳塔神像"));
+
+        const string sampleJson = """
+        {
+          "code": 0,
+          "data": {
+            "result": [
+              {
+                "bvid": "BV1YkHPejEy5",
+                "title": "<em class=\"keyword\">原神</em> 5.0 纳塔&amp;隐藏锚点",
+                "author": "攻略UP",
+                "duration": "12:34",
+                "play": 128000
+              },
+              {
+                "bvid": "BV1YkHPejEy5",
+                "title": "重复BV应去重",
+                "author": "攻略UP",
+                "duration": "12:34",
+                "play": 128000
+              },
+              {
+                "bvid": "BV16zHgekE7R",
+                "title": "纳塔阴间锚点",
+                "author": "另一个UP",
+                "duration": "05:10",
+                "play": "45000"
+              }
+            ]
+          }
+        }
+        """;
+
+        var parsed = BilibiliGuideSearcher.ParseSearchResponse(sampleJson, 5);
+        Assert.Equal(2, parsed.Count);
+        Assert.Equal("BV1YkHPejEy5", parsed[0].Bvid);
+        Assert.Equal("原神 5.0 纳塔&隐藏锚点", parsed[0].Title);
+        Assert.Equal(128000, parsed[0].PlayCount);
+        Assert.Equal(builtUrl, parsed[0].Url);
+        Assert.Equal("BV16zHgekE7R", parsed[1].Bvid);
+        Assert.Equal(45000, parsed[1].PlayCount);
+
+        Assert.Empty(BilibiliGuideSearcher.ParseSearchResponse("{\"code\":-412,\"data\":{}}", 5));
+
+        var shortLink = new UriBuilder("https", "b23.tv", 443, "/abc123").Uri.AbsoluteUri;
+        var otherHost = new UriBuilder("https", "example.com", 443, "/video/BV1YkHPejEy5").Uri.AbsoluteUri;
+        var fileUri = new UriBuilder("file", "", -1, "/C:/Windows/win.ini").Uri.AbsoluteUri;
+        Assert.True(BilibiliGuideSearcher.IsAllowedBilibiliUrl(builtUrl));
+        Assert.True(BilibiliGuideSearcher.IsAllowedBilibiliUrl(builtPageUrl));
+        Assert.True(BilibiliGuideSearcher.IsAllowedBilibiliUrl(shortLink));
+        Assert.False(BilibiliGuideSearcher.IsAllowedBilibiliUrl(otherHost));
+        Assert.False(BilibiliGuideSearcher.IsAllowedBilibiliUrl("http:invalid"));
+        Assert.False(BilibiliGuideSearcher.IsAllowedBilibiliUrl(fileUri));
+
+        var skill = new FollowVideoRouteSkill();
+        Assert.Contains("search", skill.Description);
+        Assert.Contains("open", skill.Description);
+        Assert.Contains("generate", skill.Description);
+        Assert.Contains("auto", skill.Description);
+    }
+
+    [Fact]
+    public async Task FollowVideoRouteSkill_SearchAndUrlValidationWorkWithMockHttp()
+    {
+        const string okJson = "{\"code\":0,\"data\":{\"result\":[{\"bvid\":\"BV1YkHPejEy5\",\"title\":\"纳塔 5.0 区域开荒一条龙\",\"author\":\"测试UP\",\"duration\":\"15:20\",\"play\":98000}]}}";
+        using var okClient = new HttpClient(new StubHttpHandler(HttpStatusCode.OK, okJson));
+        var skill = new FollowVideoRouteSkill(httpClient: okClient);
+        var session = new SmartSkillSession();
+
+        var searchRes = await skill.ExecuteAsync(null!, new AllConfig(), session, new JObject { ["action"] = "search", ["query"] = "纳塔 开荒" }, CancellationToken.None);
+        Assert.True(searchRes.Success);
+        Assert.Contains("BV1YkHPejEy5", searchRes.Message);
+
+        var badUrl = new UriBuilder("https", "evil.example.org", 443, "/test").Uri.AbsoluteUri;
+        var badUrlRes = await skill.ExecuteAsync(null!, new AllConfig(), session, new JObject { ["action"] = "open", ["url"] = badUrl }, CancellationToken.None);
+        Assert.False(badUrlRes.Success);
+        Assert.Equal("invalid_url", badUrlRes.Code);
+
+        using var blockedClient = new HttpClient(new StubHttpHandler((HttpStatusCode)412, "{}"));
+        var blockedSkill = new FollowVideoRouteSkill(httpClient: blockedClient);
+        var blockedRes = await blockedSkill.ExecuteAsync(null!, new AllConfig(), session, new JObject { ["action"] = "search", ["query"] = "纳塔 开荒" }, CancellationToken.None);
+        Assert.False(blockedRes.Success);
+        Assert.Equal("search_empty", blockedRes.Code);
+    }
+
+    private sealed class StubHttpHandler(HttpStatusCode statusCode, string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            return Task.FromResult(new HttpResponseMessage(statusCode)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            });
+        }
     }
 }

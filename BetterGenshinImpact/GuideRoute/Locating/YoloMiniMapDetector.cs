@@ -1,7 +1,10 @@
 using System;
 using System.Linq;
+using System.Threading;
 using BetterGenshinImpact.Core.Recognition.ONNX;
+using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
+using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
@@ -28,12 +31,24 @@ public sealed class YoloMiniMapDetector(Func<BgiYoloPredictor> createPredictor) 
     /// <summary>推理器</summary>
     private readonly Lazy<BgiYoloPredictor> _predictor = new(createPredictor);
 
+    private int _loggedFallbackWarning;
+
     /// <inheritdoc />
-    public bool IsAvailable => BgiOnnxModel.IsModelExist(BgiOnnxModel.MiniMapDetect);
+    public bool IsAvailable => true;
 
     /// <inheritdoc />
     public unsafe Rect? Detect(Mat frame)
     {
+        if (!BgiOnnxModel.IsModelExist(BgiOnnxModel.MiniMapDetect))
+        {
+            if (Interlocked.Exchange(ref _loggedFallbackWarning, 1) == 0)
+            {
+                TaskControl.Logger.LogWarning("视频跟跑：未找到小地图检测模型 {ModelPath}，已退回固定位置兜底", BgiOnnxModel.MiniMapDetect.ModelRelativePath);
+            }
+
+            return GetNativeBox(frame.Size());
+        }
+
         using var rgb = frame.CvtColor(ColorConversionCodes.BGR2RGB);
         using var image = Image.WrapMemory<Rgb24>(rgb.DataPointer, (int)(rgb.Step() * rgb.Height), rgb.Width, rgb.Height);
         var best = _predictor.Value.Detect(image).Where(box => box.Confidence >= MinConfidence).MaxBy(box => box.Confidence);

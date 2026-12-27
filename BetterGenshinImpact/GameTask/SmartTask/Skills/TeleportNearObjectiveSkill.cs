@@ -83,12 +83,17 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             ct.ThrowIfCancellationRequested();
             var tracker = new TrackerReader();
 
-            // 1. 前置检查：需要处于主界面且当前有追踪目标
             string? initialTrackerText = null;
             double? initialDistance = null;
+            var startedInBigMap = false;
             using (var initial = runtime.CaptureToRectArea())
             {
-                if (!Bv.IsInMainUi(initial))
+                if (Bv.IsInBigMapUi(initial))
+                {
+                    startedInBigMap = true;
+                    enteredMapOrMenu = true;
+                }
+                else if (!Bv.IsInMainUi(initial))
                 {
                     if (!GameObserver.IsModalConfirmDialog(initial) && Bv.IsInDomain(initial))
                     {
@@ -98,18 +103,19 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
 
                     return new SmartToolResult(false, "teleport_failed", "当前不在主界面，无法打开任务菜单");
                 }
-
-                var initialTracker = tracker.Read(initial, session.MarkerMode);
-                initialTrackerText = initialTracker?.Text;
-                initialDistance = initialTracker?.DistanceMeters;
-                if (initialTrackerText == null)
+                else
                 {
-                    return new SmartToolResult(false, "no_objective", "当前没有追踪中的委托目标");
+                    var initialTracker = tracker.Read(initial, session.MarkerMode);
+                    initialTrackerText = initialTracker?.Text;
+                    initialDistance = initialTracker?.DistanceMeters;
+                    if (initialTrackerText == null)
+                    {
+                        return new SmartToolResult(false, "no_objective", "当前没有追踪中的委托目标");
+                    }
                 }
             }
 
-            // 1.5 若用户/LLM 显式指定了 candidate_index 且会话里已有目标附近的候选传送点，可直接用 TpTask 精准传送，无需重复进 J 菜单
-            if (candidateIndex >= 0 && candidateIndex < session.CandidateTeleports.Count)
+            if (!startedInBigMap && candidateIndex >= 0 && candidateIndex < session.CandidateTeleports.Count)
             {
                 var explicitMapName = !string.IsNullOrWhiteSpace(session.ObjectiveWorldPosition?.MapName)
                     ? session.ObjectiveWorldPosition!.MapName
@@ -132,24 +138,26 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                     $"本次候选传送均失败（未激活 {skippedUnactivated} 个、异常 {skippedOther} 个、未尝试 {remaining} 个）；请改用 walk_toward_objective 步行前往，或打开大地图手动选择已解锁锚点");
             }
 
-            // 2. 按 J 打开任务菜单，双击右下角“切换追踪”按钮让地图以任务点为中心
-            InputHub.Foreground.SimulateAction(GIActions.OpenQuestMenu);
-            enteredMapOrMenu = true;
-            await runtime.Delay(QuestMenuOpenDelayMs, ct);
-            using (var questCapture = runtime.CaptureToRectArea())
+            if (!startedInBigMap)
             {
-                var scale = questCapture.GetAssetScale();
-                var offsetX = (int)Math.Round(250 * scale);
-                var offsetY = (int)Math.Round(60 * scale);
-                using var trackButton = questCapture.Derive(
-                    Math.Max(0, questCapture.Width - offsetX),
-                    Math.Max(0, questCapture.Height - offsetY));
-                trackButton.Click();
-                await runtime.Delay(TrackButtonClickIntervalMs, ct);
-                trackButton.Click();
-            }
+                InputHub.Foreground.SimulateAction(GIActions.OpenQuestMenu);
+                enteredMapOrMenu = true;
+                await runtime.Delay(QuestMenuOpenDelayMs, ct);
+                using (var questCapture = runtime.CaptureToRectArea())
+                {
+                    var scale = questCapture.GetAssetScale();
+                    var offsetX = (int)Math.Round(250 * scale);
+                    var offsetY = (int)Math.Round(60 * scale);
+                    using var trackButton = questCapture.Derive(
+                        Math.Max(0, questCapture.Width - offsetX),
+                        Math.Max(0, questCapture.Height - offsetY));
+                    trackButton.Click();
+                    await runtime.Delay(TrackButtonClickIntervalMs, ct);
+                    trackButton.Click();
+                }
 
-            await runtime.Delay(MapReadyDelayMs, ct);
+                await runtime.Delay(MapReadyDelayMs, ct);
+            }
 
             // 3. 尝试读取大地图中心（即当前追踪目标）的真实坐标：优先提瓦特，若玩家当前处于独立地图则补充尝试该地图
             var tpTask = new TpTask(runtime, config, ct);
@@ -160,38 +168,28 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 candidateMaps.Insert(0, session.LastPlayerPosition.MapName);
             }
 
-            Point2f? objectivePos = null;
-            var resolvedMapName = nameof(MapTypes.Teyvat);
-            foreach (var mapName in candidateMaps)
+            var isFogBigMap = false;
+            var hasVisibleQuestMarker = false;
+            using (var bigMapSnap = runtime.CaptureToRectArea())
             {
-                for (var attempt = 0; attempt < 2 && objectivePos == null; attempt++)
+                if (Bv.IsInBigMapUi(bigMapSnap))
                 {
-                    try
-                    {
-                        var found = tpTask.GetPositionFromBigMapNullable(mapName);
-                        if (found is { } fp && (Math.Abs(fp.X) > 0.01f || Math.Abs(fp.Y) > 0.01f))
-                        {
-                            objectivePos = fp;
-                            resolvedMapName = mapName;
-                        }
-                    }
-                    catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
-                    {
-                        TaskControl.Logger.LogDebug(e, "智能任务：大地图 {Map} 坐标识别失败（第 {Attempt} 次）", mapName, attempt + 1);
-                    }
-                }
-
-                if (objectivePos != null)
-                {
-                    break;
+                    isFogBigMap = IsBigMapMostlyFogOfWar(bigMapSnap.SrcMat);
+                    hasVisibleQuestMarker = QuestMarkerDetector.DetectPixelCenter(
+                        bigMapSnap.SrcMat,
+                        ignoreCharacterBodyMask: true,
+                        mode: session.MarkerMode) != null;
                 }
             }
 
-            if (objectivePos == null)
+            Point2f? objectivePos = null;
+            var resolvedMapName = nameof(MapTypes.Teyvat);
+            if (isFogBigMap)
             {
-                await new ReturnMainUiTask(runtime).Start(ct).ConfigureAwait(false);
-                InputHub.Foreground.SimulateAction(GIActions.OpenMap);
-                await runtime.Delay(MapReadyDelayMs, ct);
+                TaskControl.Logger.LogInformation("智能任务：当前大地图为未解锁黑雾区，跳过特征点定位并改用可见已解锁蓝锚点兜底");
+            }
+            else
+            {
                 foreach (var mapName in candidateMaps)
                 {
                     for (var attempt = 0; attempt < 2 && objectivePos == null; attempt++)
@@ -199,21 +197,27 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                         try
                         {
                             var found = tpTask.GetPositionFromBigMapNullable(mapName);
-                            if (found is { } fp && (Math.Abs(fp.X) > 0.01f || Math.Abs(fp.Y) > 0.01f)
-                                && IsMapCenterNearExpectedObjective(session.LastPlayerPosition, new MapCoordinate(fp.X, fp.Y, mapName), initialDistance))
+                            if (found is { } fp && (Math.Abs(fp.X) > 0.01f || Math.Abs(fp.Y) > 0.01f))
                             {
-                                objectivePos = fp;
-                                resolvedMapName = mapName;
-                            }
-                            else if (found is { } rejected)
-                            {
-                                TaskControl.Logger.LogWarning("智能任务：M 键重开大地图中心坐标 ({X:0.#}, {Y:0.#})[{Map}] 与追踪距离 {Dist} 或玩家位置不符，判定非目标中心并放弃采用",
-                                    rejected.X, rejected.Y, mapName, initialDistance);
+                                var shouldValidateDist = session.LastPlayerPosition != null
+                                                         && initialDistance is > 250
+                                                         && string.Equals(session.LastPlayerPosition.MapName, mapName, StringComparison.OrdinalIgnoreCase);
+                                if (!shouldValidateDist || IsMapCenterNearExpectedObjective(session.LastPlayerPosition, new MapCoordinate(fp.X, fp.Y, mapName), initialDistance))
+                                {
+                                    objectivePos = fp;
+                                    resolvedMapName = mapName;
+                                }
+                                else
+                                {
+                                    TaskControl.Logger.LogWarning(
+                                        "智能任务：大地图识别坐标 ({X:0.#}, {Y:0.#})[{Map}] 与追踪距离 {Dist:0}m 不符，判定为误匹配并放弃采用",
+                                        fp.X, fp.Y, mapName, initialDistance);
+                                }
                             }
                         }
                         catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
                         {
-                            TaskControl.Logger.LogDebug(e, "智能任务：M 键重开大地图坐标识别失败（{Map} 第 {Attempt} 次）", mapName, attempt + 1);
+                            TaskControl.Logger.LogDebug(e, "智能任务：大地图 {Map} 坐标识别失败（第 {Attempt} 次）", mapName, attempt + 1);
                         }
                     }
 
@@ -283,8 +287,13 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             // 3.5 J 菜单未能跳入大地图读到目标坐标时，若会话已有目标坐标或玩家就近（≤250m），
             //     先用近似游戏坐标兜底匹配本地委托路径；仍未命中且已知目标坐标或身处附近（≤120m）时直接算最近锚点传送
             //     （过滤异常图像像素值，且不覆盖 ObjectiveWorldPosition）
-            MapCoordinate? fallbackCoord = session.ObjectiveWorldPosition;
-            if (fallbackCoord == null && session.LastPlayerPosition != null && (initialDistance == null || initialDistance <= 250))
+            MapCoordinate? fallbackCoord = isFogBigMap ? null : session.ObjectiveWorldPosition;
+            if (isFogBigMap)
+            {
+                session.ObjectiveWorldPosition = null;
+                session.CandidateTeleports.Clear();
+            }
+            if (!isFogBigMap && fallbackCoord == null && session.LastPlayerPosition != null && (initialDistance == null || initialDistance <= 250))
             {
                 fallbackCoord = session.LastPlayerPosition;
             }
@@ -301,7 +310,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 session.ObjectiveWorldPosition = null;
                 session.CandidateTeleports.Clear();
                 fallbackCoord = null;
-                if (initialDistance is > 400)
+                if (initialDistance is > 400 && !hasVisibleQuestMarker)
                 {
                     return new SmartToolResult(false, "teleport_failed",
                         $"目标位于较远或未解锁黑雾区（距离约 {initialDistance:0}m），大地图特征点暂无法定位；请按 M 打开大地图缩小视野，手动点击目标附近最近的已解锁蓝色锚点传送。");
@@ -369,16 +378,14 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 }
             }
 
-            if (session.ObjectiveWorldPosition == null && initialDistance is > 250)
+            if (session.ObjectiveWorldPosition == null && initialDistance is > 250 && !isFogBigMap && !hasVisibleQuestMarker)
             {
                 return new SmartToolResult(false, "teleport_failed",
                     $"未能从大地图读取追踪目标坐标且当前目标在 {initialDistance:0}m 外，放弃盲选屏幕蓝锚点以免误传无关锚点；请重试 teleport_near_objective 或先朝追踪方向 walk_toward_objective 缩短距离");
             }
 
-            // 4. 兜底回退：无法识别大地图坐标时（如未解锁黑雾区），优先筛选已解锁蓝色传送锚点（模板+纯色双检），
-            //    并优先选离金色/蓝色任务标最近的蓝锚点；当前视野无蓝锚点时先移鼠标至中心逐格缩小一次再重扫
             var clickedBlueOrFallback = await TryClickVisibleBlueOrFallbackWaypointAsync(
-                runtime, session.MarkerMode, allowNonBlueFallback: true, ct, preferredAnchor: null).ConfigureAwait(false);
+                runtime, session.MarkerMode, allowNonBlueFallback: !isFogBigMap, ct, preferredAnchor: null).ConfigureAwait(false);
             if (!clickedBlueOrFallback.Clicked)
             {
                 return new SmartToolResult(false, "teleport_failed", clickedBlueOrFallback.FailReason ?? "地图上未找到可用的传送点图标");
@@ -966,7 +973,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         int pickIndex,
         CancellationToken ct)
     {
-        for (var attempt = 0; attempt < 2; attempt++)
+        for (var attempt = 0; attempt < 3; attempt++)
         {
             ct.ThrowIfCancellationRequested();
             LandmarkGrid? grid = null;
@@ -1085,15 +1092,15 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 return (false, lastReason, null, null);
             }
 
-            if (attempt == 0)
+            if (attempt < 2)
             {
-                TaskControl.Logger.LogInformation("黑雾网络定位未取到网格或可见蓝锚点（网格存在={HasGrid}），缩小视野后重扫一次", grid != null);
+                TaskControl.Logger.LogInformation("黑雾网络定位未取到网格或可见蓝锚点（网格存在={HasGrid}，第 {Attempt} 次缩小视野重扫）", grid != null, attempt + 1);
                 runtime.GameRegionMove((rect, _) => (rect.Width / 2.0, rect.Height / 2.0));
-                for (var notch = 0; notch < 4; notch++)
+                for (var notch = 0; notch < 8; notch++)
                 {
                     ct.ThrowIfCancellationRequested();
                     InputHub.Foreground.Mouse.VerticalScroll(-1);
-                    await runtime.Delay(60, ct).ConfigureAwait(false);
+                    await runtime.Delay(50, ct).ConfigureAwait(false);
                 }
 
                 await runtime.Delay(400, ct).ConfigureAwait(false);
@@ -1275,9 +1282,9 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         }
 
         var roi = new Rect(
-            (int)(bgr.Cols * 0.20),
+            (int)(bgr.Cols * 0.15),
             (int)(bgr.Rows * 0.20),
-            (int)(bgr.Cols * 0.60),
+            (int)(bgr.Cols * 0.55),
             (int)(bgr.Rows * 0.60));
         if (roi.Width <= 0 || roi.Height <= 0)
         {

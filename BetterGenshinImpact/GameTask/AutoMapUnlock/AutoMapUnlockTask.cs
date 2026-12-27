@@ -21,6 +21,7 @@ using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Exceptions;
 using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
+using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SmartTask;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
@@ -246,6 +247,16 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                 {
                     regionInFogOfWar = true;
                 }
+                if (teleportedNear && anchorX.HasValue && anchorY.HasValue && (regionInFogOfWar || detectedFog))
+                {
+                    if (MapUnlockPlanner.ReorderRemainingTargetsByAnchor(targets, idx, anchorX.Value, anchorY.Value, unlockStatuesFirst))
+                    {
+                        target = targets[idx];
+                        TaskControl.Logger.LogInformation(
+                            "自动开图：已按当前落点 ({Ax:0.#}, {Ay:0.#}) 重排剩余点位，优先前往最近目标「{Name}」(ID={Id})",
+                            anchorX.Value, anchorY.Value, target.Name, target.Id);
+                    }
+                }
                 MapCoordinate? posBeforeReset = null;
                 if (!teleportedNear)
                 {
@@ -307,15 +318,27 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                         TaskControl.Logger.LogInformation("自动开图：已完成「{Name}」(ID={Id})（累计成功 {Unlocked}，跳过 {Skipped}）",
                             target.Name, target.Id, unlockedCount, skippedCount);
                     }
+                    else if (ShouldFallbackToVisualAfterMarkerFailure(
+                                 target.X, target.Y, anchorX, anchorY, llmAvailable,
+                                 failureReason: markerRes.Code, failureMessage: markerRes.Message))
+                    {
+                        TaskControl.Logger.LogWarning(
+                            "自动开图：「{Name}」(ID={Id}) 标记导航未完成（{Reason}），但距当前落点在近距范围内，改由视觉推进接管",
+                            target.Name, target.Id, markerRes.Message);
+                    }
                     else
                     {
                         skippedCount++;
                         fogBluePickIndex++;
                         TaskControl.Logger.LogWarning("自动开图：跳过「{Name}」(ID={Id})：{Reason}（锚点轮换索引={Pick}）",
                             target.Name, target.Id, markerRes.Message, fogBluePickIndex);
+                        continue;
                     }
 
-                    continue;
+                    if (markerRes.Success)
+                    {
+                        continue;
+                    }
                 }
 
                 skillSession.LastTool = null;
@@ -546,6 +569,62 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
         }
 
         return fogContext;
+    }
+
+    internal static Point2d ComputeMarkerOffsetPoint(
+        double targetX,
+        double targetY,
+        double? anchorX,
+        double? anchorY,
+        double offsetMeters = 32)
+    {
+        if (anchorX.HasValue && anchorY.HasValue)
+        {
+            var dx = anchorX.Value - targetX;
+            var dy = anchorY.Value - targetY;
+            var len = Math.Sqrt(dx * dx + dy * dy);
+            if (len > offsetMeters + 10)
+            {
+                var scale = offsetMeters / len;
+                return new Point2d(targetX + dx * scale, targetY + dy * scale);
+            }
+        }
+
+        return new Point2d(targetX + offsetMeters, targetY);
+    }
+
+    internal static bool ShouldFallbackToVisualAfterMarkerFailure(
+        double targetX,
+        double targetY,
+        double? anchorX,
+        double? anchorY,
+        bool llmAvailable,
+        double maxVisualFallbackMeters = 600,
+        string? failureReason = null,
+        string? failureMessage = null)
+    {
+        if (!llmAvailable || !anchorX.HasValue || !anchorY.HasValue)
+        {
+            return false;
+        }
+
+        if (string.Equals(failureReason, "character_dead", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(failureReason, "target_timeout", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(failureMessage)
+            && (failureMessage.Contains("失去焦点", StringComparison.Ordinal)
+                || failureMessage.Contains("已关闭", StringComparison.Ordinal)
+                || failureMessage.Contains("取消", StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        var dist = Math.Sqrt((targetX - anchorX.Value) * (targetX - anchorX.Value)
+                             + (targetY - anchorY.Value) * (targetY - anchorY.Value));
+        return dist <= maxVisualFallbackMeters;
     }
 
     private static bool IsBigMapLocationFailure(Exception ex)
@@ -791,27 +870,97 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
 
             var tp = new TpTask(_runtime, _navConfig, token);
             var nav = new MapMarkerNavigation(_runtime, tp);
+            var activeDestination = destination;
             var reachedEnd = false;
+            DateTime? climbStartUtc = null;
+            var lastAutoGlideJumpUtc = DateTime.MinValue;
+            Action<ImageRegion> onFrame = frame =>
+            {
+                if (Bv.IsInRevivePrompt(frame))
+                {
+                    throw new HandledException("marker_revive_prompt");
+                }
+
+                if (Bv.IsInTalkUi(frame) || Bv.FindF(frame))
+                {
+                    throw new HandledException("marker_f_prompt");
+                }
+
+                if (!Bv.IsInMainUi(frame))
+                {
+                    climbStartUtc = null;
+                    return;
+                }
+
+                var now = DateTime.UtcNow;
+                var motion = Bv.GetMotionStatus(frame);
+                if (motion == MotionStatus.Climb)
+                {
+                    climbStartUtc ??= now;
+                    if ((now - climbStartUtc.Value).TotalSeconds >= 8)
+                    {
+                        throw new HandledException("marker_climb_stuck");
+                    }
+                }
+                else
+                {
+                    climbStartUtc = null;
+                    if (motion == MotionStatus.Normal && (now - lastAutoGlideJumpUtc).TotalMilliseconds >= 900)
+                    {
+                        lastAutoGlideJumpUtc = now;
+                        InputHub.Foreground.SimulateAction(GIActions.Jump);
+                    }
+                }
+            };
             try
             {
-                await nav.MoveAsync(leg, destination, token, frame =>
-                {
-                    if (Bv.IsInTalkUi(frame) || Bv.FindF(frame))
-                    {
-                        throw new HandledException("marker_f_prompt");
-                    }
-                }).ConfigureAwait(false);
+                await nav.MoveAsync(leg, activeDestination, token, onFrame).ConfigureAwait(false);
                 reachedEnd = true;
             }
             catch (HandledException hex) when (hex.Message == "marker_f_prompt")
             {
+            }
+            catch (HandledException hex) when (hex.Message == "marker_revive_prompt")
+            {
+                return new SmartToolResult(false, "character_dead", "角色坠落或阵亡（检测到复活提示），中止本次标记导航");
+            }
+            catch (HandledException hex) when (hex.Message == "marker_climb_stuck")
+            {
+                return new SmartToolResult(false, "climb_stuck", "标记导航持续攀爬岩壁超过 8 秒，主动中止防坠落");
+            }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("遮挡", StringComparison.Ordinal)
+                                                       || ex.Message.Contains("无法追踪", StringComparison.Ordinal))
+            {
+                var offsetDestination = ComputeMarkerOffsetPoint(target.X, target.Y, anchorX, anchorY, 32);
+                TaskControl.Logger.LogInformation(
+                    "自动开图：「{Name}」中心点标点受图标遮挡，改标近旁偏移点 ({Ox:0.#}, {Oy:0.#}) 重试",
+                    target.Name, offsetDestination.X, offsetDestination.Y);
+                await CloseBigMapBestEffortAsync(token).ConfigureAwait(false);
+                activeDestination = offsetDestination;
+                climbStartUtc = null;
+                try
+                {
+                    await nav.MoveAsync(leg, activeDestination, token, onFrame).ConfigureAwait(false);
+                    reachedEnd = true;
+                }
+                catch (HandledException hex) when (hex.Message == "marker_f_prompt")
+                {
+                }
+                catch (HandledException hex) when (hex.Message == "marker_revive_prompt")
+                {
+                    return new SmartToolResult(false, "character_dead", "角色坠落或阵亡（检测到复活提示），中止本次标记导航");
+                }
+                catch (HandledException hex) when (hex.Message == "marker_climb_stuck")
+                {
+                    return new SmartToolResult(false, "climb_stuck", "标记导航持续攀爬岩壁超过 8 秒，主动中止防坠落");
+                }
             }
 
             if (reachedEnd)
             {
                 try
                 {
-                    await nav.StopTrackingAsync(leg, destination, token).ConfigureAwait(false);
+                    await nav.StopTrackingAsync(leg, activeDestination, token).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {

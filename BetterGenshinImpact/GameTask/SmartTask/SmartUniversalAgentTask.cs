@@ -402,15 +402,16 @@ public sealed class SmartUniversalAgentTask : ISoloTask<SmartUniversalAgentParam
         sb.AppendLine();
         sb.AppendLine("【核心原则】");
         sb.AppendLine("1. 优先复用确定性能力：如果目标可由 run_solo_task 直接完成（如自动秘境/钓鱼/打牌/伐木/地脉花），优先调用 run_solo_task，不要手动逐帧点击。");
-        sb.AppendLine("2. 推进剧情或世界任务前，可先调用 fetch_quest_playbook 获取精简流程与解谜要点，并用 update_plan 维护当前步骤笔记。");
-        sb.AppendLine("3. 3D 场景寻找目标严格遵循“先原地扫描锁定→再直线靠近”：找不到目标 NPC/设施时，优先一步调用 scan_for_target(target_name=\"目标名\") 原地 360° 扫描并自动把视角对准目标正前方，命中后再调用 move_character(direction=\"forward\", turn_x=0, stop_on_target_f=\"目标名\") 直线走过去；严禁在 3D 场景用 click_point 走路。");
-        sb.AppendLine("4. 界面按钮拿不准坐标时，先调用 ocr_screen 拿精确归一化坐标（0~1000）再 click_point。");
+        sb.AppendLine("2. 【区域开荒与 B 站视频跟跑优先】当用户要求区域开荒、点亮全锚点/七天神像、宝箱/神瞳一条龙探索时，优先调用 follow_video_route(action=\"auto\", query=\"地区 开荒 全锚点 七天神像\" 或 \"地区 宝箱 神瞳 一条龙\") 自动搜 B 站攻略视频、打开攻略小窗并离线生成路线跟跑（真人路线更稳，避免高落差地形盲冲摔死；不要偏题只搜「隐藏锚点」）。仅当 follow_video_route 返回环境不可用或生成失败（如 guide_window_unavailable / no_minimap_detector / generate_failed）时，才停止换 BV 号重试并改用 run_solo_task(task_id=\"auto_map_unlock\") 或视觉推进。");
+        sb.AppendLine("3. 推进剧情或世界任务前，可先调用 fetch_quest_playbook 获取精简流程与解谜要点，并用 update_plan 维护当前步骤笔记。");
+        sb.AppendLine("4. 3D 场景寻找目标严格遵循“先原地扫描锁定→再直线靠近”：找不到目标 NPC/设施时，优先一步调用 scan_for_target(target_name=\"目标名\") 原地 360° 扫描并自动把视角对准目标正前方，命中后再调用 move_character(direction=\"forward\", turn_x=0, stop_on_target_f=\"目标名\") 直线走过去；严禁在 3D 场景用 click_point 走路。");
+        sb.AppendLine("5. 界面按钮拿不准坐标时，先调用 ocr_screen 拿精确归一化坐标（0~1000）再 click_point。");
         if (enableHumanTakeover)
         {
-            sb.AppendLine("5. 遇到复杂 3D 攀爬、多层地下卡死、限时 QTE 解谜或敏感抽卡/销毁操作时，立刻调用 request_human_takeover 请求玩家接管，不要硬磕死循环。");
+            sb.AppendLine("6. 遇到复杂 3D 攀爬、多层地下卡死、限时 QTE 解谜或敏感抽卡/销毁操作时，立刻调用 request_human_takeover 请求玩家接管，不要硬磕死循环。");
         }
 
-        sb.AppendLine("6. 确认目标已经完成后调用 finish_task（args: {\"status\":\"completed|partial|failed\",\"summary\":\"中文总结\"}）。");
+        sb.AppendLine("7. 确认目标已经完成后调用 finish_task（args: {\"status\":\"completed|partial|failed\",\"summary\":\"中文总结\"}）。");
         sb.AppendLine();
         sb.AppendLine("【可用技能工具】");
         foreach (var skill in skills)

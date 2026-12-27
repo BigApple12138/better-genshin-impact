@@ -232,4 +232,36 @@ public sealed class AutoMapUnlockTests
         Assert.False(TeleportNearObjectiveSkill.IsMapCenterNearExpectedObjective(player, new MapCoordinate(1000, 2050, "Teyvat"), 800));
         Assert.True(TeleportNearObjectiveSkill.IsMapCenterNearExpectedObjective(player, new MapCoordinate(1000, 2320, "Teyvat"), 300));
     }
+
+    [Fact]
+    public void AutoMapUnlockTask_ReordersRemainingTargetsOffsetsMarkerAndChecksVisualFallback()
+    {
+        var targets = new List<MapUnlockTarget>
+        {
+            new("st_done", "前置神像", "纳塔", "Goddess", 0, 0, true),
+            new("st_far", "远神像", "纳塔", "Goddess", 2000, 2000, true),
+            new("wp_near", "近锚点", "纳塔", "TeleportWaypoint", 105, 105, false),
+            new("st_near", "近神像", "纳塔", "Goddess", 300, 100, true)
+        };
+
+        var changed = MapUnlockPlanner.ReorderRemainingTargetsByAnchor(targets, 1, 100, 100, unlockStatuesFirst: true);
+        Assert.True(changed);
+        Assert.Equal(["st_done", "st_near", "st_far", "wp_near"], targets.Select(t => t.Id).ToArray());
+
+        var offset = AutoMapUnlockTask.ComputeMarkerOffsetPoint(300, 100, 100, 100, 32);
+        Assert.Equal(268, offset.X, 1);
+        Assert.Equal(100, offset.Y, 1);
+
+        var fallbackOffset = AutoMapUnlockTask.ComputeMarkerOffsetPoint(300, 100, null, null, 32);
+        Assert.Equal(332, fallbackOffset.X, 1);
+        Assert.Equal(100, fallbackOffset.Y, 1);
+
+        Assert.True(AutoMapUnlockTask.ShouldFallbackToVisualAfterMarkerFailure(300, 100, 100, 100, llmAvailable: true));
+        Assert.False(AutoMapUnlockTask.ShouldFallbackToVisualAfterMarkerFailure(300, 100, 100, 100, llmAvailable: false));
+        Assert.False(AutoMapUnlockTask.ShouldFallbackToVisualAfterMarkerFailure(1500, 100, 100, 100, llmAvailable: true));
+        Assert.False(AutoMapUnlockTask.ShouldFallbackToVisualAfterMarkerFailure(300, 100, null, null, llmAvailable: true));
+        Assert.False(AutoMapUnlockTask.ShouldFallbackToVisualAfterMarkerFailure(300, 100, 100, 100, llmAvailable: true, failureReason: "character_dead"));
+        Assert.False(AutoMapUnlockTask.ShouldFallbackToVisualAfterMarkerFailure(300, 100, 100, 100, llmAvailable: true, failureReason: "target_timeout"));
+        Assert.False(AutoMapUnlockTask.ShouldFallbackToVisualAfterMarkerFailure(300, 100, 100, 100, llmAvailable: true, failureMessage: "标记导航失败：游戏已关闭或失去焦点。"));
+    }
 }

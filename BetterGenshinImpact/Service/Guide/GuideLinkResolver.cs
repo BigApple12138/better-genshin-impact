@@ -272,12 +272,31 @@ public static partial class GuideLinkResolver
         return $"url:{clean.Host.ToLowerInvariant()}{clean.AbsolutePath}{(query.Length > 0 ? "?" + query : string.Empty)}";
     }
 
-    /// <summary>
-    /// 是否为 B 站域名
-    /// </summary>
+    public static string? ExtractBvid(string? input)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return null;
+        }
+
+        var pathMatch = PathBvRegex().Match(input);
+        if (pathMatch.Success)
+        {
+            return pathMatch.Groups[1].Value;
+        }
+
+        var match = BvIdRegex().Match(input);
+        return match.Success ? match.Value : null;
+    }
+
     public static bool IsBilibiliHost(string host) =>
         host.Equals("bilibili.com", StringComparison.OrdinalIgnoreCase)
         || host.EndsWith(".bilibili.com", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsBilibiliShortHost(string host) =>
+        host.Equals("b23.tv", StringComparison.OrdinalIgnoreCase)
+        || host.EndsWith(".b23.tv", StringComparison.OrdinalIgnoreCase)
+        || host.Equals("bili2233.cn", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// 拆分查询字符串，保持原有的编码，不解码参数值

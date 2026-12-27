@@ -164,7 +164,7 @@ public static class MapUnlockPlanner
             sb.AppendLine("3. 途中遇到敌人拦截时可调用 auto_fight 清怪或侧移绕开，专注快速抵达目标神像/锚点。");
         }
 
-        sb.AppendLine("4. 遇到山崖、深水或建筑阻挡（terrain_blocked）时，用 move_character 左右绕路、跳跃或寻找坡道/楼梯；连续尝试仍无法到达（例如明显位于地下洞穴入口未开或被主线屏障锁死），请果断调用 finish_task(status=\"failed\", summary=\"原因说明\") 跳过当前点位。");
+        sb.AppendLine("4. 遇到山崖、深水或建筑阻挡（terrain_blocked）时，用 move_character 左右绕路、跳跃或寻找坡道/楼梯；攀爬岩壁时严禁直接按 X 撒手坠落，应优先侧移或绕行坡道；连续尝试仍无法到达（例如明显位于地下洞穴入口未开或被主线屏障锁死），请果断调用 finish_task(status=\"failed\", summary=\"原因说明\") 跳过当前点位。");
         sb.AppendLine("5. 【严禁仅凭距离误判完成】绝不能仅因为平面距离 < 12m 就调用 finish_task(completed)！必须真正完成目标神像/锚点的 F 点亮交互，或在画面中亲眼看到已点亮蓝光的神像/锚点后才可 completed；若平面距离 < 15m 却完全看不到神像/锚点，说明目标位于地下洞穴或高空浮岛，必须立刻调用 finish_task(status=\"failed\", summary=\"疑似地下/高空点位，跳过\")。");
         if (enableHumanTakeover)
         {
@@ -181,6 +181,39 @@ public static class MapUnlockPlanner
         sb.AppendLine("- update_plan：更新当前探索步骤笔记（参数：plan 文本）。");
         sb.AppendLine("- finish_task：结束当前点位并汇报（参数：status=completed/partial/failed，summary 中文总结）。");
         return sb.ToString();
+    }
+
+    public static bool ReorderRemainingTargetsByAnchor(
+        List<MapUnlockTarget> targets,
+        int startIndex,
+        double anchorX,
+        double anchorY,
+        bool unlockStatuesFirst)
+    {
+        if (targets == null || startIndex < 0 || startIndex >= targets.Count - 1)
+        {
+            return false;
+        }
+
+        var beforeId = targets[startIndex].Id;
+        var tail = targets.GetRange(startIndex, targets.Count - startIndex);
+        tail.Sort((a, b) =>
+        {
+            if (unlockStatuesFirst && a.IsStatue != b.IsStatue)
+            {
+                return a.IsStatue ? -1 : 1;
+            }
+
+            var da = (a.X - anchorX) * (a.X - anchorX) + (a.Y - anchorY) * (a.Y - anchorY);
+            var db = (b.X - anchorX) * (b.X - anchorX) + (b.Y - anchorY) * (b.Y - anchorY);
+            return da.CompareTo(db);
+        });
+        for (var i = 0; i < tail.Count; i++)
+        {
+            targets[startIndex + i] = tail[i];
+        }
+
+        return !string.Equals(beforeId, targets[startIndex].Id, StringComparison.Ordinal);
     }
 
     private static List<MapUnlockTarget> OrderByNearestNeighbor(
