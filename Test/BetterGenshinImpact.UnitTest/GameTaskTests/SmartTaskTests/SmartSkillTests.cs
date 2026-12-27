@@ -29,7 +29,9 @@ public sealed class SmartSkillTests
         "wait",
         "return_main_ui",
         "click_point",
-        "press_key"
+        "press_key",
+        "walk_to_tracked_npc",
+        "move_character"
     ];
 
     [Fact]
@@ -284,6 +286,52 @@ public sealed class SmartSkillTests
         Assert.True(PressKeySkill.TryResolveKey("4", out var vk4));
         Assert.Equal(Vanara.PInvoke.User32.VK.VK_4, vk4);
         Assert.False(PressKeySkill.TryResolveKey("Backspace", out _));
+    }
+
+    [Fact]
+    public void TryExtractDialogueNpcName_ExtractsNpcFromDialogueTracker()
+    {
+        Assert.True(GameObserver.TryExtractDialogueNpcName("与鲁道夫对话 4m", out var name1));
+        Assert.Equal("鲁道夫", name1);
+        Assert.True(GameObserver.TryExtractDialogueNpcName("与玛乔丽对话", out var name2));
+        Assert.Equal("玛乔丽", name2);
+        Assert.False(GameObserver.TryExtractDialogueNpcName("消灭所有魔物 0/8", out _));
+        Assert.True(GameObserver.TryExtractDialogueNpcName("与琴对话 2m", out var shortName));
+        Assert.Equal("琴", shortName);
+    }
+
+    [Fact]
+    public void HasMeaningfulTrackerChange_IgnoresSingleCharOcrNoiseButDetectsRealStageChange()
+    {
+        Assert.False(SmartAgentLoop.HasMeaningfulTrackerChange("安 与鲁道夫对话", "与鲁道夫对话"));
+        Assert.False(SmartAgentLoop.HasMeaningfulTrackerChange("泰 与鲁道夫对话", "与鲁道夫对话"));
+        Assert.False(SmartAgentLoop.HasMeaningfulTrackerChange("安泰 与鲁道夫对话", "与鲁道夫对话"));
+        Assert.False(SmartAgentLoop.HasMeaningfulTrackerChange("", "与鲁道夫对话"));
+        Assert.False(SmartAgentLoop.HasMeaningfulTrackerChange("与鲁道夫对话", ""));
+        Assert.True(SmartAgentLoop.HasMeaningfulTrackerChange("与鲁道夫对话", "与玛乔丽对话"));
+        Assert.Equal("与鲁道夫对话", SmartAgentLoop.NormalizeTrackerObjective("与鲁道夫对话 低处"));
+    }
+
+    [Fact]
+    public void FindTrackingMarkerCenter_PurpleModeFindsPurpleCommissionDiamond()
+    {
+        using var canvas = new Mat(new Size(1920, 1080), MatType.CV_8UC3, new Scalar(30, 30, 30));
+        using var hsvPixel = new Mat(1, 1, MatType.CV_8UC3, new Scalar(135, 170, 230));
+        using var bgrPixel = hsvPixel.CvtColor(ColorConversionCodes.HSV2BGR);
+        var bgr = bgrPixel.At<Vec3b>(0, 0);
+        var color = new Scalar(bgr.Item0, bgr.Item1, bgr.Item2);
+        var diamond = new Point[]
+        {
+            new(480, 280), new(505, 305), new(480, 330), new(455, 305)
+        };
+        Cv2.FillPoly(canvas, new[] { diamond }, color);
+        using var ra = new BetterGenshinImpact.GameTask.Model.Area.ImageRegion(canvas, 0, 0);
+
+        var found = WalkToTrackedNpcSkill.FindTrackingMarkerCenter(ra, "purple");
+
+        Assert.NotNull(found);
+        Assert.InRange(found!.Value.X, 465, 495);
+        Assert.InRange(found.Value.Y, 290, 320);
     }
 
     [Theory]

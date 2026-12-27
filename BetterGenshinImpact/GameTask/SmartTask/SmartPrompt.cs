@@ -19,7 +19,9 @@ public static class SmartPrompt
         "- track_commission：参数 index（0~3，从 Commissions.Entries 的序号选择未完成的委托），在委托页点击该行追踪按钮，并自动加载该委托的知识库条目。\n" +
         "- fetch_quest_playbook：参数 quest_title（必填，任务/委托名）、source（可选 bwiki/fandom，默认 bwiki），当知识库未命中或需要查看特殊机制/解谜步骤时主动查阅攻略。\n" +
         "- teleport_near_objective：参数 candidate_index（可选 0~4，默认自动选离目标最近且未因地形受阻的传送点；若某个传送点隔河/隔山走不过去，可传 1~4 换同侧/高处候选传送点）、use_pathing（可选布尔，默认 true，命中本地委托路径脚本时自动沿路前往）；失败返回 teleport_failed 时不要原样重复调用，限时挑战倒计时期间严禁传送。\n" +
-        "- walk_toward_objective：参数 seconds（1~15，可选）、sprint（可选布尔，长距离赶路或限时挑战传 true 冲刺）、stop_on_f（可选布尔，默认 false；仅对话/机关交互类且接近目标时传 true）、exact_reach（可选布尔，默认 false；踩踏式起点机关精确逼近到 0.5m 并停留等待触发，未开始的限时挑战自动启用）；实时监测提瓦特坐标，若遇山崖/河流阻挡会提前返回 terrain_blocked 并标记当前传送点不可达。\n" +
+        "- walk_toward_objective：参数 seconds（1~15，可选）、sprint（可选布尔）、stop_on_f（可选布尔；对话类自动开启且只认目标 NPC 的 F，不会被「坐下」「离开教堂」误停）、exact_reach（可选布尔，默认 false，压力石盘精确踩点）、target_name（可选目标 NPC 名）；对话意图未出现目标 NPC 的 F 提示前不会仅凭距离报 arrived。\n" +
+        "- walk_to_tracked_npc：近距/室内走向目标 NPC 的闭环寻路（自动检测卡在桌椅/长椅并左右绕障，OCR 校验 F 提示名字、忽略「坐下」）。参数 target_name（建议填目标 NPC 名如「鲁道夫」）、seconds（2~18，默认 12）、marker_color（每日委托请传 purple；酒馆来客用 blue）。返回 arrived_target 后调 interact(target_name) 或已由自动交互接管。\n" +
+        "- move_character：短距移动角色或转动水平视角绕开室内桌椅/柱体。参数 direction（forward/backward/left/right/forward_left/forward_right/none）、duration_ms（100~3000）、turn_x（可选水平转视角像素，正右负左 -1200~1200）、stop_on_target_f（可选目标 NPC 名，检测到对应 F 停步）。\n" +
         "- interact：参数 target_name（可选但建议填写当前委托目标 NPC/机关名，校验 F 提示文字匹配，避免误按到路边薄荷、晶蝶、羽毛、怪物掉落物或旁边无关 NPC）。\n" +
         "- auto_dialogue：参数 seconds（1~60，可选），自动推进当前对话/选项直到结束。\n" +
         "- auto_fight：参数 seconds（10~120，可选），自动开启索敌与战前贴近门控，并在战中无进度时自动跟进残余目标；仅在接近目标（≤22m）或画面已见敌人/哨塔时调用。\n" +
@@ -28,7 +30,7 @@ public static class SmartPrompt
         "- wait：参数 seconds（1~10，可选），等待并重新观察。\n" +
         "- return_main_ui：无参数，安全关闭大地图、弹窗、菜单并返回大世界主界面（对话界面不会按 ESC）。\n" +
         "- click_point：参数 x（必填 0~1000）、y（必填 0~1000）、double_click（可选布尔），直接点击截图中的按钮、传送点、弹窗或交互项（通用视觉操作兜底）。\n" +
-        "- press_key：参数 key（必填，白名单：Escape/F/Space/V/M/J/T/E/Q/W/A/S/D/Shift/Enter）、hold_ms（可选 0~2000，默认 0 点按），用于侧移脱困、四叶印/特殊交互或关闭弹窗；禁止用 Space 攀爬山壁或悬崖。";
+        "- press_key：参数 key（必填，白名单：Escape/F/Space/V/M/J/T/E/Q/W/A/S/D/Shift/Enter/X/1/2/3/4）、hold_ms（可选 0~2000，默认 0 点按），用于脱困或关闭弹窗；禁止用 Space 攀爬山壁或悬崖，近距绕桌椅优先用 move_character 或 walk_to_tracked_npc 而不是盲目按 A/D/Space。";
 
     /// <summary>
     /// 固定系统提示词：限定助手角色、委托知识库先行、地图地形感知与战斗闭环策略、输出 JSON 格式与防注入规则。
@@ -46,7 +48,7 @@ public static class SmartPrompt
             "   - 战斗类目标必须以左侧追踪栏进度为准：追踪显示 x/y 且 x<y 时任务未完成，auto_fight 返回 incomplete 要继续 auto_fight 清剿残敌，禁止当成完成去读委托页或开始下一个委托。\n" +
         "   - 限时挑战类：若属于限时跑酷/竞速类（如「极速前进」、TaskIntent=TimedChallenge）且未命中本地预录路径脚本，不要在原地反复转圈硬耗，有其他未完成委托时优先 track_commission 切换；若已在起点旁且是地面圆纹压力石盘（无 F 提示），必须用 walk_toward_objective(exact_reach=true) 短脉冲走到 0m 站稳触发，严禁用 500ms+ press_key 反复跨过石盘；若已在倒计时中，全程用 walk_toward_objective(sprint=true, stop_on_f=false) 疾跑，严禁传送。\n" +
         "   - 气球/护送挑战类（追踪显示“中断挑战/气球”且无距离数字时）：只要屏幕仍有紫色目标标记，就必须用 walk_toward_objective 持续追着标记靠近（不要原地反复 auto_fight）；贴近后再用 auto_fight/attack 输出，气球移动时继续跟随标记追击。\n" +
-        "   - 对话/交互类：接近目标时用 walk_toward_objective(stop_on_f=true)，到位后 interact -> auto_dialogue。\n" +
+        "   - 对话/交互类：远距离先传送；近距（≤30m）或室内/有长椅桌椅时优先用 walk_to_tracked_npc(target_name=目标NPC名, marker_color=\"purple\") 自动绕椅走到目标 F 前（它会忽略「坐下」）；普通室外近距可用 walk_toward_objective(stop_on_f=true, target_name=目标NPC名)。一旦出现目标 NPC 的 F 提示系统会自动交互（也可调 interact(target_name=目标NPC名)），进入对话后自动 auto_dialogue 推进。不要在无 F 提示时反复按 A/D/Space 死撞椅子，也不要把「坐下」「离开教堂」当对话提示。\n" +
         "规则：\n" +
         "1. 每次只输出一个 JSON 对象：{\"tool\":\"工具名\",\"args\":{...},\"reason\":\"一句话理由\"}。\n" +
         "2. 只能使用用户消息中列出的工具，不要编造工具或参数；click_point 使用 0~1000 归一化坐标（左上 0,0，右下 1000,1000），press_key 只使用白名单按键。\n" +

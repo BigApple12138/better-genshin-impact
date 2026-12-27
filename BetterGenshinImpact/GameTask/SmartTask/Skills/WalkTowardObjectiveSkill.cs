@@ -163,6 +163,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
         var seconds = SmartArgumentReader.Int(args, "seconds", MinSeconds, MaxSeconds, DefaultSeconds);
         var sprint = SmartArgumentReader.Bool(args, "sprint", false);
         var stopOnF = SmartArgumentReader.Bool(args, "stop_on_f", false);
+        var targetNameArg = (SmartArgumentReader.String(args, "target_name") ?? string.Empty).Trim();
         var exactReach = SmartArgumentReader.Bool(args, "exact_reach", false);
         var tracker = new TrackerReader();
 
@@ -218,7 +219,11 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
             var unstuckAttempts = 0;
             var nextDistanceCheckMs = 0d;
             var nextPositionCheckMs = 0d;
-            TrackerObservation? latestTracker = null;
+            TrackerObservation? latestTracker = initialTracker;
+            double lastFVerifyMs = -1000;
+            bool lastFVerifiedMatch = false;
+            double nearNoFMs = 0d;
+            double lastLoopElapsedMs = 0d;
             var inAreaLostCount = 0;
             var nextMotionCheckMs = 0d;
             var climbEscapeAttempts = 0;
@@ -270,6 +275,9 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                     }
 
                     var elapsedMs = stopwatch.Elapsed.TotalMilliseconds;
+                    var loopStepMs = Math.Max(0d, elapsedMs - lastLoopElapsedMs);
+                    lastLoopElapsedMs = elapsedMs;
+                    var isDialogueGoal = CommissionIntentClassifier.Classify(latestTracker?.Text) == CommissionIntent.Dialogue;
                     var needFallbackOcrFrame = !hasFreshLiveOcr && (elapsedMs >= nextDistanceCheckMs || elapsedMs >= nextPositionCheckMs);
                     using var ra = (!hasFreshLiveVision || needFallbackOcrFrame) ? runtime.CaptureToRectArea() : null;
                     // 当前运动态/高处判定：供丢标豁免、转向钳制、enemy_visible 暂缓共用
@@ -544,6 +552,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         if (observation != null)
                         {
                             latestTracker = observation;
+                            isDialogueGoal = CommissionIntentClassifier.Classify(latestTracker.Text) == CommissionIntent.Dialogue;
                             if (!exactReach && IsTimedChallengeStart(observation.Text))
                             {
                                 exactReach = true;
@@ -562,7 +571,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                             lastDistance = distance;
                             initialDistance ??= distance;
                             // 对话/交互意图需贴近到 F 范围(~2m)才算到达；精确踩点（压力石盘起点）需走到 ≤0.5m
-                            var arriveThreshold = ResolveArriveThreshold(stopOnF, exactReach);
+                            var arriveThreshold = isDialogueGoal ? 0.5 : ResolveArriveThreshold(stopOnF || isDialogueGoal, exactReach);
                             if (distance <= arriveThreshold)
                             {
                                 if (exactReach)
@@ -586,7 +595,10 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                         $"已精确抵达目标点（追踪距离 {distance:0.#}m）并停留等待机关触发");
                                 }
 
-                                return new SmartToolResult(true, "arrived", $"已到达目标附近（追踪距离 {distance:0.#}m）");
+                                if (!isDialogueGoal)
+                                {
+                                    return new SmartToolResult(true, "arrived", $"已到达目标附近（追踪距离 {distance:0.#}m）");
+                                }
                             }
 
                             if (lastProgressDistance == null || distance < lastProgressDistance.Value - 1.5)
@@ -604,7 +616,8 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                 var posNote = lastWorldPos != null
                                     ? $"当前坐标 ({lastWorldPos.X:0.#},{lastWorldPos.Y:0.#})"
                                     : $"当前追踪距离 {distance:0.#}m";
-                                return new SmartToolResult(false, "terrain_blocked",
+                                var blockCode = isDialogueGoal && distance <= 8 ? "nearby_obstacle" : "terrain_blocked";
+                                return new SmartToolResult(false, blockCode,
                                     $"连续前进超过 5.5 秒未推进（{posNote}），疑似被山崖、河流或障碍物阻挡，停止直线硬冲。{nextHint}");
                             }
                             else if (wDown && wStallMs >= JumpUnstuckIntervalMs
@@ -651,9 +664,54 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
 
                     // 2.3 仅在显式启用 stop_on_f 且距离 ≤15m（或距离未知）时才因 F 提示提前停止
                     var hasF = hasFreshLiveVision ? live!.InteractionPromptVisible : (ra != null && Bv.FindF(ra));
-                    if (ShouldStopOnF(stopOnF, lastDistance) && hasF)
+                    var effectiveStopOnF = stopOnF || isDialogueGoal;
+                    if (ShouldStopOnF(effectiveStopOnF, lastDistance) && hasF)
                     {
-                        return new SmartToolResult(true, "arrived", "目标附近已检测到 F 交互提示，停止前进");
+                        if (!isDialogueGoal)
+                        {
+                            return new SmartToolResult(true, "arrived", "目标附近已检测到 F 交互提示，停止前进");
+                        }
+
+                        if (elapsedMs - lastFVerifyMs >= 350)
+                        {
+                            lastFVerifyMs = elapsedMs;
+                            lastFVerifiedMatch = false;
+                            ReleaseMovementKeys(ref wDown, ref shiftDown);
+                            using var fCap = runtime.CaptureToRectArea();
+                            var npcName = targetNameArg;
+                            if (string.IsNullOrEmpty(npcName))
+                            {
+                                GameObserver.TryExtractDialogueNpcName(latestTracker?.Text, out npcName);
+                            }
+
+                            if (!string.IsNullOrEmpty(npcName))
+                            {
+                                lastFVerifiedMatch = Bv.FindF(fCap, System.Text.RegularExpressions.Regex.Escape(npcName));
+                            }
+                        }
+
+                        if (lastFVerifiedMatch)
+                        {
+                            return new SmartToolResult(true, "arrived", "目标附近已检测到高亮的目标 NPC F 对话提示，停止前进");
+                        }
+                    }
+
+                    if (isDialogueGoal && !exactReach)
+                    {
+                        if (lastDistance is <= 2.5)
+                        {
+                            nearNoFMs += loopStepMs;
+                            if (nearNoFMs >= 2500)
+                            {
+                                ReleaseMovementKeys(ref wDown, ref shiftDown);
+                                return new SmartToolResult(false, "nearby_no_target_f",
+                                    "已贴近至约 2.5m 内 2.5 秒仍未出现目标 NPC 的高亮 F 提示（可能被桌椅/柱体遮挡），已停车避免顶撞；请用 walk_to_tracked_npc 绕近或用 move_character 侧移到 NPC 正面");
+                            }
+                        }
+                        else
+                        {
+                            nearNoFMs = 0d;
+                        }
                     }
 
                     // 2.4 战斗意图下眼睛看到敌人血条且已接近：提前交回大脑切自动战斗，闭合"眼→脑"事件
@@ -770,7 +828,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                 if (!scannedForMarker)
                                 {
                                     scannedForMarker = true;
-                                    var sweep = await SweepForMarkerAsync(runtime, stopOnF, lastDistance, session.MarkerMode, ct).ConfigureAwait(false);
+                                    var sweep = await SweepForMarkerAsync(runtime, stopOnF && !isDialogueGoal, lastDistance, session.MarkerMode, ct).ConfigureAwait(false);
                                     if (sweep == SweepResult.Arrived)
                                     {
                                         return new SmartToolResult(true, "arrived", "环视寻找目标时已进入对话界面或检测到目标附近 F 交互提示，停止前进");
@@ -855,7 +913,7 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
 
                             // 对话/交互意图贴近(≤4m)且面向标记后主动按 F 触发对话，不依赖 F 提示检测，
                             // 避免"到了却永远不出 F 提示"绕椅空转熔断；限速≥500ms 防止反复开关对话
-                            if (stopOnF && lastDistance is <= 4 && elapsedMs - lastFPressMs >= 500)
+                            if (!isDialogueGoal && stopOnF && lastDistance is <= 4 && elapsedMs - lastFPressMs >= 500)
                             {
                                 InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_F);
                                 lastFPressMs = elapsedMs;

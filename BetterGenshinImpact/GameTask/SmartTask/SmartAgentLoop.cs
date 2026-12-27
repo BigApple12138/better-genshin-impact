@@ -352,6 +352,7 @@ public sealed class SmartAgentLoop
         var futileCombatWalk = 0;
         var forceSwitchCommission = false;
         var consecutiveTalkReflexes = 0;
+        var consecutiveDialogueFReflexes = 0;
         var recentDistanceShrinking = false;
         double? prevObsDistance = observation.Tracker?.DistanceMeters;
         var prevTrackerText = observation.Tracker?.Text;
@@ -369,8 +370,20 @@ public sealed class SmartAgentLoop
             SmartDecision? decision = null;
             string? rawReply = null;
             string? tag = null;
-            if (observation.UiState == SmartUiState.Talk && consecutiveTalkReflexes < 3)
+            if (observation.UiState == SmartUiState.MainUi
+                && !string.IsNullOrWhiteSpace(observation.DialogueInteractTargetName)
+                && consecutiveDialogueFReflexes < 2)
             {
+                consecutiveDialogueFReflexes++;
+                decision = new SmartDecision(
+                    "interact",
+                    new JObject { ["target_name"] = observation.DialogueInteractTargetName },
+                    $"检测到目标 NPC「{observation.DialogueInteractTargetName}」的 F 提示，0-LLM 立即交互");
+                tag = "[快反射]";
+            }
+            else if (observation.UiState == SmartUiState.Talk && consecutiveTalkReflexes < 3)
+            {
+                consecutiveDialogueFReflexes = 0;
                 consecutiveTalkReflexes++;
                 decision = new SmartDecision(
                     "auto_dialogue",
@@ -380,6 +393,7 @@ public sealed class SmartAgentLoop
             }
             else
             {
+                consecutiveDialogueFReflexes = 0;
                 if (observation.UiState != SmartUiState.Talk)
                 {
                     consecutiveTalkReflexes = 0;
@@ -447,7 +461,7 @@ public sealed class SmartAgentLoop
             var switchedToDifferentCommission = !string.IsNullOrEmpty(prevBuiltinTitle)
                                                 && !string.IsNullOrEmpty(currentBuiltinTitle)
                                                 && !string.Equals(prevBuiltinTitle, currentBuiltinTitle, StringComparison.Ordinal);
-            if (!string.IsNullOrWhiteSpace(trackerCore) && !string.Equals(trackerCore, prevTrackerCore, StringComparison.Ordinal))
+            if (HasMeaningfulTrackerChange(prevTrackerCore, trackerCore))
             {
                 stepsSinceCommissionProgress = 0;
             }
@@ -628,7 +642,59 @@ public sealed class SmartAgentLoop
             RegexOptions.IgnoreCase);
         // 处理中文“米”后直接跟标点或行尾等 \b 不一定命中的场景
         cleaned = Regex.Replace(cleaned, @"(?:高处|低处|地上|地下)?\s*\d+(?:\.\d+)?\s*米", string.Empty);
+        cleaned = Regex.Replace(cleaned, @"(?:高处|低处|地上|地下)\s*$", string.Empty);
         return string.Join(' ', cleaned.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    internal static bool HasMeaningfulTrackerChange(string? prevCore, string? curCore)
+    {
+        if (string.IsNullOrWhiteSpace(prevCore) || string.IsNullOrWhiteSpace(curCore))
+        {
+            return false;
+        }
+
+        if (string.Equals(prevCore, curCore, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var a = Regex.Replace(prevCore, @"\s+", "");
+        var b = Regex.Replace(curCore, @"\s+", "");
+        if (string.Equals(a, b, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var n = a.Length;
+        var m = b.Length;
+        if (Math.Abs(n - m) > 12)
+        {
+            return true;
+        }
+
+        var prevRow = new int[m + 1];
+        var curRow = new int[m + 1];
+        for (var j = 0; j <= m; j++) prevRow[j] = j;
+        for (var i = 1; i <= n; i++)
+        {
+            curRow[0] = i;
+            var minRow = curRow[0];
+            for (var j = 1; j <= m; j++)
+            {
+                var cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                curRow[j] = Math.Min(Math.Min(curRow[j - 1] + 1, prevRow[j] + 1), prevRow[j - 1] + cost);
+                if (curRow[j] < minRow) minRow = curRow[j];
+            }
+
+            if (minRow > 12)
+            {
+                return true;
+            }
+
+            (prevRow, curRow) = (curRow, prevRow);
+        }
+
+        return prevRow[m] >= 3;
     }
 
     /// <summary>

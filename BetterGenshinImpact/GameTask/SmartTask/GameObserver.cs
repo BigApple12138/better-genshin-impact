@@ -116,6 +116,13 @@ public sealed class GameObserver
             observation.Tracker = useLiveOcr ? live!.Tracker : _tracker.Read(ra, session.MarkerMode);
             observation.InteractionPromptVisible = Bv.FindF(ra);
             observation.TaskIntent = CommissionIntentClassifier.Classify(observation.Tracker?.Text);
+            observation.DialogueInteractTargetName = null;
+            if (observation.TaskIntent == CommissionIntent.Dialogue && observation.InteractionPromptVisible
+                && TryExtractDialogueNpcName(observation.Tracker?.Text, out var npcName)
+                && Bv.FindF(ra, System.Text.RegularExpressions.Regex.Escape(npcName)))
+            {
+                observation.DialogueInteractTargetName = npcName;
+            }
 
             MapCoordinate? playerCoord;
             var fogBlocked = false;
@@ -375,6 +382,24 @@ public sealed class GameObserver
         }
 
         return null;
+    }
+
+    internal static bool TryExtractDialogueNpcName(string? trackerText, out string npcName)
+    {
+        npcName = string.Empty;
+        if (string.IsNullOrWhiteSpace(trackerText))
+        {
+            return false;
+        }
+
+        var match = System.Text.RegularExpressions.Regex.Match(trackerText, @"与\s*(?<name>[一-龥A-Za-z0-9·]{1,10}?)\s*(?:对话|交谈)");
+        if (!match.Success)
+        {
+            return false;
+        }
+
+        npcName = match.Groups["name"].Value;
+        return !string.IsNullOrWhiteSpace(npcName);
     }
 
     internal static bool IsDarkFeaturelessMiniMap(ImageRegion ra)

@@ -40,7 +40,9 @@ public sealed class SmartSkillRegistry
             new WaitSkill(),
             new ReturnMainUiSkill(),
             new ClickPointSkill(),
-            new PressKeySkill()
+            new PressKeySkill(),
+            new WalkToTrackedNpcSkill(),
+            new MoveCharacterSkill()
         };
         Names = _all.Select(skill => skill.Name).ToList().AsReadOnly();
         _byName = _all.ToDictionary(skill => skill.Name, StringComparer.Ordinal);

@@ -103,6 +103,8 @@ public class GameObservation
     /// </summary>
     public bool InteractionPromptVisible { get; set; }
 
+    public string? DialogueInteractTargetName { get; set; }
+
     /// <summary>
     /// 上一步执行的工具名。
     /// </summary>

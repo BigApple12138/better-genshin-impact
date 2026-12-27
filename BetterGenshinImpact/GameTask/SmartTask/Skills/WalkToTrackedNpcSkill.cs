@@ -78,7 +78,7 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
     public string Name => "walk_to_tracked_npc";
 
     /// <inheritdoc />
-    public string Description => "在猫尾酒馆等室内场景中，朝来客头顶的蓝色卡牌星标（或指定金色/任意追踪标）闭环寻路走向目标 NPC；自动检测桌椅卡顿并左右绕障，且在出现 F 提示时用 OCR 校验名字（自动忽略「坐下」和其他 NPC）。参数 target_name（推荐填写目标来客名如「巴顿」）、seconds（2~18，默认 12）、marker_color（blue / gold / any，默认 blue）。结果码：arrived_target / arrived / stuck_obstacle / lost_marker / timeout。";
+    public string Description => "在室内或近距场景朝头顶追踪标记（紫色委托菱形/金色主线/蓝色卡牌）闭环寻路走向目标 NPC；自动检测桌椅长椅卡顿并左右绕障，出现 F 提示时用 OCR 校验名字（自动忽略「坐下」和其他无关交互）。参数 target_name（建议填目标 NPC 名如「鲁道夫」）、seconds（2~18，默认 12）、marker_color（purple 每日委托紫标 / blue / gold / any，每日委托室内 NPC 请传 purple）。结果码：arrived_target / arrived / stuck_obstacle / lost_marker / timeout。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
@@ -140,7 +140,7 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
                         ReleaseW(ref wDown);
                         var allOptions = string.Join(" / ", lines);
                         var msg = lines.Count > 1
-                            ? $"已到达「{targetName}」面前，当前存在多个 F 交互项（{allOptions}）。请先看截图确认高亮项是否为「{matched}」，若不是请先 scroll(x=650,y=540,delta=-1) 切换后再 interact。"
+                            ? $"已到达「{targetName}」附近，当前存在多个 F 交互项（{allOptions}）。请先看截图确认高亮项是否为「{matched}」，若高亮在「坐下」等无关项请用 move_character 小幅侧移调整站位后再 interact。"
                             : $"已到达「{targetName}」面前并检测到对应 F 提示（{matched}），请直接调用 interact 开始对话";
                         return new SmartToolResult(true, "arrived_target", msg);
                     }
@@ -585,7 +585,7 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
         return Cv2.Mean(diff).Val0;
     }
 
-    private static Point? FindTrackingMarkerCenter(ImageRegion ra, string markerColor)
+    internal static Point? FindTrackingMarkerCenter(ImageRegion ra, string markerColor)
     {
         if (ra?.SrcMat == null || ra.SrcMat.Empty())
         {
@@ -594,6 +594,8 @@ public sealed class WalkToTrackedNpcSkill : ISmartSkill
 
         return markerColor switch
         {
+            "purple" => QuestMarkerDetector.FindPixelCenter(ra)
+                        ?? QuestMarkerDetector.FindPixelCenter(ra, ignoreCharacterBodyMask: true),
             "gold" => DetectGoldMarkerCenter(ra.SrcMat),
             "any" => DetectBlueCardMarkerCenter(ra.SrcMat)
                      ?? DetectGoldMarkerCenter(ra.SrcMat)
