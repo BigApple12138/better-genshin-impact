@@ -44,6 +44,9 @@ public static class ESkillCdTracker
     /// <summary>角色名 → E 技能就绪的时间戳（UTC）</summary>
     private static readonly ConcurrentDictionary<string, DateTime> EReadyAt = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>角色名 → 多段充能铺场节流覆盖前的真实就绪时间戳（UTC），新战斗开始时恢复。</summary>
+    private static readonly ConcurrentDictionary<string, DateTime> MultiChargeRealReadyAt = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>E 键检测防抖：短时间多次触发仅最后一次生效</summary>
     private static CancellationTokenSource? _debounceCts;
     private static readonly object _debounceLock = new();
@@ -123,8 +126,51 @@ public static class ESkillCdTracker
     public static double Record(string characterName, double cdSeconds)
     {
         if (string.IsNullOrEmpty(characterName) || cdSeconds <= 0) return 0;
+        MultiChargeRealReadyAt.TryRemove(characterName, out _);
         EReadyAt[characterName] = DateTime.UtcNow.AddSeconds(cdSeconds);
         return cdSeconds;
+    }
+
+    /// <summary>
+    /// 记录多段充能战技在单场战斗内的铺场冷却下限，并保留真实剩余冷却供新战斗开始时恢复。
+    /// </summary>
+    /// <param name="characterName">角色名。</param>
+    /// <param name="floorCdSeconds">本场战斗内应用的铺场冷却下限（秒）。</param>
+    /// <param name="realCdSeconds">覆盖前的真实剩余冷却秒数。</param>
+    public static void RecordMultiChargeFloor(string characterName, double floorCdSeconds, double realCdSeconds)
+    {
+        if (string.IsNullOrEmpty(characterName) || floorCdSeconds <= 0)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        EReadyAt[characterName] = now.AddSeconds(floorCdSeconds);
+        MultiChargeRealReadyAt[characterName] = realCdSeconds > 0 ? now.AddSeconds(realCdSeconds) : DateTime.MinValue;
+    }
+
+    /// <summary>
+    /// 清除所有单场战斗内生效的多段铺场冷却下限，恢复各角色真实的剩余冷却（新战斗开始时调用）。
+    /// </summary>
+    public static void ClearMultiChargeFloors()
+    {
+        var now = DateTime.UtcNow;
+        foreach (var entry in MultiChargeRealReadyAt.ToArray())
+        {
+            if (!MultiChargeRealReadyAt.TryRemove(entry.Key, out var realReadyAt))
+            {
+                continue;
+            }
+
+            if (realReadyAt > now)
+            {
+                EReadyAt[entry.Key] = realReadyAt;
+            }
+            else
+            {
+                EReadyAt.TryRemove(entry.Key, out _);
+            }
+        }
     }
 
     /// <summary>
@@ -190,6 +236,7 @@ public static class ESkillCdTracker
     public static void Clear()
     {
         EReadyAt.Clear();
+        MultiChargeRealReadyAt.Clear();
     }
 
     /// <summary>
@@ -204,5 +251,6 @@ public static class ESkillCdTracker
         }
 
         EReadyAt.TryRemove(characterName, out _);
+        MultiChargeRealReadyAt.TryRemove(characterName, out _);
     }
 }

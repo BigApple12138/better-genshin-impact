@@ -138,8 +138,8 @@ public partial class UseSkillTimes : Behaviour
             var floorCd = ResolveMultiChargeFloorCdSeconds(avatar.Name, times, currentCd);
             if (floorCd > currentCd + 0.05)
             {
-                ESkillCdTracker.Record(avatar.Name, floorCd);
-                Logger.LogDebug("多段战技铺场：{Name}({Times}段) 原始识别 CD={RawCd:0.00}s，已按铺场持续下限调整为 {FloorCd:0.00}s",
+                ESkillCdTracker.RecordMultiChargeFloor(avatar.Name, floorCd, currentCd);
+                Logger.LogDebug("多段战技铺场：{Name}({Times}段) 原始识别 CD={RawCd:0.00}s，已按本场铺场下限调整为 {FloorCd:0.00}s",
                     avatar.Name, times, currentCd, floorCd);
             }
         }

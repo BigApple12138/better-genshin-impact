@@ -248,25 +248,35 @@ public sealed class AutoFightSkill : ISmartSkill
 
                 var beforeSliceTracker = ReadTrackerSafe(runtime, tracker, session);
                 var beforeProgress0 = TrackerReader.ParseProgress(beforeSliceTracker?.Text);
+                // 每片开始前按最新追踪文本重算目标类型与阈值，避免首次漏识别哨塔/气球后误拦开战
+                needsCloseApproach = NeedsMarkerDrivenApproach(beforeSliceTracker, session.ActiveCommissionKnowledge);
+                approachThreshold = needsCloseApproach ? CloseApproachDistanceMeters : DefaultApproachDistanceMeters;
+                sliceSeconds = needsCloseApproach ? CloseApproachSliceSeconds : DefaultSliceSeconds;
                 var enemyVisibleThisSlice = skipDistanceGate || HasCloseEnemyInFrame(runtime, session);
-                // 进圈无距离且视野内无敌人血条（非护送/气球类挑战）时，先环扫一次确认敌情，避免对空气连放技能与空扫 15 秒拾取
+                // 常规 0/N 目标进圈无距离且视野内无敌人血条时，做两次换向环扫逼近以唤醒休眠遗迹守卫/埋地怪，
+                // 仍未见敌再暂缓开战，避免误杀休眠怪或对空气连放多段 E（标记驱动的哨塔/气球直接豁免）
                 if (!enemyVisibleThisSlice
+                    && !needsCloseApproach
                     && beforeSliceTracker?.DistanceMeters == null
                     && !TrackerReader.IsChallengeActive(beforeSliceTracker?.Text))
                 {
                     await SearchAndAdvanceToEnemyInAreaAsync(runtime, 1, ct).ConfigureAwait(false);
+                    await Task.Delay(250, ct).ConfigureAwait(false);
                     enemyVisibleThisSlice = HasCloseEnemyInFrame(runtime, session);
+                    if (!enemyVisibleThisSlice)
+                    {
+                        await SearchAndAdvanceToEnemyInAreaAsync(runtime, 2, ct).ConfigureAwait(false);
+                        await Task.Delay(250, ct).ConfigureAwait(false);
+                        enemyVisibleThisSlice = HasCloseEnemyInFrame(runtime, session);
+                    }
+
                     if (!enemyVisibleThisSlice && (beforeProgress0 == null || beforeProgress0.Value.Current == 0))
                     {
                         return new SmartToolResult(false, "incomplete",
-                            $"进入委托圈内环扫未发现可攻击敌人（追踪：{beforeSliceTracker?.Text ?? "无"}），暂不对空气空放技能，请走近目标或切换高处候选传送点");
+                            $"进入委托圈内两次环扫逼近仍未发现可攻击敌人（追踪：{beforeSliceTracker?.Text ?? "无"}），暂不对空气空放技能，请走近目标或切换高处候选传送点");
                     }
                 }
 
-                // 每片开始前按最新追踪文本重算目标类型与阈值，避免首次漏识别气球后整场沿用普通阈值
-                needsCloseApproach = NeedsMarkerDrivenApproach(beforeSliceTracker, session.ActiveCommissionKnowledge);
-                approachThreshold = needsCloseApproach ? CloseApproachDistanceMeters : DefaultApproachDistanceMeters;
-                sliceSeconds = needsCloseApproach ? CloseApproachSliceSeconds : DefaultSliceSeconds;
                 var currentSlice = Math.Min(sliceSeconds, remainingSeconds);
                 var disableFinishDetect = ShouldDisableFinishDetect(
                     TrackerReader.IsChallengeActive(beforeSliceTracker?.Text),

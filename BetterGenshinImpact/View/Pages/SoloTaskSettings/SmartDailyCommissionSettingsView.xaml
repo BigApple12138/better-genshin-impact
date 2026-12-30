@@ -46,9 +46,10 @@
                         <TextBlock Style="{StaticResource SoloDescription}" Text="{i18n:T 设为 0 使用默认上限 45 分钟。}" />
                     </StackPanel>
                     <ui:NumberBox Grid.Column="1" Width="130" Minimum="0" Maximum="180"
+                                  MaxDecimalPlaces="0" SmallChange="1" ClearButtonEnabled="False"
                                   SpinButtonPlacementMode="Inline"
                                   ValidationMode="InvalidInputOverwritten"
-                                  Value="{Binding MaxMinutes, Mode=TwoWay}" />
+                                  Value="{Binding MaxMinutes, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                 </Grid>
                 <Separator />
                 <Grid Style="{StaticResource SoloRow}">
@@ -61,9 +62,10 @@
                         <TextBlock Style="{StaticResource SoloDescription}" Text="{i18n:T 设为 0 使用默认上限 80 次，超限后转为确定性回退。}" />
                     </StackPanel>
                     <ui:NumberBox Grid.Column="1" Width="130" Minimum="0" Maximum="300"
+                                  MaxDecimalPlaces="0" SmallChange="1" ClearButtonEnabled="False"
                                   SpinButtonPlacementMode="Inline"
                                   ValidationMode="InvalidInputOverwritten"
-                                  Value="{Binding MaxLlmCalls, Mode=TwoWay}" />
+                                  Value="{Binding MaxLlmCalls, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                 </Grid>
                 <Separator />
                 <Grid Style="{StaticResource SoloRow}">

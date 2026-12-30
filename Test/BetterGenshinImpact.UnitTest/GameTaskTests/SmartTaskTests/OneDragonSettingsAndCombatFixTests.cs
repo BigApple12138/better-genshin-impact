@@ -123,6 +123,49 @@ public sealed class OneDragonSettingsAndCombatFixTests
     }
 
     [Fact]
+    public void ESkillCdTracker_ClearMultiChargeFloors_RestoresRealCooldown()
+    {
+        ESkillCdTracker.Clear();
+        ESkillCdTracker.RecordMultiChargeFloor("八重神子", 11.5, 2.5);
+        ESkillCdTracker.RecordMultiChargeFloor("魈", 6.0, 0);
+
+        Assert.True(ESkillCdTracker.GetRemainingCd("八重神子") > 8.0);
+        Assert.True(ESkillCdTracker.GetRemainingCd("魈") > 3.0);
+
+        ESkillCdTracker.ClearMultiChargeFloors();
+
+        var yaeRestored = ESkillCdTracker.GetRemainingCd("八重神子");
+        Assert.True(yaeRestored > 0 && yaeRestored <= 3.0);
+        Assert.True(ESkillCdTracker.GetRemainingCd("魈") <= 0);
+        ESkillCdTracker.Clear();
+    }
+
+    [Fact]
+    public void SmartDailyCommissionSettingsViewModel_DraftDoesNotMutateConfigUntilCollectChanges()
+    {
+        var config = new AllConfig();
+        config.SmartTaskConfig.MaxMinutes = 45;
+        config.SmartTaskConfig.MaxLlmCalls = 80;
+        config.SmartTaskConfig.PlanOnly = false;
+
+        var vm = new SmartDailyCommissionSettingsViewModel(new JObject(), config);
+        vm.MaxMinutes = 90;
+        vm.MaxLlmCalls = 120;
+        vm.PlanOnly = true;
+
+        // 模拟弹窗点“取消”（不调用 CollectChanges），全局配置必须保持原值
+        Assert.Equal(45, config.SmartTaskConfig.MaxMinutes);
+        Assert.Equal(80, config.SmartTaskConfig.MaxLlmCalls);
+        Assert.False(config.SmartTaskConfig.PlanOnly);
+
+        // 模拟正式提交
+        vm.CollectChanges(new JObject());
+        Assert.Equal(90, config.SmartTaskConfig.MaxMinutes);
+        Assert.Equal(120, config.SmartTaskConfig.MaxLlmCalls);
+        Assert.True(config.SmartTaskConfig.PlanOnly);
+    }
+
+    [Fact]
     public void AutoCrystalFlySettingsViewModel_UsesConfigDefaultsAndCollectsOnlyChanges()
     {
         var config = new AllConfig();

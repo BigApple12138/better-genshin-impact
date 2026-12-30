@@ -2,6 +2,7 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
+using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Runtime;
@@ -97,6 +98,9 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
         {
             combatCts.CancelAfter(TimeSpan.FromSeconds(_param.Timeout));
         }
+
+        // 新战斗开始时恢复上一场被多段铺场节流覆盖的真实 CD，避免快节奏转场新营地延迟放 E
+        ESkillCdTracker.ClearMultiChargeFloors();
 
         // 标准消费者协议：FromAvatars 重新识别队伍并校验与建树队伍一致，接管建树会话的 Avatar 实例 → BeforeTask 写入本轮战斗令牌
         var combatScenes = CombatScenes.FromAvatars(_runtime, _config, session.Avatars);

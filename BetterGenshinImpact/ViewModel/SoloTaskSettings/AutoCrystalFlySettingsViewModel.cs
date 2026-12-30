@@ -1,7 +1,9 @@
 using System;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoCrystalFly;
+using BetterGenshinImpact.Service.Interface;
 using CommunityToolkit.Mvvm.ComponentModel;
+using Microsoft.Extensions.DependencyInjection;
 using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.ViewModel.SoloTaskSettings;
@@ -55,11 +57,22 @@ public partial class AutoCrystalFlySettingsViewModel : SoloTaskSettingsViewModel
     [ObservableProperty] private bool _enableFastPick;
 
     /// <summary>
-    /// 从当前有效参数读取自动采晶蝶设置；未显式覆盖的字段从全局配置读取默认值展示。
+    /// 通过 <see cref="IConfigService.Get"/> 跟随当前界面账号读取默认配置，避免多账号并发运行时读错运行账号。
+    /// </summary>
+    /// <param name="original">当前有效参数快照。</param>
+    /// <param name="configService">配置服务（可空）。</param>
+    [ActivatorUtilitiesConstructor]
+    public AutoCrystalFlySettingsViewModel(JObject original, IConfigService? configService = null)
+        : this(original, configService?.Get())
+    {
+    }
+
+    /// <summary>
+    /// 从当前有效参数读取自动采晶蝶设置；未显式覆盖的字段从指定配置根读取默认值展示。
     /// </summary>
     /// <param name="original">当前有效参数快照。</param>
     /// <param name="config">全局配置根（可空，仅用于测试隔离）。</param>
-    public AutoCrystalFlySettingsViewModel(JObject original, AllConfig? config = null) : base(original)
+    public AutoCrystalFlySettingsViewModel(JObject original, AllConfig? config) : base(original)
     {
         var defaults = config?.AutoCrystalFlyConfig ?? new AutoCrystalFlyConfig();
 

@@ -45,9 +45,10 @@
                         <TextBlock Style="{StaticResource SoloDescription}" Text="{i18n:T 达到或超过该数量时自动跳过；设为 0 表示每次强制采集。}" />
                     </StackPanel>
                     <ui:NumberBox Grid.Column="1" Width="130" Minimum="0" Maximum="9999"
+                                  MaxDecimalPlaces="0" SmallChange="1" ClearButtonEnabled="False"
                                   SpinButtonPlacementMode="Inline"
                                   ValidationMode="InvalidInputOverwritten"
-                                  Value="{Binding TargetCrystalCoreCount, Mode=TwoWay}" />
+                                  Value="{Binding TargetCrystalCoreCount, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                 </Grid>
             </StackPanel>
         </ui:CardExpander>
@@ -60,9 +61,10 @@
                 </StackPanel>
             </ui:CardControl.Header>
             <ui:NumberBox Width="130" Minimum="1" Maximum="20"
+                          MaxDecimalPlaces="0" SmallChange="1" ClearButtonEnabled="False"
                           SpinButtonPlacementMode="Inline"
                           ValidationMode="InvalidInputOverwritten"
-                          Value="{Binding MaxRoutesPerRun, Mode=TwoWay}" />
+                          Value="{Binding MaxRoutesPerRun, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
         </ui:CardControl>
 
         <ui:CardControl Style="{StaticResource SoloCard}">
