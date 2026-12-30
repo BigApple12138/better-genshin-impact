@@ -393,10 +393,24 @@ public partial class AutoPickTrigger : ITaskTrigger
                     return;
                 }
 
+                // 极速拾取前补一次轻量单行识别：拦截拾取动画过渡帧与七天神像/锚点/烹饪等非拾取交互项，
+                // 避免在神像脚下捡完晶蝶后紧接着误按进“神像的恩泽”对话
+                var fastText = RecognizeRowText(content.CaptureRectArea, pickRect, scale, Pluggable.Get<IPickTextRecognizer>());
+                if (fastText == null)
+                {
+                    return;
+                }
+
+                if (IsFastPickBlockedText(fastText) || (!string.IsNullOrEmpty(fastText) && _blackList.Contains(fastText)))
+                {
+                    _logger.LogDebug("极速拾取跳过非拾取或黑名单交互项：{Text}", fastText);
+                    return;
+                }
+
                 _lastFastPickTick = now;
-                var logName = string.IsNullOrWhiteSpace(_externalConfig.FastPickLogName)
-                    ? "极速拾取"
-                    : _externalConfig.FastPickLogName;
+                var logName = string.IsNullOrWhiteSpace(fastText)
+                    ? (string.IsNullOrWhiteSpace(_externalConfig.FastPickLogName) ? "极速拾取" : _externalConfig.FastPickLogName)
+                    : fastText;
                 LogPick(content, logName);
                 InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
                 if (isScrollPickActive)
@@ -634,7 +648,45 @@ public partial class AutoPickTrigger : ITaskTrigger
         InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
     }
 
-    private bool DoNotPick(string text)
+    /// <summary>
+    /// 极速拾取禁按关键词：覆盖七天神像、锚点、合成台及会弹出界面/对话的常见交互项。
+    /// </summary>
+    private static readonly string[] FastPickBlockedKeywords =
+    [
+        "七天神像", "神像", "传送锚点", "锚点", "烹饪", "合成", "锻造", "祈愿", "秘境", "地脉",
+        "调查", "阅读", "查看", "开启", "进入", "坐下", "休息", "对话", "供奉", "领取",
+        "派遣", "留言", "公告", "告示", "切换", "退出", "离开", "启动"
+    ];
+
+    /// <summary>
+    /// 判断极速拾取识别到的单行文字是否属于应拦截的非拾取交互项。
+    /// </summary>
+    /// <param name="text">清理后的单行 OCR 文字。</param>
+    /// <returns>命中拦截规则返回 true。</returns>
+    internal static bool IsFastPickBlockedText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        if (DoNotPick(text))
+        {
+            return true;
+        }
+
+        foreach (var keyword in FastPickBlockedKeywords)
+        {
+            if (text.Contains(keyword, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool DoNotPick(string text)
     {
         // 唯一一个动态拾取项，特殊处理，不拾取
         if (text.Contains("长时间"))

@@ -2,6 +2,7 @@ using System.IO;
 using System.Reflection;
 using BetterGenshinImpact.Core.Script.Dependence.Model.TimerConfig;
 using BetterGenshinImpact.GameTask.AutoCrystalFly;
+using BetterGenshinImpact.GameTask.AutoPick;
 using BetterGenshinImpact.GameTask.SmartTask;
 using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.Model;
@@ -142,5 +143,26 @@ public sealed class AutoCrystalFlyTests
         Assert.Null(CrystalFlyRoutePlanner.FindMatchedFailedRegion("晶蝶-璃月-孤云阁.json", ["层岩巨渊"]));
         Assert.Equal("挪德卡莱", CrystalFlyRoutePlanner.FindMatchedFailedRegion("晶蝶-挪德卡莱-霜月之坊-01.json", ["挪德卡莱"]));
         Assert.Null(CrystalFlyRoutePlanner.FindMatchedFailedRegion("晶蝶-枫丹-塔拉塔海谷屏.json", ["挪德卡莱"]));
+    }
+
+    [Theory]
+    [InlineData("七天神像", true)]
+    [InlineData("七天神像-风", true)]
+    [InlineData("传送锚点", true)]
+    [InlineData("烹饪", true)]
+    [InlineData("合成", true)]
+    [InlineData("坐下", true)]
+    [InlineData("调查", true)]
+    [InlineData("开启", true)]
+    [InlineData("晶核", false)]
+    [InlineData("风晶蝶", false)]
+    [InlineData("水晶蝶", false)]
+    [InlineData("雷晶蝶", false)]
+    [InlineData("岩晶蝶", false)]
+    [InlineData("晶螺", false)]
+    [InlineData("", false)]
+    public void AutoPickTrigger_IsFastPickBlockedText_BlocksStatueAndAllowsCrystalFlies(string text, bool expectedBlocked)
+    {
+        Assert.Equal(expectedBlocked, AutoPickTrigger.IsFastPickBlockedText(text));
     }
 }
