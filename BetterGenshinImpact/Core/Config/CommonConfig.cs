@@ -136,4 +136,10 @@ public partial class CommonConfig : ObservableObject
     /// </summary>
     [ObservableProperty]
     private bool _showLegacyMenus;
+
+    /// <summary>
+    /// 启动页上的游戏日志是否展开
+    /// </summary>
+    [ObservableProperty]
+    private bool _gameLogExpanded = true;
 }

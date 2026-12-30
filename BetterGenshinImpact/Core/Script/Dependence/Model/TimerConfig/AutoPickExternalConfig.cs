@@ -1,4 +1,4 @@
-﻿namespace BetterGenshinImpact.Core.Script.Dependence.Model.TimerConfig;
+namespace BetterGenshinImpact.Core.Script.Dependence.Model.TimerConfig;
 
 public class AutoPickExternalConfig
 {
@@ -15,7 +15,7 @@ public class AutoPickExternalConfig
     public bool FastPickNonExcluded { get; set; } = false;
 
     /// <summary>
-    /// 未开启极速模式时强制优先使用轻量 Yap ONNX 模型识别拾取文字，降低漏抓率。
+    /// 保留向后兼容字段：当前拾取文字识别已改为可插拔能力，由插件配置决定具体识别器。
     /// </summary>
     public bool PreferYapOcr { get; set; } = false;
 
@@ -25,7 +25,8 @@ public class AutoPickExternalConfig
     public string FastPickLogName { get; set; } = "极速拾取";
 
     /// <summary>
-    /// 当前行不该拾取时，用滚轮选中列表里的白名单物品再拾取。只在白名单模式下生效
+    /// 当前行不该拾取时，用滚轮选中列表里的白名单物品再拾取。只在白名单模式下生效，
+    /// 不传或为 false 时由用户在实时触发页的“滚轮拾取”开关决定
     /// </summary>
     public bool ScrollPick { get; set; } = false;
 }

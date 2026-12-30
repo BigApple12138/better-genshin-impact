@@ -20,6 +20,7 @@ using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SmartTask;
 using BetterGenshinImpact.GameTask.SoloTask;
+using BetterGenshinImpact.GameTask.UseRedeemCode;
 using BetterGenshinImpact.ViewModel.Pages;
 using Microsoft.Extensions.Logging;
 
@@ -28,11 +29,21 @@ namespace BetterGenshinImpact.Model;
 public partial class OneDragonTaskItem : ObservableObject
 {
     /// <summary>
+    /// 领取兑换码与邮件的任务名
+    /// </summary>
+    private const string ClaimRedeemCodeAndMailName = "领取兑换码与邮件";
+
+    /// <summary>
+    /// 已被“领取兑换码与邮件”替换的旧任务名，读取旧配置时转换
+    /// </summary>
+    private const string LegacyClaimMailName = "领取邮件";
+
+    /// <summary>
     /// 一条龙内置任务名，顺序即新建配置时的默认顺序。不在其中的任务名视为配置组
     /// </summary>
     public static readonly IReadOnlyList<string> BuiltInTaskNames =
     [
-        "领取邮件",
+        ClaimRedeemCodeAndMailName,
         "智能每日委托",
         "合成树脂",
         "自动秘境",
@@ -64,7 +75,8 @@ public partial class OneDragonTaskItem : ObservableObject
 
     public OneDragonTaskItem(string name)
     {
-        Name = name;
+        // 旧配置中的“领取邮件”直接换成新任务
+        Name = name == LegacyClaimMailName ? ClaimRedeemCodeAndMailName : name;
     }
 
     public OneDragonTaskItem(string name, string id) : this(name)
@@ -158,16 +170,17 @@ public partial class OneDragonTaskItem : ObservableObject
 
         switch (Name)
         {
-            case "领取邮件":
+            case ClaimRedeemCodeAndMailName:
                 Action = async (runtime, ct) =>
                 {
                     try
                     {
-                        LogIfFailed(Name, await new ClaimMailRewardsTask(runtime).RunAsync(NoParam.Instance, ct));
+                        LogIfFailed(Name, await new ClaimRedeemCodeAndMailTask(runtime, allConfig,
+                            App.GetService<RedeemCodeFeedService>()!).RunAsync(NoParam.Instance, ct));
                     }
                     catch (Exception e) when (!ct.IsCancellationRequested)
                     {
-                        TaskControl.Logger.LogError("领取邮件执行异常：" + e.Message);
+                        TaskControl.Logger.LogError("领取兑换码与邮件执行异常：" + e.Message);
                     }
                 };
                 break;

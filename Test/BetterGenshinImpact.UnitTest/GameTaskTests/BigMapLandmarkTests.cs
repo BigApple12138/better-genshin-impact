@@ -43,13 +43,12 @@ public class BigMapLandmarkTests
     {
         var config = new AllConfig();
         bool changed = false;
-        config.OnAnyChangedAction = () => changed = true;
-        config.InitEvent();
+        new ConfigChangeTracker(_ => changed = true).Track(config.Account);
         config.TpConfig.BigMapPositioningMode = mode;
         Assert.True(changed);
-        var json = JsonSerializer.Serialize(config, ConfigService.JsonOptions);
+        var json = JsonSerializer.Serialize(config.Account, ConfigService.JsonOptions);
         Assert.DoesNotContain("preferBigMapLandmarks", json);
-        Assert.Equal(mode, JsonSerializer.Deserialize<AllConfig>(json, ConfigService.JsonOptions)!.TpConfig.BigMapPositioningMode);
+        Assert.Equal(mode, JsonSerializer.Deserialize<AccountConfig>(json, ConfigService.JsonOptions)!.TpConfig.BigMapPositioningMode);
     }
 
     // 真实提瓦特 2242、2241、2240 与一个误命中，不能跳到 2052、1923、2034 附近。
