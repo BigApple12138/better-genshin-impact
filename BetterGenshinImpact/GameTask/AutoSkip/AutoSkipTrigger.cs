@@ -200,7 +200,7 @@ public partial class AutoSkipTrigger : ITaskTrigger
         if (_config.SynopsisEnabled)
         {
             // 初始化简介展示器
-            _synopsisDisplayer = new SynopsisDisplayer(() => _config, _allConfig.MaskWindowConfig, _runtime); 
+            _synopsisDisplayer = new SynopsisDisplayer(() => _config, _allConfig.MaskWindowConfig, _runtime);
         }
     }
 

@@ -1,4 +1,5 @@
 using System;
+using System.Net;
 using System.Threading;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -27,6 +28,7 @@ public static class HttpClientRegistration
         AddClient(services, proxy, HttpClientNames.Notification, TimeSpan.FromSeconds(30));
         AddClient(services, proxy, HttpClientNames.Script, TimeSpan.FromSeconds(60), allowAutoRedirect: false);
         AddClient(services, proxy, HttpClientNames.AiProvider, TimeSpan.FromSeconds(20), allowAutoRedirect: false);
+        AddClient(services, proxy, HttpClientNames.BilibiliGuide, TimeSpan.FromSeconds(15), useCookies: true);
         return services;
     }
 
@@ -34,10 +36,20 @@ public static class HttpClientRegistration
     /// 注册一个命名客户端；移除框架默认的请求日志，避免每个请求都写两条 Information 日志
     /// </summary>
     private static void AddClient(IServiceCollection services, AppWebProxy proxy, string name, TimeSpan timeout,
-        bool automaticDecompression = true, bool allowAutoRedirect = true)
+        bool automaticDecompression = true, bool allowAutoRedirect = true, bool useCookies = false)
     {
         services.AddHttpClient(name, client => client.Timeout = timeout)
-            .ConfigurePrimaryHttpMessageHandler(() => BgiHttpHandlers.CreatePrimary(proxy, automaticDecompression, allowAutoRedirect))
+            .ConfigurePrimaryHttpMessageHandler(() =>
+            {
+                var handler = BgiHttpHandlers.CreatePrimary(proxy, automaticDecompression, allowAutoRedirect);
+                if (useCookies)
+                {
+                    handler.UseCookies = true;
+                    handler.CookieContainer = new CookieContainer();
+                }
+
+                return handler;
+            })
             .AddHttpMessageHandler<BgiHttpDefaultsHandler>()
             .RemoveAllLoggers();
     }

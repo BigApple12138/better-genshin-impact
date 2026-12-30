@@ -25,4 +25,7 @@ public static class HttpClientNames
 
     /// <summary>AI 模型提供方。请求带密钥，关闭自动重定向，避免密钥被转发到其他地址。超时 20 秒</summary>
     public const string AiProvider = "bgi-ai-provider";
+
+    /// <summary>B 站攻略视频搜索。携带 Cookie 并遵守软件代理设置。超时 15 秒</summary>
+    public const string BilibiliGuide = "bgi-bilibili-guide";
 }

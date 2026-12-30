@@ -121,7 +121,7 @@
                     </ui:NavigationViewItem.Icon>
                 </ui:NavigationViewItem>
 
-                <ui:NavigationViewItem Content="Agent 控制台"
+                <ui:NavigationViewItem Content="{i18n:T Agent 控制台}"
                                        NavigationCacheMode="Enabled"
                                        TargetPageType="{x:Type pages:AgentConsolePage}">
                     <ui:NavigationViewItem.Icon>

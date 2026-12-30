@@ -62,6 +62,11 @@ public sealed class VideoRouteGenerator(VideoRouteRecognizer recognizer, VideoRo
     public event Action? Saved;
 
     /// <summary>
+    /// 一次生成结束时触发（无论成功、失败或取消）
+    /// </summary>
+    public event Action<VideoRouteGenerateOutcome>? Completed;
+
+    /// <summary>
     /// 开始生成，替换正在进行的生成
     /// </summary>
     /// <param name="source">画面来源</param>
@@ -91,6 +96,7 @@ public sealed class VideoRouteGenerator(VideoRouteRecognizer recognizer, VideoRo
         {
             Finish(job);
             job.Source.StopGenerating();
+            Completed?.Invoke(new VideoRouteGenerateOutcome(job.Video, false, "已取消生成"));
         }
     }
 
@@ -133,6 +139,10 @@ public sealed class VideoRouteGenerator(VideoRouteRecognizer recognizer, VideoRo
                 Finish(job);
                 logger.LogWarning("视频跟跑：生成全程路线失败，{Reason}", progress.Reason);
                 NoticeRaised?.Invoke("生成全程路线失败，请稍后重试");
+                Completed?.Invoke(new VideoRouteGenerateOutcome(
+                    job.Video,
+                    false,
+                    string.IsNullOrWhiteSpace(progress.Reason) ? "生成全程路线失败，请稍后重试" : progress.Reason));
                 break;
             case GuideGenerateState.Completed:
                 Save(job, progress.Height);
@@ -167,6 +177,7 @@ public sealed class VideoRouteGenerator(VideoRouteRecognizer recognizer, VideoRo
             {
                 Finish(job);
                 NoticeRaised?.Invoke("没有识别到路线，未保存");
+                Completed?.Invoke(new VideoRouteGenerateOutcome(job.Video, false, "没有识别到路线，未保存"));
                 return;
             }
 
@@ -176,12 +187,14 @@ public sealed class VideoRouteGenerator(VideoRouteRecognizer recognizer, VideoRo
             logger.LogInformation("视频跟跑：全程路线已保存，{Percent}% 的画面定位成功：{Path}", percent, store.GetPath(job.Video));
             NoticeRaised?.Invoke($"全程路线已保存，{percent}% 的画面定位成功");
             Saved?.Invoke();
+            Completed?.Invoke(new VideoRouteGenerateOutcome(job.Video, true, null));
         }
         catch (Exception e)
         {
             Finish(job);
             logger.LogError(e, "视频跟跑：保存全程路线失败");
             NoticeRaised?.Invoke("保存全程路线失败");
+            Completed?.Invoke(new VideoRouteGenerateOutcome(job.Video, false, "保存全程路线失败"));
         }
     }
 
@@ -200,3 +213,11 @@ public sealed class VideoRouteGenerator(VideoRouteRecognizer recognizer, VideoRo
         Changed?.Invoke();
     }
 }
+
+/// <summary>
+/// 离线生成全程路线结束时的结果通知。
+/// </summary>
+/// <param name="Video">本次生成的视频信息</param>
+/// <param name="Success">是否成功保存有效路线</param>
+/// <param name="Reason">失败或取消原因；成功时为 null</param>
+public sealed record VideoRouteGenerateOutcome(GuideVideoInfo Video, bool Success, string? Reason);

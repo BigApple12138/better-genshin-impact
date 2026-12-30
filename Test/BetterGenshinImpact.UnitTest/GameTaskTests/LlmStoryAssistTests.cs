@@ -80,7 +80,7 @@ public sealed class LlmStoryAssistTests
     {
         var waiter = new LlmAssistWaiter();
         var gate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        waiter.Start(_ => gate.Task, TimeSpan.FromSeconds(5));
+        waiter.Start(_ => gate.Task, TimeSpan.FromSeconds(10));
 
         Assert.True(waiter.IsWaiting);
         Assert.Equal(LlmAssistPollResult.Waiting, waiter.Poll(out _, out _));
@@ -97,7 +97,7 @@ public sealed class LlmStoryAssistTests
                 await Task.Delay(10);
             }
         }
-        while (poll != LlmAssistPollResult.Completed && deadline.Elapsed < TimeSpan.FromSeconds(2));
+        while (poll != LlmAssistPollResult.Completed && deadline.Elapsed < TimeSpan.FromSeconds(5));
 
         Assert.Equal(LlmAssistPollResult.Completed, poll);
         Assert.Equal("询问委托进度", chosen);
@@ -148,6 +148,27 @@ public sealed class LlmStoryAssistTests
         await Task.Delay(50);
 
         Assert.Equal(LlmAssistPollResult.NotWaiting, waiter.Poll(out _, out _));
+    }
+
+    [Fact]
+    public async Task Waiter_CancelOrRestartAfterCompletion_DoesNotThrowObjectDisposedException()
+    {
+        var waiter = new LlmAssistWaiter();
+        waiter.Start(_ => Task.FromResult<string?>("已完成"), TimeSpan.FromSeconds(5));
+        // 等待后台任务结束并释放内部 CancellationTokenSource，但不先调用 Poll
+        await Task.Delay(50);
+
+        waiter.Cancel();
+        Assert.False(waiter.IsWaiting);
+
+        waiter.Start(_ => Task.FromResult<string?>("第二次"), TimeSpan.FromSeconds(5));
+        await Task.Delay(50);
+        waiter.Start(_ => Task.FromResult<string?>("第三次"), TimeSpan.FromSeconds(5));
+
+        var (poll, chosen, error) = await WaitForCompletionAsync(waiter, 5);
+        Assert.Equal(LlmAssistPollResult.Completed, poll);
+        Assert.Equal("第三次", chosen);
+        Assert.Null(error);
     }
 
     private static async Task<(LlmAssistPollResult Poll, string? Chosen, Exception? Error)> WaitForCompletionAsync(

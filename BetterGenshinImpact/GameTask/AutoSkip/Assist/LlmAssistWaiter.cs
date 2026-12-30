@@ -52,7 +52,7 @@ internal sealed class LlmAssistWaiter
     {
         lock (_gate)
         {
-            _pending?.Cts.Cancel();
+            _pending?.TryCancel();
             _pending = new PendingRequest(request, timeout);
         }
     }
@@ -101,7 +101,7 @@ internal sealed class LlmAssistWaiter
                 return;
             }
 
-            _pending.Cts.Cancel();
+            _pending.TryCancel();
             _pending = null;
         }
     }
@@ -109,11 +109,17 @@ internal sealed class LlmAssistWaiter
     /// <summary>一次后台请求的不可变结果。</summary>
     private sealed record Outcome(string? ChosenOption, Exception? Error);
 
-    /// <summary>一次后台请求的上下文，负责超时取消与异常收敛。</summary>
+    /// <summary>一次后台请求的上下文，负责超时取消、资源释放与异常收敛。</summary>
     private sealed class PendingRequest
     {
+        /// <summary>保护令牌源取消与释放互斥的锁。</summary>
+        private readonly object _ctsLock = new();
+
         /// <summary>超时与取消共用的令牌源，任务结束后释放。</summary>
-        public CancellationTokenSource Cts { get; }
+        private readonly CancellationTokenSource _cts;
+
+        /// <summary>令牌源是否已释放。</summary>
+        private bool _ctsDisposed;
 
         /// <summary>后台执行的任务，结果已把异常收敛为 Outcome。</summary>
         public Task<Outcome> Task { get; }
@@ -123,24 +129,57 @@ internal sealed class LlmAssistWaiter
         /// <param name="timeout">超时时间</param>
         public PendingRequest(Func<CancellationToken, Task<string?>> request, TimeSpan timeout)
         {
-            Cts = new CancellationTokenSource(timeout);
-            Task = RunAsync(request, Cts, timeout);
+            _cts = new CancellationTokenSource(timeout);
+            Task = RunAsync(request, timeout);
+        }
+
+        /// <summary>安全取消当前请求；若后台任务已完成并释放令牌源则无副作用。</summary>
+        public void TryCancel()
+        {
+            lock (_ctsLock)
+            {
+                if (_ctsDisposed)
+                {
+                    return;
+                }
+
+                try
+                {
+                    _cts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+        }
+
+        /// <summary>安全释放令牌源，避免与并发取消竞争。</summary>
+        private void DisposeCts()
+        {
+            lock (_ctsLock)
+            {
+                if (_ctsDisposed)
+                {
+                    return;
+                }
+
+                _ctsDisposed = true;
+                _cts.Dispose();
+            }
         }
 
         /// <summary>执行请求并把返回值、超时与异常统一收敛为结果，确保任务不会抛异常。</summary>
         /// <param name="request">实际请求</param>
-        /// <param name="cts">超时与取消令牌源</param>
         /// <param name="timeout">超时时间，用于生成超时异常信息</param>
         /// <returns>请求结果</returns>
-        private static async Task<Outcome> RunAsync(Func<CancellationToken, Task<string?>> request,
-            CancellationTokenSource cts, TimeSpan timeout)
+        private async Task<Outcome> RunAsync(Func<CancellationToken, Task<string?>> request, TimeSpan timeout)
         {
             try
             {
-                var chosen = await request(cts.Token).ConfigureAwait(false);
+                var chosen = await request(_cts.Token).ConfigureAwait(false);
                 return new Outcome(chosen, null);
             }
-            catch (OperationCanceledException e) when (cts.IsCancellationRequested)
+            catch (OperationCanceledException e) when (_cts.IsCancellationRequested)
             {
                 return new Outcome(null, new TimeoutException($"LLM 在 {timeout.TotalSeconds:0} 秒内没有返回", e));
             }
@@ -150,7 +189,7 @@ internal sealed class LlmAssistWaiter
             }
             finally
             {
-                cts.Dispose();
+                DisposeCts();
             }
         }
     }

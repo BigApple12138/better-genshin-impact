@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -86,6 +87,9 @@ public sealed class GuideRouteService
 
     /// <summary>上一次的状态种类，变化时才提示</summary>
     private Status _status;
+
+    /// <summary>串行保护 Agent 离线生成流程，避免并发重入踩踏共享状态。</summary>
+    private readonly SemaphoreSlim _agentGenerateGate = new(1, 1);
 
     private bool _ignoreTaskPause;
 
@@ -448,151 +452,156 @@ public sealed class GuideRouteService
             return new GuideRouteGenerateResult(false, "ui_unavailable", null, 0, null, null, 0);
         }
 
-        var loadDeadline = DateTime.UtcNow + loadTimeout;
-        GuideVideoInfo? loadedVideo = null;
-        while (DateTime.UtcNow < loadDeadline)
-        {
-            ct.ThrowIfCancellationRequested();
-            loadedVideo = await dispatcher.InvokeAsync(() =>
-            {
-                var v = _source?.Video;
-                if (v == null)
-                {
-                    return null;
-                }
-
-                if (!string.IsNullOrWhiteSpace(expectedBvid)
-                    && !string.Equals(v.Bvid, expectedBvid, StringComparison.OrdinalIgnoreCase))
-                {
-                    return null;
-                }
-
-                if (expectedPage > 0 && v.Page != expectedPage)
-                {
-                    return null;
-                }
-
-                return v;
-            }).Task.ConfigureAwait(false);
-
-            if (loadedVideo != null)
-            {
-                break;
-            }
-
-            await Task.Delay(400, ct).ConfigureAwait(false);
-        }
-
-        if (loadedVideo == null)
-        {
-            return new GuideRouteGenerateResult(false, "video_load_timeout", expectedBvid, 0, null, null, 0);
-        }
-
-        var existing = await dispatcher.InvokeAsync(() =>
-        {
-            var loaded = _fileStore.Load(loadedVideo);
-            if (loaded.Route is { Segments.Count: > 0 })
-            {
-                return BuildGenerateResult(loadedVideo, loaded, "already_exists", "empty_route");
-            }
-
-            return null;
-        }).Task.ConfigureAwait(false);
-        if (existing != null)
-        {
-            return existing;
-        }
-
-        var tcs = new TaskCompletionSource<GuideRouteGenerateResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        string? lastNotice = null;
-        Action? onSaved = null;
-        Action? onChanged = null;
-        Action<string>? onNotice = null;
-
-        var startError = await dispatcher.InvokeAsync(() =>
-        {
-            if (_source is not { Video: { } currentVideo } source)
-            {
-                return "source_detached";
-            }
-
-            if (!_detector.IsAvailable)
-            {
-                return "no_minimap_detector";
-            }
-
-            onNotice = text => lastNotice = text;
-            onSaved = () =>
-            {
-                var file = _fileStore.Load(currentVideo);
-                tcs.TrySetResult(BuildGenerateResult(currentVideo, file, "generated", "empty_route"));
-            };
-            onChanged = () =>
-            {
-                if (!_generator.IsRunning && !tcs.Task.IsCompleted)
-                {
-                    var file = _fileStore.Load(currentVideo);
-                    var failReason = string.IsNullOrWhiteSpace(lastNotice) ? "generate_failed" : lastNotice;
-                    tcs.TrySetResult(BuildGenerateResult(currentVideo, file, "generated", failReason));
-                }
-            };
-
-            if (_generator.IsRunning)
-            {
-                _generator.Cancel();
-            }
-
-            _generator.NoticeRaised += onNotice;
-            _generator.Saved += onSaved;
-            _generator.Changed += onChanged;
-            _ignoreTaskPause = true;
-            _generator.Start(source, currentVideo, isPaused: false);
-            return (string?)null;
-        }).Task.ConfigureAwait(false);
-
-        if (startError != null)
-        {
-            return new GuideRouteGenerateResult(false, startError, loadedVideo.Bvid, loadedVideo.Page, loadedVideo.Title, null, 0);
-        }
-
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(generateTimeout);
-        using var reg = timeoutCts.Token.Register(() =>
-        {
-            var reason = ct.IsCancellationRequested ? "cancelled" : "generate_timeout";
-            tcs.TrySetResult(new GuideRouteGenerateResult(false, reason, loadedVideo.Bvid, loadedVideo.Page, loadedVideo.Title, null, 0));
-        });
-
+        await _agentGenerateGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            return await tcs.Task.ConfigureAwait(false);
-        }
-        finally
-        {
-            if (!dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+            var loadWatch = Stopwatch.StartNew();
+            GuideVideoInfo? loadedVideo = null;
+            while (loadWatch.Elapsed < loadTimeout)
             {
-                try
+                ct.ThrowIfCancellationRequested();
+                loadedVideo = await dispatcher.InvokeAsync(() =>
                 {
-                    await dispatcher.InvokeAsync(() =>
+                    var v = _source?.Video;
+                    if (v == null)
                     {
-                        if (onNotice != null) _generator.NoticeRaised -= onNotice;
-                        if (onSaved != null) _generator.Saved -= onSaved;
-                        if (onChanged != null) _generator.Changed -= onChanged;
-                        _ignoreTaskPause = false;
-                        if (!tcs.Task.IsCompleted || !tcs.Task.Result.Success)
+                        return null;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(expectedBvid)
+                        && !string.Equals(v.Bvid, expectedBvid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return null;
+                    }
+
+                    if (expectedPage > 0 && v.Page != expectedPage)
+                    {
+                        return null;
+                    }
+
+                    return v;
+                }, DispatcherPriority.Normal, ct).Task.ConfigureAwait(false);
+
+                if (loadedVideo != null)
+                {
+                    break;
+                }
+
+                await Task.Delay(400, ct).ConfigureAwait(false);
+            }
+
+            if (loadedVideo == null)
+            {
+                return new GuideRouteGenerateResult(false, "video_load_timeout", expectedBvid, 0, null, null, 0);
+            }
+
+            var existing = await dispatcher.InvokeAsync(() =>
+            {
+                var loaded = _fileStore.Load(loadedVideo);
+                if (loaded.Route is { Segments.Count: > 0 })
+                {
+                    return BuildGenerateResult(loadedVideo, loaded, "already_exists", "empty_route");
+                }
+
+                return null;
+            }, DispatcherPriority.Normal, ct).Task.ConfigureAwait(false);
+            if (existing != null)
+            {
+                return existing;
+            }
+
+            var tcs = new TaskCompletionSource<GuideRouteGenerateResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Action<VideoRouteGenerateOutcome>? onCompleted = null;
+            var ownedFinished = false;
+
+            var startError = await dispatcher.InvokeAsync(() =>
+            {
+                if (_source is not { Video: { } currentVideo } source)
+                {
+                    return "source_detached";
+                }
+
+                if (!_detector.IsAvailable)
+                {
+                    return "no_minimap_detector";
+                }
+
+                onCompleted = outcome =>
+                {
+                    if (!string.Equals(outcome.Video.VideoId, currentVideo.VideoId, StringComparison.Ordinal))
+                    {
+                        return;
+                    }
+
+                    ownedFinished = true;
+                    if (outcome.Success)
+                    {
+                        var file = _fileStore.Load(currentVideo);
+                        tcs.TrySetResult(BuildGenerateResult(currentVideo, file, "generated", "empty_route"));
+                    }
+                    else
+                    {
+                        var failReason = string.IsNullOrWhiteSpace(outcome.Reason) ? "generate_failed" : outcome.Reason;
+                        tcs.TrySetResult(new GuideRouteGenerateResult(
+                            false, failReason, currentVideo.Bvid, currentVideo.Page, currentVideo.Title, null, 0));
+                    }
+                };
+
+                if (_generator.IsRunning)
+                {
+                    _generator.Cancel();
+                }
+
+                _generator.Completed += onCompleted;
+                _ignoreTaskPause = true;
+                _generator.Start(source, currentVideo, isPaused: false);
+                return (string?)null;
+            }, DispatcherPriority.Normal, ct).Task.ConfigureAwait(false);
+
+            if (startError != null)
+            {
+                return new GuideRouteGenerateResult(false, startError, loadedVideo.Bvid, loadedVideo.Page, loadedVideo.Title, null, 0);
+            }
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(generateTimeout);
+            using var reg = timeoutCts.Token.Register(() =>
+            {
+                var reason = ct.IsCancellationRequested ? "cancelled" : "generate_timeout";
+                tcs.TrySetResult(new GuideRouteGenerateResult(false, reason, loadedVideo.Bvid, loadedVideo.Page, loadedVideo.Title, null, 0));
+            });
+
+            try
+            {
+                return await tcs.Task.ConfigureAwait(false);
+            }
+            finally
+            {
+                if (!dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+                {
+                    try
+                    {
+                        await dispatcher.InvokeAsync(() =>
                         {
-                            if (_generator.IsRunning)
+                            if (onCompleted != null) _generator.Completed -= onCompleted;
+                            _ignoreTaskPause = false;
+                            if (!ownedFinished && _generator.IsRunning)
                             {
                                 _generator.Cancel();
                             }
-                        }
-                        UpdateCapture();
-                    }).Task.ConfigureAwait(false);
-                }
-                catch (TaskCanceledException)
-                {
+
+                            UpdateCapture();
+                        }).Task.ConfigureAwait(false);
+                    }
+                    catch (TaskCanceledException)
+                    {
+                    }
                 }
             }
+        }
+        finally
+        {
+            _agentGenerateGate.Release();
         }
     }
 

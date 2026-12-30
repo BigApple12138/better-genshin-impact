@@ -668,7 +668,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
 
                 if (!openedBigMap)
                 {
-                    InputHub.Foreground.Keyboard.KeyPress(Vanara.PInvoke.User32.VK.VK_M);
+                    _runtime.Input.Foreground.Keyboard.KeyPress(Vanara.PInvoke.User32.VK.VK_M);
                     await _runtime.Delay(700, ct).ConfigureAwait(false);
                 }
 
@@ -750,7 +750,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                 var areaReady = true;
                 if (!onBigMap)
                 {
-                    InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_M);
+                    _runtime.Input.Foreground.Keyboard.KeyPress(User32.VK.VK_M);
                     await _runtime.Delay(700, ct).ConfigureAwait(false);
                 }
 
@@ -872,8 +872,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
             var nav = new MapMarkerNavigation(_runtime, tp);
             var activeDestination = destination;
             var reachedEnd = false;
-            DateTime? climbStartUtc = null;
-            var lastAutoGlideJumpUtc = DateTime.MinValue;
+            long? climbStartTick = null;
             Action<ImageRegion> onFrame = frame =>
             {
                 if (Bv.IsInRevivePrompt(frame))
@@ -888,28 +887,23 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
 
                 if (!Bv.IsInMainUi(frame))
                 {
-                    climbStartUtc = null;
+                    climbStartTick = null;
                     return;
                 }
 
-                var now = DateTime.UtcNow;
                 var motion = Bv.GetMotionStatus(frame);
                 if (motion == MotionStatus.Climb)
                 {
-                    climbStartUtc ??= now;
-                    if ((now - climbStartUtc.Value).TotalSeconds >= 8)
+                    var nowTick = Environment.TickCount64;
+                    climbStartTick ??= nowTick;
+                    if (nowTick - climbStartTick.Value >= 8000)
                     {
                         throw new HandledException("marker_climb_stuck");
                     }
                 }
                 else
                 {
-                    climbStartUtc = null;
-                    if (motion == MotionStatus.Normal && (now - lastAutoGlideJumpUtc).TotalMilliseconds >= 900)
-                    {
-                        lastAutoGlideJumpUtc = now;
-                        InputHub.Foreground.SimulateAction(GIActions.Jump);
-                    }
+                    climbStartTick = null;
                 }
             };
             try
@@ -937,7 +931,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                     target.Name, offsetDestination.X, offsetDestination.Y);
                 await CloseBigMapBestEffortAsync(token).ConfigureAwait(false);
                 activeDestination = offsetDestination;
-                climbStartUtc = null;
+                climbStartTick = null;
                 try
                 {
                     await nav.MoveAsync(leg, activeDestination, token, onFrame).ConfigureAwait(false);
@@ -989,14 +983,14 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                     }
                 }
 
-                InputHub.Foreground.Keyboard.KeyDown(User32.VK.VK_W);
+                _runtime.Input.Foreground.Keyboard.KeyDown(User32.VK.VK_W);
                 try
                 {
                     await _runtime.Delay(320, token).ConfigureAwait(false);
                 }
                 finally
                 {
-                    InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_W);
+                    _runtime.Input.Foreground.Keyboard.KeyUp(User32.VK.VK_W);
                 }
 
                 await _runtime.Delay(160, token).ConfigureAwait(false);
@@ -1035,7 +1029,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                 nonUiStreak++;
                 if (nonUiStreak >= 6 && nonUiStreak % 4 == 0)
                 {
-                    InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
+                    _runtime.Input.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
                 }
 
                 await _runtime.Delay(700, token).ConfigureAwait(false);
@@ -1070,7 +1064,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
 
     private async Task<bool> VerifyTargetLitOnBigMapAsync(TpTask tp, MapUnlockTarget target, CancellationToken ct)
     {
-        InputHub.Foreground.SimulateAction(GIActions.OpenMap);
+        _runtime.Input.Foreground.SimulateAction(GIActions.OpenMap);
         await _runtime.Delay(900, ct).ConfigureAwait(false);
 
         async Task<bool?> TryCurrentViewAsync()
@@ -1108,7 +1102,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                     for (var notch = 0; notch < 4; notch++)
                     {
                         ct.ThrowIfCancellationRequested();
-                        InputHub.Foreground.Mouse.VerticalScroll(-1);
+                        _runtime.Input.Foreground.Mouse.VerticalScroll(-1);
                         await _runtime.Delay(60, ct).ConfigureAwait(false);
                     }
 
@@ -1187,7 +1181,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                     break;
                 }
 
-                InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
+                _runtime.Input.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
                 await _runtime.Delay(500, ct).ConfigureAwait(false);
             }
         }

@@ -8,6 +8,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.Infrastructure.Network;
 using BetterGenshinImpact.Service.Guide;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
@@ -28,10 +29,9 @@ public static class BilibiliGuideSearcher
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
     private static readonly Regex HtmlTagRegex = new(@"<[^>]+>", RegexOptions.Compiled);
-    private static readonly TimeSpan MinRequestInterval = TimeSpan.FromMilliseconds(900);
+    private const long MinRequestIntervalMs = 900;
     private static readonly SemaphoreSlim RateGate = new(1, 1);
-    private static readonly HttpClient SharedHttpClient = CreateDefaultHttpClient();
-    private static DateTimeOffset _lastRequestUtc = DateTimeOffset.MinValue;
+    private static long _lastRequestTick;
     private static bool _cookieWarmedUp;
 
     public static string? TryExtractBvid(string? input) => GuideLinkResolver.ExtractBvid(input);
@@ -161,14 +161,26 @@ public static class BilibiliGuideSearcher
         }
 
         var normalized = NormalizeSearchKeyword(keyword);
-        var client = httpClient ?? SharedHttpClient;
         var apiUrl =
             $"https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword={Uri.EscapeDataString(normalized)}&order=totalrank&page=1";
+
+        // 外部注入的测试 HttpClient 不占用全局限流器与 Cookie 预热状态
+        if (httpClient != null)
+        {
+            return await SendSearchRequestAsync(httpClient, apiUrl, normalized, maxResults, ct).ConfigureAwait(false);
+        }
+
+        var client = App.GetService<IHttpClientFactory>()?.CreateClient(HttpClientNames.BilibiliGuide);
+        if (client == null)
+        {
+            TaskControl.Logger.LogWarning("B 站搜索服务未获取到 IHttpClientFactory 客户端（{Name}）", HttpClientNames.BilibiliGuide);
+            return Array.Empty<BilibiliVideoCandidate>();
+        }
 
         await RateGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (httpClient == null && !_cookieWarmedUp)
+            if (!_cookieWarmedUp)
             {
                 try
                 {
@@ -190,34 +202,53 @@ public static class BilibiliGuideSearcher
                 }
             }
 
-            var sinceLast = DateTimeOffset.UtcNow - _lastRequestUtc;
-            if (sinceLast < MinRequestInterval)
+            if (_lastRequestTick > 0)
             {
-                await Task.Delay(MinRequestInterval - sinceLast, ct).ConfigureAwait(false);
+                var elapsedMs = Environment.TickCount64 - _lastRequestTick;
+                if (elapsedMs < MinRequestIntervalMs)
+                {
+                    await Task.Delay((int)(MinRequestIntervalMs - elapsedMs), ct).ConfigureAwait(false);
+                }
             }
 
-            using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
-            req.Headers.TryAddWithoutValidation("User-Agent", DesktopChromeUserAgent);
-            req.Headers.TryAddWithoutValidation("Referer", "https://search.bilibili.com/");
-            req.Headers.TryAddWithoutValidation("Origin", "https://search.bilibili.com");
-            req.Headers.TryAddWithoutValidation("Accept", "application/json, text/plain, */*");
-            req.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9");
-
-            using var resp = await client.SendAsync(req, ct).ConfigureAwait(false);
-            _lastRequestUtc = DateTimeOffset.UtcNow;
-            if (!resp.IsSuccessStatusCode)
+            try
             {
-                TaskControl.Logger.LogWarning("B 站搜索接口 HTTP 请求失败：StatusCode={StatusCode} Keyword={Keyword}", (int)resp.StatusCode, normalized);
-                return Array.Empty<BilibiliVideoCandidate>();
+                return await SendSearchRequestAsync(client, apiUrl, normalized, maxResults, ct).ConfigureAwait(false);
             }
-
-            var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            return ParseSearchResponse(json, maxResults);
+            finally
+            {
+                _lastRequestTick = Environment.TickCount64;
+            }
         }
         finally
         {
             RateGate.Release();
         }
+    }
+
+    private static async Task<IReadOnlyList<BilibiliVideoCandidate>> SendSearchRequestAsync(
+        HttpClient client,
+        string apiUrl,
+        string normalizedKeyword,
+        int maxResults,
+        CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
+        req.Headers.TryAddWithoutValidation("User-Agent", DesktopChromeUserAgent);
+        req.Headers.TryAddWithoutValidation("Referer", "https://search.bilibili.com/");
+        req.Headers.TryAddWithoutValidation("Origin", "https://search.bilibili.com");
+        req.Headers.TryAddWithoutValidation("Accept", "application/json, text/plain, */*");
+        req.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9");
+
+        using var resp = await client.SendAsync(req, ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+        {
+            TaskControl.Logger.LogWarning("B 站搜索接口 HTTP 请求失败：StatusCode={StatusCode} Keyword={Keyword}", (int)resp.StatusCode, normalizedKeyword);
+            return Array.Empty<BilibiliVideoCandidate>();
+        }
+
+        var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        return ParseSearchResponse(json, maxResults);
     }
 
     private static long ParsePlayCount(JToken? token)
@@ -239,19 +270,5 @@ public static class BilibiliGuideSearcher
         }
 
         return 0;
-    }
-
-    private static HttpClient CreateDefaultHttpClient()
-    {
-        var handler = new HttpClientHandler
-        {
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
-            UseCookies = true,
-            CookieContainer = new CookieContainer()
-        };
-        return new HttpClient(handler)
-        {
-            Timeout = TimeSpan.FromSeconds(15)
-        };
     }
 }

@@ -34,16 +34,21 @@ public sealed class YoloMiniMapDetector(Func<BgiYoloPredictor> createPredictor) 
     private int _loggedFallbackWarning;
 
     /// <inheritdoc />
-    public bool IsAvailable => true;
+    public bool IsAvailable => BgiOnnxModel.IsModelExist(BgiOnnxModel.MiniMapDetect);
 
     /// <inheritdoc />
     public unsafe Rect? Detect(Mat frame)
     {
-        if (!BgiOnnxModel.IsModelExist(BgiOnnxModel.MiniMapDetect))
+        if (!IsAvailable)
         {
+            if (frame.Width <= 0 || frame.Height <= 0 || Math.Abs((double)frame.Width / frame.Height - 16.0 / 9.0) >= 0.02)
+            {
+                return null;
+            }
+
             if (Interlocked.Exchange(ref _loggedFallbackWarning, 1) == 0)
             {
-                TaskControl.Logger.LogWarning("视频跟跑：未找到小地图检测模型 {ModelPath}，已退回固定位置兜底", BgiOnnxModel.MiniMapDetect.ModelRelativePath);
+                TaskControl.Logger.LogWarning("视频跟跑：未找到小地图检测模型 {ModelPath}，仅对 16:9 画面退回固定位置兜底", BgiOnnxModel.MiniMapDetect.ModelRelativePath);
             }
 
             return GetNativeBox(frame.Size());
