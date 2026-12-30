@@ -99,8 +99,12 @@ public class AutoComboRunTask : ISoloTask<AutoFightParam, NoData>
             combatCts.CancelAfter(TimeSpan.FromSeconds(_param.Timeout));
         }
 
-        // 新战斗开始时恢复上一场被多段铺场节流覆盖的真实 CD，避免快节奏转场新营地延迟放 E
+        // 新战斗开始时恢复上一场被多段铺场节流覆盖的真实 CD，并清除各角色身上的本场节流标记
         ESkillCdTracker.ClearMultiChargeFloors();
+        foreach (var avatar in session.Avatars)
+        {
+            avatar.ClearMultiChargeThrottle();
+        }
 
         // 标准消费者协议：FromAvatars 重新识别队伍并校验与建树队伍一致，接管建树会话的 Avatar 实例 → BeforeTask 写入本轮战斗令牌
         var combatScenes = CombatScenes.FromAvatars(_runtime, _config, session.Avatars);

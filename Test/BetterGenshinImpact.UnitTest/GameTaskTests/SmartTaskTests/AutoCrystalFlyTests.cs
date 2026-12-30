@@ -160,7 +160,7 @@ public sealed class AutoCrystalFlyTests
     [InlineData("雷晶蝶", false)]
     [InlineData("岩晶蝶", false)]
     [InlineData("晶螺", false)]
-    [InlineData("", false)]
+    [InlineData("", false)] // 空白帧在调用本函数前已由 AutoPickTrigger 提前拦截，此处确认纯函数自身不误报
     public void AutoPickTrigger_IsFastPickBlockedText_BlocksStatueAndAllowsCrystalFlies(string text, bool expectedBlocked)
     {
         Assert.Equal(expectedBlocked, AutoPickTrigger.IsFastPickBlockedText(text));

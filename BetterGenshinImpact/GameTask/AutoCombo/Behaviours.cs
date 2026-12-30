@@ -134,13 +134,14 @@ public partial class UseSkillTimes : Behaviour
         avatar.UseSkill(hold);
         if (times > 1)
         {
-            var currentCd = ESkillCdTracker.GetRemainingCd(avatar.Name);
-            var floorCd = ResolveMultiChargeFloorCdSeconds(avatar.Name, times, currentCd);
-            if (floorCd > currentCd + 0.05)
+            var realCd = Math.Max(ESkillCdTracker.GetRemainingCd(avatar.Name), avatar.GetSkillCdSecondsV2() ?? 0);
+            var floorCd = ResolveMultiChargeFloorCdSeconds(avatar.Name, times, realCd);
+            if (floorCd > realCd + 0.05)
             {
-                ESkillCdTracker.RecordMultiChargeFloor(avatar.Name, floorCd, currentCd);
-                Logger.LogDebug("多段战技铺场：{Name}({Times}段) 原始识别 CD={RawCd:0.00}s，已按本场铺场下限调整为 {FloorCd:0.00}s",
-                    avatar.Name, times, currentCd, floorCd);
+                avatar.SetMultiChargeThrottle(floorCd);
+                ESkillCdTracker.RecordMultiChargeFloor(avatar.Name, floorCd, realCd);
+                Logger.LogDebug("多段战技铺场：{Name}({Times}段) 原始识别 CD={RawCd:0.00}s，已按本场铺场节流下限调整为 {FloorCd:0.00}s",
+                    avatar.Name, times, realCd, floorCd);
             }
         }
 

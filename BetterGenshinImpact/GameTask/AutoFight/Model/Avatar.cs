@@ -817,7 +817,9 @@ public class Avatar
                     Logger.LogInformation("{Name} 释放元素爆发", Name);
                     if (string.Equals(Name, "八重神子", StringComparison.Ordinal))
                     {
-                        // 八重神子 Q 会摧毁场上所有杀生樱并立刻重置全部 3 次 E 充能，清空铺场 CD 以便紧跟重铺
+                        // 八重神子 Q 会摧毁场上所有杀生樱并立刻重置全部 3 次 E 充能，同步清空铺场节流与 CD 记录
+                        ClearMultiChargeThrottle();
+                        ResetSkillCdRecord();
                         ESkillCdTracker.Clear(Name);
                     }
 
@@ -832,6 +834,8 @@ public class Avatar
                         Logger.LogInformation("{Name} 释放元素爆发", Name);
                         if (string.Equals(Name, "八重神子", StringComparison.Ordinal))
                         {
+                            ClearMultiChargeThrottle();
+                            ResetSkillCdRecord();
                             ESkillCdTracker.Clear(Name);
                         }
 
@@ -1119,8 +1123,39 @@ public class Avatar
     /// <c>true</c>（默认）仅原始 E（编号 "01"）就绪才返回 Ready，特殊状态技能（02/03...）视为 Cooldown；
     /// <c>false</c> 时特殊状态技能就绪也返回 Ready，但清零 <see cref="OcrSkillCd"/> 仍只对编号 "01" 生效（特殊状态技能 Ready 不污染原始 E 的 OCR 视角记录）。
     /// </param>
+    /// <summary>
+    /// 多段充能战技一次性铺满后的本场战斗节流截止时间（UTC）；不污染真实 <see cref="OcrSkillCd"/>。
+    /// </summary>
+    internal DateTime MultiChargeThrottleUntil { get; private set; }
+
+    /// <summary>
+    /// 设置多段充能战技在当前战斗内的铺场节流时长（秒）。
+    /// </summary>
+    /// <param name="seconds">节流秒数。</param>
+    internal void SetMultiChargeThrottle(double seconds)
+    {
+        if (seconds > 0)
+        {
+            MultiChargeThrottleUntil = DateTime.UtcNow.AddSeconds(seconds);
+        }
+    }
+
+    /// <summary>
+    /// 清除多段充能战技的本场铺场节流（新战斗开始或 Q 重置 E 充能时调用）。
+    /// </summary>
+    internal void ClearMultiChargeThrottle()
+    {
+        MultiChargeThrottleUntil = default;
+    }
+
     public SkillCdState GetSkillCdState(bool onlyCode01Ready = true)
     {
+        // 本场多段铺场节流优先于视觉分类器与 OCR 记录，避免八重每恢复 1 层充能就抢占整棵行为树
+        if (MultiChargeThrottleUntil > DateTime.UtcNow)
+        {
+            return SkillCdState.Cooldown;
+        }
+
         // 手动配置：直接按上次释放时间 + 手动 CD 判断
         if (ManualSkillCd > 0)
         {

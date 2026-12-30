@@ -123,6 +123,20 @@ public sealed class OneDragonSettingsAndCombatFixTests
     }
 
     [Fact]
+    public void Avatar_MultiChargeThrottle_BlocksGetSkillCdStateAndClearsCleanly()
+    {
+        var avatar = (Avatar)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Avatar));
+        avatar.SetMultiChargeThrottle(11.5);
+
+        // 节流期间必须直接返回 Cooldown（不依赖视觉分类器与截图）
+        Assert.Equal(SkillCdState.Cooldown, avatar.GetSkillCdState());
+        Assert.True(avatar.MultiChargeThrottleUntil > DateTime.UtcNow.AddSeconds(8));
+
+        avatar.ClearMultiChargeThrottle();
+        Assert.Equal(default, avatar.MultiChargeThrottleUntil);
+    }
+
+    [Fact]
     public void ESkillCdTracker_ClearMultiChargeFloors_RestoresRealCooldown()
     {
         ESkillCdTracker.Clear();

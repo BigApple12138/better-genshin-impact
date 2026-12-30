@@ -393,10 +393,9 @@ public partial class AutoPickTrigger : ITaskTrigger
                     return;
                 }
 
-                // 极速拾取前补一次轻量单行识别：拦截拾取动画过渡帧与七天神像/锚点/烹饪等非拾取交互项，
-                // 避免在神像脚下捡完晶蝶后紧接着误按进“神像的恩泽”对话
+                // 极速拾取前补一次轻量单行识别：拦截拾取动画过渡帧、文字尚未淡入清晰的空白帧及七天神像/锚点/烹饪等非拾取交互项
                 var fastText = RecognizeRowText(content.CaptureRectArea, pickRect, scale, Pluggable.Get<IPickTextRecognizer>());
-                if (fastText == null)
+                if (string.IsNullOrWhiteSpace(fastText))
                 {
                     return;
                 }
