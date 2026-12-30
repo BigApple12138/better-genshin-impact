@@ -11,6 +11,8 @@ using BetterGenshinImpact.GameTask.SmartTask.Skills;
 using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.Service.Notification;
 using BetterGenshinImpact.Service.Notification.Model.Enum;
+using BetterGenshinImpact.View.Pages.SoloTaskSettings;
+using BetterGenshinImpact.ViewModel.SoloTaskSettings;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 
@@ -21,6 +23,7 @@ namespace BetterGenshinImpact.GameTask.SmartTask;
 /// 完成后提示运行「领取每日奖励」领奖。服务商、地址与密钥复用“自动连招”的 LLM 配置。
 /// </summary>
 [SoloTaskInfo(TaskId, "智能每日委托", Description = "自动读取冒险之证委托页，由 LLM 稀疏决策与确定性技能工具完成今日 4 条每日委托（需在自动连招卡片配置 LLM）", Group = "日常奖励", Order = 101, OneDragonOrder = 1)]
+[SoloTaskSettingsView(typeof(SmartDailyCommissionSettingsView), typeof(SmartDailyCommissionSettingsViewModel))]
 public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
 {
     /// <summary>

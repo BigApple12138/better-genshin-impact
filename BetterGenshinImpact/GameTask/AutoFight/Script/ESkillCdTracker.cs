@@ -191,4 +191,18 @@ public static class ESkillCdTracker
     {
         EReadyAt.Clear();
     }
+
+    /// <summary>
+    /// 清除指定角色的 E 技能冷却记录（例如八重神子施放 Q 摧毁杀生樱并重置全部 E 充能后）。
+    /// </summary>
+    /// <param name="characterName">角色名。</param>
+    public static void Clear(string characterName)
+    {
+        if (string.IsNullOrEmpty(characterName))
+        {
+            return;
+        }
+
+        EReadyAt.TryRemove(characterName, out _);
+    }
 }

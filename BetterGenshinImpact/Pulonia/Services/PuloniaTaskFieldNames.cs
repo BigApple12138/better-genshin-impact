@@ -37,6 +37,12 @@ public static class PuloniaTaskFieldNames
         { "star", "圣遗物最高星级" }, { "java_script", "分解筛选脚本" }, { "artifact_set_filter", "圣遗物套装筛选" },
         { "max_num_to_check", "最多检查数量" }, { "recognition_failure_policy", "识别失败时的处理方式" },
         { "codes", "兑换码列表" }, { "target_items", "材料目标" }, { "craft_count", "指定合成份数" },
+        { "check_inventory_before_run", "运行前检查晶核库存" },
+        { "target_crystal_core_count", "晶核安全库存下限" },
+        { "max_routes_per_run", "单次最多执行路线数" },
+        { "route_directory", "自定义晶蝶路线目录" },
+        { "prefer_underwater_routes", "优先水下不惊飞路线" },
+        { "enable_fast_pick", "启用安全极速拾取" },
 
         // 1.1 自动秘境的提升指南设置
         { "training_guide_calculate_runs_enabled", "按养成计划计算次数" },

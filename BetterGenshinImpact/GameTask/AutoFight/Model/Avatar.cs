@@ -814,6 +814,13 @@ public class Avatar
                 if (!PartyAvatarSideIndexHelper.HasAnyIndexRect(region))
                 {
                     // 找不到角色编号块意味者技能释放成功
+                    Logger.LogInformation("{Name} 释放元素爆发", Name);
+                    if (string.Equals(Name, "八重神子", StringComparison.Ordinal))
+                    {
+                        // 八重神子 Q 会摧毁场上所有杀生樱并立刻重置全部 3 次 E 充能，清空铺场 CD 以便紧跟重铺
+                        ESkillCdTracker.Clear(Name);
+                    }
+
                     _runtime.Sleep(1500, Ct);
                     return;
                 }
@@ -822,7 +829,12 @@ public class Avatar
                     // 找到编号块判断是否进入了CD，四星角色没有大招动画
                     if (IsBurstReadyByClassify(region) != BurstReadyState.Ready)
                     {
-                        // Logger.LogInformation("释放Q后检查到CD");
+                        Logger.LogInformation("{Name} 释放元素爆发", Name);
+                        if (string.Equals(Name, "八重神子", StringComparison.Ordinal))
+                        {
+                            ESkillCdTracker.Clear(Name);
+                        }
+
                         _runtime.Sleep(1500, Ct);
                         return;
                     }

@@ -767,6 +767,40 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
     /// <summary>
     /// 尝试按委托标题与坐标匹配本地路径并交由原生 <see cref="PathExecutor"/> 执行；未命中或未完成返回 null。
     /// </summary>
+    /// <summary>
+    /// 判断命中的本地委托路径是否缺少起点传送点且距玩家当前位置过远。
+    /// 若首点非 <c>teleport</c> 且玩家位于同图 120 米之外（例如 <c>餐品订单-4.json</c> 差 580m），应跳过路径直接走候选锚点传送。
+    /// </summary>
+    /// <param name="path">匹配到的本地路径任务。</param>
+    /// <param name="playerPos">玩家当前已知坐标。</param>
+    /// <param name="maxWalkStartMeters">允许直接从当前位置步行至首点的最大距离（米）。</param>
+    /// <returns>应跳过该路径并降级传送返回 true。</returns>
+    internal static bool ShouldSkipMatchedPathWithoutTeleport(
+        PathingTask path,
+        MapCoordinate? playerPos,
+        double maxWalkStartMeters = 120)
+    {
+        if (path?.Positions is not { Count: > 0 } || playerPos == null)
+        {
+            return false;
+        }
+
+        if (!string.Equals(playerPos.MapName, nameof(MapTypes.Teyvat), StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var first = path.Positions[0];
+        if (string.Equals(first.Type, "teleport", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var dx = first.X - playerPos.X;
+        var dy = first.Y - playerPos.Y;
+        return Math.Sqrt(dx * dx + dy * dy) > maxWalkStartMeters;
+    }
+
     private static async Task<SmartToolResult?> TryRunMatchedPathAsync(
         GameRuntime runtime,
         AllConfig config,
@@ -813,6 +847,20 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             && !string.Equals(matchedByTitle, initialTrackerText?.Trim(), StringComparison.Ordinal))
         {
             session.ActiveCommissionTitle = matchedByTitle;
+        }
+
+        if (ShouldSkipMatchedPathWithoutTeleport(matchedPath, session.LastPlayerPosition))
+        {
+            var first = matchedPath.Positions[0];
+            session.FailedPathFiles.Add(string.IsNullOrWhiteSpace(matchedPath.FullPath) ? matchedPath.FileName : matchedPath.FullPath);
+            TaskControl.Logger.LogWarning(
+                "智能委托：本地委托路径「{Name}」首点非 teleport 且距当前位置过远（首点 ({Fx:0.#}, {Fy:0.#})，玩家 ({Px:0.#}, {Py:0.#})），跳过路径直接降级候选传送",
+                matchedPath.Info?.Name ?? matchedPath.FileName,
+                first.X,
+                first.Y,
+                session.LastPlayerPosition!.X,
+                session.LastPlayerPosition.Y);
+            return null;
         }
 
         TaskControl.Logger.LogInformation("智能委托：命中本地委托路径脚本「{Name}」，改由原生 PathExecutor 沿路前往",

@@ -1,12 +1,14 @@
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
+using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Helpers;
 using CsTrees;
 using CsTrees.Blackboard;
+using Microsoft.Extensions.Logging;
 using System;
 using System.Linq;
 using System.Threading.Tasks;
@@ -130,7 +132,49 @@ public partial class UseSkillTimes : Behaviour
         }
 
         avatar.UseSkill(hold);
+        if (times > 1)
+        {
+            var currentCd = ESkillCdTracker.GetRemainingCd(avatar.Name);
+            var floorCd = ResolveMultiChargeFloorCdSeconds(avatar.Name, times, currentCd);
+            if (floorCd > currentCd + 0.05)
+            {
+                ESkillCdTracker.Record(avatar.Name, floorCd);
+                Logger.LogDebug("多段战技铺场：{Name}({Times}段) 原始识别 CD={RawCd:0.00}s，已按铺场持续下限调整为 {FloorCd:0.00}s",
+                    avatar.Name, times, currentCd, floorCd);
+            }
+        }
+
         return true;
+    }
+
+    /// <summary>
+    /// 计算多段充能战技一次性铺场后的最小冷却下限（秒）。
+    /// 多段技能打满后，游戏 UI 显示的往往只是下一层充能剩余时间（如八重 0.7~3.8s），
+    /// 若直接按该值放行，Selector 每次恢复 1 层就会抢占切回导致其他队友（如纳西妲长 E）被饿死。
+    /// </summary>
+    /// <param name="avatarName">角色名称。</param>
+    /// <param name="times">本次连放段数。</param>
+    /// <param name="observedCd">刚读取到的剩余冷却秒数。</param>
+    /// <returns>应用下限保护后的冷却秒数。</returns>
+    internal static double ResolveMultiChargeFloorCdSeconds(string avatarName, int times, double observedCd)
+    {
+        if (times <= 1)
+        {
+            return observedCd;
+        }
+
+        if (string.Equals(avatarName, "八重神子", StringComparison.Ordinal) && times >= 3)
+        {
+            // 3 株杀生樱持续 14 秒、3 层回满 12 秒，设为 11.5 秒避免空按顶掉已有杀生樱并饿死队友
+            return Math.Max(observedCd, 11.5);
+        }
+
+        if (times >= 2 && observedCd > 0 && observedCd < 6.0)
+        {
+            return Math.Max(observedCd, 6.0);
+        }
+
+        return observedCd;
     }
 }
 

@@ -13,6 +13,8 @@ using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SoloTask;
+using BetterGenshinImpact.View.Pages.SoloTaskSettings;
+using BetterGenshinImpact.ViewModel.SoloTaskSettings;
 using Microsoft.Extensions.Logging;
 
 namespace BetterGenshinImpact.GameTask.AutoCrystalFly;
@@ -25,6 +27,7 @@ namespace BetterGenshinImpact.GameTask.AutoCrystalFly;
 [SoloTaskInfo(TaskId, "自动采晶蝶",
     Description = "按背包晶核库存智能补采：库存充足自动跳过，不足时自动切防惊飞队伍、启用安全极速拾取并优先执行枫丹水下晶蝶路线",
     Group = "采集与生活", Order = 340, OneDragonOrder = 3)]
+[SoloTaskSettingsView(typeof(AutoCrystalFlySettingsView), typeof(AutoCrystalFlySettingsViewModel))]
 public sealed class AutoCrystalFlyTask : ISoloTask<AutoCrystalFlyParam, NoData>
 {
     /// <summary>

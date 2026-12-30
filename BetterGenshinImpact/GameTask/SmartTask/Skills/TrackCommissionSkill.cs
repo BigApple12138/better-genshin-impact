@@ -95,7 +95,13 @@ public sealed class TrackCommissionSkill : ISmartSkill
                 return new SmartToolResult(false, "failed", $"点击委托行 [{clickedText}] 后未能返回主界面");
             }
 
-            // 5. 读取追踪信息，更新会话中最近追踪的委托名，并自动匹配/加载委托固定池知识库
+            // 5. 切换委托后短暂等待左侧追踪栏刷新并先清理旧导航状态，避免读取到上一条委托的残留距离
+            if (mapTrackResult != BigMapTrackResult.ButtonNotFound)
+            {
+                session.ResetNavigationStateForNewCommission();
+                await runtime.Delay(350, ct);
+            }
+
             string? trackedText;
             using (var mainCapture = runtime.CaptureToRectArea())
             {

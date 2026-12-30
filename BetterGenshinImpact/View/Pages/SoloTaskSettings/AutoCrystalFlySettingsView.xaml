@@ -1,0 +1,130 @@
+<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:i18n="clr-namespace:BetterGenshinImpact.Service.I18n"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             x:Class="BetterGenshinImpact.View.Pages.SoloTaskSettings.AutoCrystalFlySettingsView"
+             ui:Design.Background="{DynamicResource ApplicationBackgroundBrush}"
+             ui:Design.Foreground="{DynamicResource TextFillColorPrimaryBrush}">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="SoloTaskSettingsResources.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </UserControl.Resources>
+    <!-- 自动采晶蝶专属设置卡片：库存门控、路线数、队伍与采集策略。 -->
+    <StackPanel>
+        <ui:CardExpander IsExpanded="True" Style="{StaticResource SoloExpander}">
+            <ui:CardExpander.Header>
+                <StackPanel Margin="0,0,16,0">
+                    <ui:TextBlock FontTypography="Body" Text="{i18n:T 晶核库存门控}" TextWrapping="Wrap" />
+                    <TextBlock Style="{StaticResource SoloDescription}" Text="{i18n:T 运行前检查背包晶核数量，充足时自动跳过本次采集。}" />
+                </StackPanel>
+            </ui:CardExpander.Header>
+            <StackPanel>
+                <Grid Style="{StaticResource SoloRow}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                        <ui:TextBlock FontTypography="Body" Text="{i18n:T 运行前检查晶核库存}" TextWrapping="Wrap" />
+                        <TextBlock Style="{StaticResource SoloDescription}" Text="{i18n:T 关闭后每次都会直接执行采集路线。}" />
+                    </StackPanel>
+                    <ui:ToggleSwitch Grid.Column="1" VerticalAlignment="Center"
+                                     IsChecked="{Binding CheckInventoryBeforeRun, Mode=TwoWay}" />
+                </Grid>
+                <Separator />
+                <Grid Style="{StaticResource SoloRow}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                        <ui:TextBlock FontTypography="Body" Text="{i18n:T 晶核安全库存下限}" TextWrapping="Wrap" />
+                        <TextBlock Style="{StaticResource SoloDescription}" Text="{i18n:T 达到或超过该数量时自动跳过；设为 0 表示每次强制采集。}" />
+                    </StackPanel>
+                    <ui:NumberBox Grid.Column="1" Width="130" Minimum="0" Maximum="9999"
+                                  SpinButtonPlacementMode="Inline"
+                                  ValidationMode="InvalidInputOverwritten"
+                                  Value="{Binding TargetCrystalCoreCount, Mode=TwoWay}" />
+                </Grid>
+            </StackPanel>
+        </ui:CardExpander>
+
+        <ui:CardControl Style="{StaticResource SoloCard}">
+            <ui:CardControl.Header>
+                <StackPanel Margin="0,0,16,0">
+                    <ui:TextBlock FontTypography="Body" Text="{i18n:T 单次最多执行路线数}" TextWrapping="Wrap" />
+                    <TextBlock Style="{StaticResource SoloDescription}" Text="{i18n:T 单次运行最多跑多少条晶蝶路线（1–20）。}" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <ui:NumberBox Width="130" Minimum="1" Maximum="20"
+                          SpinButtonPlacementMode="Inline"
+                          ValidationMode="InvalidInputOverwritten"
+                          Value="{Binding MaxRoutesPerRun, Mode=TwoWay}" />
+        </ui:CardControl>
+
+        <ui:CardControl Style="{StaticResource SoloCard}">
+            <ui:CardControl.Header>
+                <StackPanel Margin="0,0,16,0">
+                    <ui:TextBlock FontTypography="Body" Text="{i18n:T 采集队伍名称}" TextWrapping="Wrap" />
+                    <TextBlock Style="{StaticResource SoloDescription}" Text="{i18n:T 建议配置含早柚或瑶瑶的防惊飞队伍；留空则使用当前队伍。}" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <ui:TextBox Width="210"
+                        Text="{Binding PartyName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                        PlaceholderText="{i18n:T 留空则不切换队伍}" />
+        </ui:CardControl>
+
+        <ui:CardExpander IsExpanded="True" Style="{StaticResource SoloExpander}">
+            <ui:CardExpander.Header>
+                <StackPanel Margin="0,0,16,0">
+                    <ui:TextBlock FontTypography="Body" Text="{i18n:T 采集策略与路线}" TextWrapping="Wrap" />
+                    <TextBlock Style="{StaticResource SoloDescription}" Text="{i18n:T 控制水下路线优先级、极速拾取与自定义路线目录。}" />
+                </StackPanel>
+            </ui:CardExpander.Header>
+            <StackPanel>
+                <Grid Style="{StaticResource SoloRow}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                        <ui:TextBlock FontTypography="Body" Text="{i18n:T 优先水下不惊飞路线}" TextWrapping="Wrap" />
+                        <TextBlock Style="{StaticResource SoloDescription}" Text="{i18n:T 优先执行枫丹水下路线，其次洞穴路线，最后陆地路线。}" />
+                    </StackPanel>
+                    <ui:ToggleSwitch Grid.Column="1" VerticalAlignment="Center"
+                                     IsChecked="{Binding PreferUnderwaterRoutes, Mode=TwoWay}" />
+                </Grid>
+                <Separator />
+                <Grid Style="{StaticResource SoloRow}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                        <ui:TextBlock FontTypography="Body" Text="{i18n:T 启用安全极速拾取}" TextWrapping="Wrap" />
+                        <TextBlock Style="{StaticResource SoloDescription}" Text="{i18n:T 排除聊天气泡和设置图标后直接按拾取键，减少晶蝶惊飞漏抓。}" />
+                    </StackPanel>
+                    <ui:ToggleSwitch Grid.Column="1" VerticalAlignment="Center"
+                                     IsChecked="{Binding EnableFastPick, Mode=TwoWay}" />
+                </Grid>
+                <Separator />
+                <Grid Style="{StaticResource SoloRow}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                        <ui:TextBlock FontTypography="Body" Text="{i18n:T 自定义晶蝶路线目录}" TextWrapping="Wrap" />
+                        <TextBlock Style="{StaticResource SoloDescription}" Text="{i18n:T 留空时自动扫描默认及社区仓库晶蝶目录。}" />
+                    </StackPanel>
+                    <ui:TextBox Grid.Column="1" Width="260"
+                                Text="{Binding RouteDirectory, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                PlaceholderText="{i18n:T 留空使用自动发现目录}" />
+                </Grid>
+            </StackPanel>
+        </ui:CardExpander>
+    </StackPanel>
+</UserControl>

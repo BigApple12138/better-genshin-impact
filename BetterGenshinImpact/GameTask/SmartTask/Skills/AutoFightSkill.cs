@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Simulator.Extensions;
+using BetterGenshinImpact.GameTask.AutoCombo;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboRun;
 using BetterGenshinImpact.GameTask.AutoFight;
@@ -199,13 +200,15 @@ public sealed class AutoFightSkill : ISmartSkill
             // 2. 自动连招会话准备（复用内存 / 加载 User\AutoComboCache / 自动建树，失败降级自动选择）
             var useStrategyName = config.AutoFightConfig.StrategyName;
             var strategyRef = CombatStrategyResolver.Parse(useStrategyName);
+            ComboTreeSession? preparedComboSession = null;
             if (strategyRef.Kind == CombatStrategyKind.Combo)
             {
                 var comboReady = false;
                 try
                 {
                     await AutoComboBuildTask.EnsureComboSessionAsync(runtime, config, TaskControl.Logger, ct);
-                    comboReady = AutoComboRuntime.Session != null;
+                    preparedComboSession = AutoComboRuntime.Session;
+                    comboReady = preparedComboSession != null;
                 }
                 catch (Exception buildEx) when (buildEx is not NormalEndException and not OperationCanceledException)
                 {
@@ -218,6 +221,9 @@ public sealed class AutoFightSkill : ISmartSkill
                     useStrategyName = CombatStrategyResolver.AutoSelectName;
                 }
             }
+
+            // 建树准备（含首次 LLM 建树耗时）不计入本场战斗超时预算，避免建完树一刀未砍直接 timeout
+            totalWatch.Restart();
 
             // 3. 分片监控战斗循环：每片结束后复核追踪器计数与距离，必要时自动贴近残余敌人/哨塔/气球
             var repositionsUsed = 0;
@@ -241,6 +247,22 @@ public sealed class AutoFightSkill : ISmartSkill
                 }
 
                 var beforeSliceTracker = ReadTrackerSafe(runtime, tracker, session);
+                var beforeProgress0 = TrackerReader.ParseProgress(beforeSliceTracker?.Text);
+                var enemyVisibleThisSlice = skipDistanceGate || HasCloseEnemyInFrame(runtime, session);
+                // 进圈无距离且视野内无敌人血条（非护送/气球类挑战）时，先环扫一次确认敌情，避免对空气连放技能与空扫 15 秒拾取
+                if (!enemyVisibleThisSlice
+                    && beforeSliceTracker?.DistanceMeters == null
+                    && !TrackerReader.IsChallengeActive(beforeSliceTracker?.Text))
+                {
+                    await SearchAndAdvanceToEnemyInAreaAsync(runtime, 1, ct).ConfigureAwait(false);
+                    enemyVisibleThisSlice = HasCloseEnemyInFrame(runtime, session);
+                    if (!enemyVisibleThisSlice && (beforeProgress0 == null || beforeProgress0.Value.Current == 0))
+                    {
+                        return new SmartToolResult(false, "incomplete",
+                            $"进入委托圈内环扫未发现可攻击敌人（追踪：{beforeSliceTracker?.Text ?? "无"}），暂不对空气空放技能，请走近目标或切换高处候选传送点");
+                    }
+                }
+
                 // 每片开始前按最新追踪文本重算目标类型与阈值，避免首次漏识别气球后整场沿用普通阈值
                 needsCloseApproach = NeedsMarkerDrivenApproach(beforeSliceTracker, session.ActiveCommissionKnowledge);
                 approachThreshold = needsCloseApproach ? CloseApproachDistanceMeters : DefaultApproachDistanceMeters;
@@ -250,7 +272,15 @@ public sealed class AutoFightSkill : ISmartSkill
                     TrackerReader.IsChallengeActive(beforeSliceTracker?.Text),
                     session.ActiveCommissionKnowledge,
                     beforeSliceTracker?.Text);
-                var param = BuildOverworldFightParam(useStrategyName, config.AutoFightConfig, currentSlice, disableFinishDetect);
+                var allowPostFightPickup = enemyVisibleThisSlice
+                                           || skipDistanceGate
+                                           || (beforeProgress0 is { Current: > 0 });
+                var param = BuildOverworldFightParam(
+                    useStrategyName,
+                    config.AutoFightConfig,
+                    currentSlice,
+                    disableFinishDetect,
+                    allowPostFightPickup);
                 // 持续索敌优先瞄准任务追踪标记方向的目标，避免自动战斗追着路边无关怪物打
                 param.TargetHintProvider = () => ReadTrackerHint(session);
                 param.StrictTargetHint = needsCloseApproach;
@@ -268,7 +298,17 @@ public sealed class AutoFightSkill : ISmartSkill
                 SoloTaskResult<NoData>? result = null;
                 try
                 {
-                    result = await new AutoFightEntryTask(runtime, config).RunAsync(param, sliceCts.Token).ConfigureAwait(false);
+                    if (strategyRef.Kind == CombatStrategyKind.Combo && preparedComboSession != null)
+                    {
+                        // 复用已准备好的连招会话，避免每片战斗重复 3 次队伍识别
+                        result = await new AutoComboRunTask(runtime, config, preparedComboSession)
+                            .RunAsync(param, sliceCts.Token).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        result = await new AutoFightEntryTask(runtime, config)
+                            .RunAsync(param, sliceCts.Token).ConfigureAwait(false);
+                    }
                 }
                 catch (SoloTaskAbortException e)
                 {
@@ -734,13 +774,14 @@ public sealed class AutoFightSkill : ISmartSkill
         string strategyName,
         AutoFightConfig baseConfig,
         int sliceSeconds,
-        bool disableFinishDetect = false)
+        bool disableFinishDetect = false,
+        bool allowPostFightPickup = true)
     {
         var param = new AutoFightParam(strategyName, baseConfig);
         var configuredTimeout = param.Timeout > 0 ? param.Timeout : sliceSeconds;
         param.Timeout = Math.Min(configuredTimeout, sliceSeconds);
         param.FightFinishDetectEnabled = !disableFinishDetect;
-        param.PickDropsAfterFightEnabled = baseConfig.PickDropsAfterFightEnabled;
+        param.PickDropsAfterFightEnabled = allowPostFightPickup && baseConfig.PickDropsAfterFightEnabled;
         param.EnableCombatTargeting = true;
         param.FinishDetectConfig.RotateFindEnemyEnabled = true;
         // 开战初期敌人可能尚未进入战斗，编队界面可以正常打开，不能据此直接判定战斗结束

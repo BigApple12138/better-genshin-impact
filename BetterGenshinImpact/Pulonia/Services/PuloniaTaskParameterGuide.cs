@@ -94,6 +94,12 @@ public static class PuloniaTaskParameterGuide
         // 移涌活动秘境的来源说明随单选项变化，见 PuloniaOneDragonParameterFieldViewModel.DomainSourceDescription
         "material_overflow_domain_name" => "盛材移涌期间用原粹领取当天的双倍。",
         "blessing_overflow_domain_name" => "祝圣移涌期间用原粹领取当天的双倍。",
+        "check_inventory_before_run" => "运行前先检查背包「晶核」数量，达到安全下限则自动跳过采集。",
+        "target_crystal_core_count" => "背包晶核达到或超过该数量时跳过本次采集；设为 0 表示每次强制采集。",
+        "max_routes_per_run" => "单次执行最多跑的晶蝶路线数（1–20）。",
+        "route_directory" => "自定义晶蝶路线目录；留空时自动扫描默认及社区仓库晶蝶目录。",
+        "prefer_underwater_routes" => "优先执行枫丹水下不惊飞路线，提高单次采集成功率。",
+        "enable_fast_pick" => "采集期间排除聊天气泡和设置图标后跳过 OCR 直接按拾取键，减少晶蝶飞走漏抓。",
         _ => null
     };
 }
