@@ -17,9 +17,9 @@ namespace BetterGenshinImpact.GameTask.SmartTask;
 public sealed class SmartLlmSession : IDisposable
 {
     /// <summary>
-    /// 日志中原始回复的最大保留长度。
+    /// 日志中原始回复的最大保留长度（容纳前置 thought 与 task_type，避免截断 tool/args）。
     /// </summary>
-    private const int MaxLoggedReplyLength = 500;
+    private const int MaxLoggedReplyLength = 1000;
 
     /// <summary>
     /// 默认保留的最大历史对话轮数（每轮含 1 条 User 与 1 条 Assistant，共 2 条消息）。

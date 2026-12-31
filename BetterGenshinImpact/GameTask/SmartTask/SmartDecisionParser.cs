@@ -160,6 +160,14 @@ public static class SmartDecisionParser
         @"""reason""\s*:\s*""(?<reason>(?:\\.|[^""\\])*)""",
         RegexOptions.Compiled);
 
+    private static readonly Regex TaskTypeFieldPattern = new(
+        @"""task_type""\s*:\s*""(?<task_type>[A-Za-z0-9_\-]+)""",
+        RegexOptions.Compiled);
+
+    private static readonly Regex ThoughtFieldPattern = new(
+        @"""thought""\s*:\s*""(?<thought>(?:\\.|[^""\\])*)",
+        RegexOptions.Compiled);
+
     private static SmartDecision? TrySalvageToolCall(string reply, IReadOnlySet<string> allowedTools)
     {
         var allTools = ToolFieldPattern.Matches(reply);
@@ -216,6 +224,10 @@ public static class SmartDecisionParser
                 }
             }
 
+            var prefixStart = i > 0 ? allTools[i - 1].Index + allTools[i - 1].Length : 0;
+            prefixStart = Math.Max(prefixStart, Math.Max(0, match.Index - 1000));
+            var prefix = match.Index > prefixStart ? reply[prefixStart..match.Index] : string.Empty;
+
             var reason = "salvage_fallback";
             var reasonMatch = ReasonFieldPattern.Match(slice);
             if (reasonMatch.Success)
@@ -229,6 +241,19 @@ public static class SmartDecisionParser
                 ["args"] = args,
                 ["reason"] = reason
             };
+
+            var taskTypeMatches = TaskTypeFieldPattern.Matches(prefix);
+            if (taskTypeMatches.Count > 0)
+            {
+                candidate["task_type"] = taskTypeMatches[^1].Groups["task_type"].Value;
+            }
+
+            var thoughtMatches = ThoughtFieldPattern.Matches(prefix);
+            if (thoughtMatches.Count > 0)
+            {
+                candidate["thought"] = thoughtMatches[^1].Groups["thought"].Value;
+            }
+
             if (TryBuildDecision(candidate, allowedTools, out var decision))
             {
                 return decision;

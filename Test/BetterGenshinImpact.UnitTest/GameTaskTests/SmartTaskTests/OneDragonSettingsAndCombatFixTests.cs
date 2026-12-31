@@ -598,4 +598,47 @@ public sealed class OneDragonSettingsAndCombatFixTests
         Assert.Equal("先观察到塔顶有弓箭手", SmartLlmSession.ExtractReasoningText(response));
         Assert.Equal(string.Empty, SmartLlmSession.ExtractReasoningText(null));
     }
+
+    [Fact]
+    public void SmartDecisionParser_SalvageRecoversTaskTypeAndThought_WhenJsonBrokenByUnescapedQuote()
+    {
+        var allowed = new HashSet<string>(StringComparer.Ordinal) { "auto_fight" };
+        var brokenReply = """{"thought":"画面看到"烽火台"高台有弓箭手","task_type":"combat_high_ground","tool":"auto_fight","args":{"seconds":20,"elevated_target":true},"reason":"原地清怪"}""";
+
+        var parsed = SmartDecisionParser.Parse(brokenReply, allowed);
+        Assert.NotNull(parsed);
+        Assert.Equal("auto_fight", parsed!.Tool);
+        Assert.Equal("combat_high_ground", parsed.TaskType);
+        Assert.False(string.IsNullOrWhiteSpace(parsed.Thought));
+        Assert.True(parsed.Args.Value<bool>("elevated_target"));
+    }
+
+    [Fact]
+    public async Task GameObserver_AcceptOrRejectPlayerPosition_IsThreadSafeUnderConcurrentUpdates()
+    {
+        var session = new SmartSkillSession();
+        var baseTime = DateTimeOffset.UtcNow;
+        var tasks = Enumerable.Range(0, 8).Select(worker => Task.Run(() =>
+        {
+            for (var i = 0; i < 200; i++)
+            {
+                var now = baseTime.AddMilliseconds(i * 10);
+                if (i % 25 == 0)
+                {
+                    session.ClearPlayerPositionState();
+                }
+                else if (i % 33 == 0)
+                {
+                    session.MarkTeleportSucceeded(now);
+                }
+
+                var coord = (worker % 2 == 0)
+                    ? new MapCoordinate(-1840 + i * 0.1, 2875 + i * 0.1, "Teyvat")
+                    : new MapCoordinate(4860 + i * 0.1, 9620 + i * 0.1, "Teyvat");
+                _ = GameObserver.AcceptOrRejectPlayerPosition(session, coord, now);
+            }
+        })).ToArray();
+
+        await Task.WhenAll(tasks);
+    }
 }

@@ -142,9 +142,7 @@ public sealed class GameObserver
 
             if (fogBlocked)
             {
-                session.LastPlayerPosition = null;
-                session.LastPlayerPositionUpdatedUtc = null;
-                session.PendingJumpPosition = null;
+                session.ClearPlayerPositionState();
                 session.PerceptionBus?.ResetPlayerPosition();
             }
 
@@ -441,40 +439,43 @@ public sealed class GameObserver
             return null;
         }
 
-        var prev = session.LastPlayerPosition;
-        var prevUpdated = session.LastPlayerPositionUpdatedUtc;
-        var recentTp = session.LastTeleportSucceededUtc is { } tpTime && (nowUtc - tpTime).TotalSeconds <= 15;
-        if (prev != null
-            && prevUpdated is { } lastTime
-            && (nowUtc - lastTime).TotalSeconds <= 12
-            && !recentTp
-            && string.Equals(prev.MapName, candidate.MapName, StringComparison.OrdinalIgnoreCase))
+        lock (session.PositionLock)
         {
-            var jumpDist = Math.Sqrt((candidate.X - prev.X) * (candidate.X - prev.X)
-                                     + (candidate.Y - prev.Y) * (candidate.Y - prev.Y));
-            if (jumpDist > 1200.0)
+            var prev = session.LastPlayerPosition;
+            var prevUpdated = session.LastPlayerPositionUpdatedUtc;
+            var recentTp = session.LastTeleportSucceededUtc is { } tpTime && (nowUtc - tpTime).TotalSeconds <= 15;
+            if (prev != null
+                && prevUpdated is { } lastTime
+                && (nowUtc - lastTime).TotalSeconds <= 12
+                && !recentTp
+                && string.Equals(prev.MapName, candidate.MapName, StringComparison.OrdinalIgnoreCase))
             {
-                var pending = session.PendingJumpPosition;
-                if (pending != null
-                    && string.Equals(pending.MapName, candidate.MapName, StringComparison.OrdinalIgnoreCase)
-                    && Math.Sqrt((candidate.X - pending.X) * (candidate.X - pending.X)
-                                 + (candidate.Y - pending.Y) * (candidate.Y - pending.Y)) <= 120.0)
+                var jumpDist = Math.Sqrt((candidate.X - prev.X) * (candidate.X - prev.X)
+                                         + (candidate.Y - prev.Y) * (candidate.Y - prev.Y));
+                if (jumpDist > 1200.0)
                 {
-                    session.PendingJumpPosition = null;
-                    session.LastPlayerPosition = candidate;
-                    session.LastPlayerPositionUpdatedUtc = nowUtc;
-                    return candidate;
+                    var pending = session.PendingJumpPosition;
+                    if (pending != null
+                        && string.Equals(pending.MapName, candidate.MapName, StringComparison.OrdinalIgnoreCase)
+                        && Math.Sqrt((candidate.X - pending.X) * (candidate.X - pending.X)
+                                     + (candidate.Y - pending.Y) * (candidate.Y - pending.Y)) <= 120.0)
+                    {
+                        session.PendingJumpPosition = null;
+                        session.LastPlayerPosition = candidate;
+                        session.LastPlayerPositionUpdatedUtc = nowUtc;
+                        return candidate;
+                    }
+
+                    session.PendingJumpPosition = candidate;
+                    return null;
                 }
-
-                session.PendingJumpPosition = candidate;
-                return null;
             }
-        }
 
-        session.PendingJumpPosition = null;
-        session.LastPlayerPosition = candidate;
-        session.LastPlayerPositionUpdatedUtc = nowUtc;
-        return candidate;
+            session.PendingJumpPosition = null;
+            session.LastPlayerPosition = candidate;
+            session.LastPlayerPositionUpdatedUtc = nowUtc;
+            return candidate;
+        }
     }
 
     internal static bool IsDarkFeaturelessMiniMap(Mat minimapBgr)

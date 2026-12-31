@@ -671,11 +671,6 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
     }
 
     /// <summary>
-    /// 按候选顺序执行传送；遇未激活锚点（<see cref="TpPointNotActivate"/>）立即拉黑并顺延下一候选，
-    /// 遇其它非取消异常（如 <see cref="TpTask"/> 重试退化出的 <see cref="InvalidOperationException"/> 或超时）仅本次跳过并顺延，
-    /// 同时受总时间预算约束防止单步长时间阻塞。
-    /// </summary>
-    /// <summary>
     /// 批量将同一未解锁/切换失败大区的所有候选传送点标记为不可用，避免连续撞击同大区其余锚点浪费数十秒。
     /// </summary>
     internal static int MarkCountryCandidatesFailed(
@@ -708,6 +703,11 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         return marked;
     }
 
+    /// <summary>
+    /// 按候选顺序执行传送；遇未激活锚点（<see cref="TpPointNotActivate"/>）立即拉黑并顺延下一候选，
+    /// 遇其它非取消异常（如 <see cref="TpTask"/> 重试退化出的 <see cref="InvalidOperationException"/> 或超时）仅本次跳过并顺延，
+    /// 同时受总时间预算约束防止单步长时间阻塞。
+    /// </summary>
     private static async Task<(TeleportCandidateSummary? Succeeded, int UnactivatedCount, int OtherErrorCount, int RemainingUntried)> TryTeleportCandidatesAsync(
         TpTask tpTask,
         SmartSkillSession session,
@@ -749,7 +749,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                     candidate.Index, candidate.Name, candidate.X, candidate.Y, mapName);
                 await tpTask.Tp(candidate.X, candidate.Y, mapName).ConfigureAwait(false);
                 session.LastTeleportId = candidate.Id;
-                session.LastTeleportSucceededUtc = DateTimeOffset.UtcNow;
+                session.MarkTeleportSucceeded(DateTimeOffset.UtcNow);
                 return (candidate, unactivatedCount, otherErrorCount, Math.Max(0, totalAvailable - triedCount));
             }
             catch (TpPointNotActivate ex)
@@ -833,14 +833,6 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
     /// 尝试按委托标题与坐标匹配本地路径并交由原生 <see cref="PathExecutor"/> 执行；未命中或未完成返回 null。
     /// </summary>
     /// <summary>
-    /// 判断命中的本地委托路径是否缺少起点传送点且距玩家当前位置过远。
-    /// 若首点非 <c>teleport</c> 且玩家位于同图 120 米之外（例如 <c>餐品订单-4.json</c> 差 580m），应跳过路径直接走候选锚点传送。
-    /// </summary>
-    /// <param name="path">匹配到的本地路径任务。</param>
-    /// <param name="playerPos">玩家当前已知坐标。</param>
-    /// <param name="maxWalkStartMeters">允许直接从当前位置步行至首点的最大距离（米）。</param>
-    /// <returns>应跳过该路径并降级传送返回 true。</returns>
-    /// <summary>
     /// 判断自动兜底传送是否会把已靠近目标的玩家反而传回远处锚点。
     /// 仅在 <paramref name="candidateIndex"/> 为自动选择（&lt; 0）且不在水中时拦截；游泳溺水或显式指定候选索引仍放行。
     /// </summary>
@@ -860,6 +852,14 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                && bestAnchorDistanceMeters > initialDistance.Value + 80;
     }
 
+    /// <summary>
+    /// 判断命中的本地委托路径是否缺少起点传送点且距玩家当前位置过远。
+    /// 若首点非 <c>teleport</c> 且玩家位于同图 120 米之外（例如 <c>餐品订单-4.json</c> 差 580m），应跳过路径直接走候选锚点传送。
+    /// </summary>
+    /// <param name="path">匹配到的本地路径任务。</param>
+    /// <param name="playerPos">玩家当前已知坐标。</param>
+    /// <param name="maxWalkStartMeters">允许直接从当前位置步行至首点的最大距离（米）。</param>
+    /// <returns>应跳过该路径并降级传送返回 true。</returns>
     internal static bool ShouldSkipMatchedPathWithoutTeleport(
         PathingTask path,
         MapCoordinate? playerPos,
@@ -983,7 +983,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 {
                     var completedKey = string.IsNullOrWhiteSpace(matchedPath.FullPath) ? matchedPath.FileName : matchedPath.FullPath;
                     session.CompletedPathFiles.Add(completedKey);
-                    session.LastTeleportSucceededUtc = DateTimeOffset.UtcNow;
+                    session.MarkTeleportSucceeded(DateTimeOffset.UtcNow);
                     if (session.ObjectiveWorldPosition == null)
                     {
                         var endWp = matchedPath.Positions.LastOrDefault(p =>

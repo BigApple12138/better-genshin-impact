@@ -321,10 +321,11 @@ public sealed class AutoFightSkill : ISmartSkill
                 var currentSlice = usedBlindAreaProbe
                     ? Math.Min(elevatedTarget ? 14 : 12, remainingSeconds)
                     : Math.Min(sliceSeconds, remainingSeconds);
-                var disableFinishDetect = ShouldDisableFinishDetect(
-                    TrackerReader.IsChallengeActive(beforeSliceTracker?.Text),
-                    session.ActiveCommissionKnowledge,
-                    beforeSliceTracker?.Text);
+                var disableFinishDetect = usedBlindAreaProbe
+                                          || ShouldDisableFinishDetect(
+                                              TrackerReader.IsChallengeActive(beforeSliceTracker?.Text),
+                                              session.ActiveCommissionKnowledge,
+                                              beforeSliceTracker?.Text);
                 var allowPostFightPickup = !usedBlindAreaProbe
                                            && (enemyVisibleThisSlice
                                                || skipDistanceGate
@@ -514,6 +515,13 @@ public sealed class AutoFightSkill : ISmartSkill
                     }
 
                     continue;
+                }
+
+                // 高台/海崖单次脱手试探本身已限制在 12~14s，无进展时立即交回 LLM 重新观察，不在同一次调用里连烧 2 轮额度
+                if (usedBlindAreaProbe && elevatedTarget && noProgressThisSlice)
+                {
+                    return new SmartToolResult(false, "incomplete",
+                        $"已原地执行高台/海崖脱手技能试探（第 {session.BlindProbeFightCount}/2 轮），追踪暂无变化，请结合画面确认是否需要更换位置或跳过");
                 }
 
                 // 3.2 实时跟进左侧追踪栏进度：战斗内部判“结束/超时”不代表任务完成，

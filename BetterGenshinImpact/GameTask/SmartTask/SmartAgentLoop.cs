@@ -672,6 +672,18 @@ public sealed class SmartAgentLoop
                     stuckCommissions.Add(stuckKey);
                     onCommissionStuck?.Invoke(candidateStuckName!);
                 }
+                if (observation.ActiveCommission?.Aliases is { Length: > 0 } aliases)
+                {
+                    foreach (var alias in aliases)
+                    {
+                        var aliasKey = SmartSkillSession.NormalizeCommissionName(alias);
+                        if (!string.IsNullOrEmpty(aliasKey))
+                        {
+                            stuckCommissions.Add(aliasKey);
+                            onCommissionStuck?.Invoke(alias);
+                        }
+                    }
+                }
 
                 forceSwitchCommission = true;
                 futileCombatWalk = 0;

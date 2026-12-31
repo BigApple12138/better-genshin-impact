@@ -47,9 +47,9 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
     public const int DefaultMaxLlmCalls = 80;
 
     /// <summary>
-    /// 日志中模型原始回复（或请求错误说明）的最大保留长度。
+    /// 日志中模型原始回复（或请求错误说明）的最大保留长度（容纳前置 thought 与 task_type，避免截断 tool/args）。
     /// </summary>
-    private const int MaxLoggedReplyLength = 500;
+    private const int MaxLoggedReplyLength = 1000;
 
     /// <summary>
     /// 观察快照中保留的最近动作摘要最大条数，避免上下文 JSON 随步骤无限增长。

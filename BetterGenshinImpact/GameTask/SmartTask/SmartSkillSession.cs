@@ -107,6 +107,36 @@ public sealed class SmartSkillSession
     public int BlindProbeFightCount { get; set; }
 
     /// <summary>
+    /// 同步读写玩家位置、时间戳与待确认跳变状态的锁对象（主线程与后台感知总线并发访问）。
+    /// </summary>
+    internal object PositionLock { get; } = new();
+
+    /// <summary>
+    /// 原子清空玩家世界坐标及跳变防抖状态（黑雾/无特征帧时调用）。
+    /// </summary>
+    internal void ClearPlayerPositionState()
+    {
+        lock (PositionLock)
+        {
+            LastPlayerPosition = null;
+            LastPlayerPositionUpdatedUtc = null;
+            PendingJumpPosition = null;
+        }
+    }
+
+    /// <summary>
+    /// 原子记录传送或路径成功时间戳，开启短暂的位置跳变校验豁免窗口。
+    /// </summary>
+    internal void MarkTeleportSucceeded(DateTimeOffset nowUtc)
+    {
+        lock (PositionLock)
+        {
+            LastTeleportSucceededUtc = nowUtc;
+            PendingJumpPosition = null;
+        }
+    }
+
+    /// <summary>
     /// 最近一次被接纳的玩家世界坐标时间戳（UTC），用于过滤单帧不可能跳变。
     /// </summary>
     internal DateTimeOffset? LastPlayerPositionUpdatedUtc { get; set; }
@@ -189,7 +219,10 @@ public sealed class SmartSkillSession
         BlindProbeFightAttemptedKey = null;
         BlindProbeFightCount = 0;
         LlmAssessedTaskType = null;
-        PendingJumpPosition = null;
+        lock (PositionLock)
+        {
+            PendingJumpPosition = null;
+        }
         LastTeleportId = null;
     }
 

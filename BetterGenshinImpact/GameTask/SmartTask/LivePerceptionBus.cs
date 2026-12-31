@@ -343,9 +343,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                     MapCoordinate? playerCoord = null;
                     if (fogBlocked)
                     {
-                        _session.LastPlayerPosition = null;
-                        _session.LastPlayerPositionUpdatedUtc = null;
-                        _session.PendingJumpPosition = null;
+                        _session.ClearPlayerPositionState();
                         ResetPlayerPosition();
                         if (!_wasFogSuppressed)
                         {
@@ -359,9 +357,7 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                         if (singleFrameFog)
                         {
                             fogBlocked = true;
-                            _session.LastPlayerPosition = null;
-                            _session.LastPlayerPositionUpdatedUtc = null;
-                            _session.PendingJumpPosition = null;
+                            _session.ClearPlayerPositionState();
                             ResetPlayerPosition();
                         }
                         else if (playerCoord != null)
