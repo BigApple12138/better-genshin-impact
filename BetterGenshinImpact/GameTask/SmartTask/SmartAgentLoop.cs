@@ -961,6 +961,10 @@ public sealed class SmartAgentLoop
     {
         var argsText = decision.Args.Count == 0 ? "{}" : decision.Args.ToString(Formatting.None);
         var text = $"{decision.Tool}({argsText})：{decision.Reason}";
+        if (!string.IsNullOrWhiteSpace(decision.TaskType))
+        {
+            text = $"{text} [type={decision.TaskType}]";
+        }
         return string.IsNullOrEmpty(tag) ? text : $"{text} {tag}";
     }
 

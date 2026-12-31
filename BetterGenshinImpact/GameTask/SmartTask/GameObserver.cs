@@ -179,6 +179,7 @@ public sealed class GameObserver
         {
             observation.StuckCommissions = [.. session.StuckCommissionNames];
         }
+        observation.LlmAssessedTaskType = session.LlmAssessedTaskType;
         if (session.CandidateTeleports.Count > 0)
         {
             observation.NearbyTeleports = [.. session.CandidateTeleports];

@@ -90,6 +90,8 @@ public sealed class AutoFightSkill : ISmartSkill
 
         var totalSeconds = SmartArgumentReader.Int(args, "seconds", MinSeconds, MaxSeconds, DefaultSeconds);
         var ignoreDistanceGate = SmartArgumentReader.Bool(args, "ignore_distance_gate", false);
+        var elevatedTarget = SmartArgumentReader.Bool(args, "elevated_target", false)
+                             || IsElevatedLlmTaskType(session.LlmAssessedTaskType);
         var tracker = new TrackerReader();
         // 贴近耗时计入本次 auto_fight 总预算，避免 3 次贴近把总时长拉长十几秒
         var totalWatch = Stopwatch.StartNew();
@@ -262,41 +264,62 @@ public sealed class AutoFightSkill : ISmartSkill
                     && beforeSliceTracker?.DistanceMeters == null
                     && !TrackerReader.IsChallengeActive(beforeSliceTracker?.Text))
                 {
-                    await SearchAndAdvanceToEnemyInAreaAsync(runtime, 1, ct).ConfigureAwait(false);
-                    await Task.Delay(250, ct).ConfigureAwait(false);
-                    enemyVisibleThisSlice = HasCloseEnemyInFrame(runtime, session);
-                    if (!enemyVisibleThisSlice)
+                    if (elevatedTarget)
                     {
-                        await SearchAndAdvanceToEnemyInAreaAsync(runtime, 2, ct).ConfigureAwait(false);
-                        await Task.Delay(250, ct).ConfigureAwait(false);
-                        enemyVisibleThisSlice = HasCloseEnemyInFrame(runtime, session);
-                    }
-
-                    if (!enemyVisibleThisSlice && (beforeProgress0 == null || beforeProgress0.Value.Current == 0))
-                    {
-                        var probeKey = SmartSkillSession.NormalizeCommissionName(session.ActiveCommissionTitle);
-                        if (string.IsNullOrEmpty(probeKey))
+                        // LLM 已定性为海崖/烽火台/高台目标：彻底跳过盲目转向冲刺，避免冲下悬崖落海
+                        if (session.BlindProbeFightCount < 2)
                         {
-                            probeKey = SmartSkillSession.NormalizeCommissionName(
-                                SmartAgentLoop.NormalizeTrackerObjective(beforeSliceTracker?.Text));
-                        }
-
-                        if (ShouldAllowBlindAreaProbeFight(beforeSliceTracker, probeKey, session.BlindProbeFightAttemptedKey))
-                        {
-                            session.BlindProbeFightAttemptedKey = probeKey;
+                            session.BlindProbeFightCount++;
                             usedBlindAreaProbe = true;
-                            TaskControl.Logger.LogInformation("智能委托：圈内未见水平血条，放行 1 轮 12s 脱手技能试探（应对高台/烽火台残余怪）");
+                            TaskControl.Logger.LogInformation(
+                                "智能委托：已判定高台/海崖目标（elevated_target=true），跳过盲目冲刺并原地执行 14s 脱手技能清剿（第 {Round}/2 轮）",
+                                session.BlindProbeFightCount);
                         }
                         else
                         {
                             return new SmartToolResult(false, "incomplete",
-                                $"进入委托圈内两次环扫逼近仍未发现可攻击敌人（追踪：{beforeSliceTracker?.Text ?? "无"}），暂不对空气空放技能，请走近目标或切换高处候选传送点");
+                                $"高台/海崖目标原地脱手技能试探已执行 {session.BlindProbeFightCount} 轮仍无水平血条进展（追踪：{beforeSliceTracker?.Text ?? "无"}），请更换角度或跳过");
+                        }
+                    }
+                    else
+                    {
+                        await SearchAndAdvanceToEnemyInAreaAsync(runtime, 1, ct).ConfigureAwait(false);
+                        await Task.Delay(250, ct).ConfigureAwait(false);
+                        enemyVisibleThisSlice = HasCloseEnemyInFrame(runtime, session);
+                        if (!enemyVisibleThisSlice)
+                        {
+                            await SearchAndAdvanceToEnemyInAreaAsync(runtime, 2, ct).ConfigureAwait(false);
+                            await Task.Delay(250, ct).ConfigureAwait(false);
+                            enemyVisibleThisSlice = HasCloseEnemyInFrame(runtime, session);
+                        }
+
+                        if (!enemyVisibleThisSlice && (beforeProgress0 == null || beforeProgress0.Value.Current == 0))
+                        {
+                            var probeKey = SmartSkillSession.NormalizeCommissionName(session.ActiveCommissionTitle);
+                            if (string.IsNullOrEmpty(probeKey))
+                            {
+                                probeKey = SmartSkillSession.NormalizeCommissionName(
+                                    SmartAgentLoop.NormalizeTrackerObjective(beforeSliceTracker?.Text));
+                            }
+
+                            if (ShouldAllowBlindAreaProbeFight(beforeSliceTracker, probeKey, session.BlindProbeFightAttemptedKey))
+                            {
+                                session.BlindProbeFightAttemptedKey = probeKey;
+                                session.BlindProbeFightCount++;
+                                usedBlindAreaProbe = true;
+                                TaskControl.Logger.LogInformation("智能委托：圈内未见水平血条，放行 1 轮 12s 脱手技能试探（应对高台/烽火台残余怪）");
+                            }
+                            else
+                            {
+                                return new SmartToolResult(false, "incomplete",
+                                    $"进入委托圈内两次环扫逼近仍未发现可攻击敌人（追踪：{beforeSliceTracker?.Text ?? "无"}），暂不对空气空放技能，请走近目标或切换高处候选传送点");
+                            }
                         }
                     }
                 }
 
                 var currentSlice = usedBlindAreaProbe
-                    ? Math.Min(12, remainingSeconds)
+                    ? Math.Min(elevatedTarget ? 14 : 12, remainingSeconds)
                     : Math.Min(sliceSeconds, remainingSeconds);
                 var disableFinishDetect = ShouldDisableFinishDetect(
                     TrackerReader.IsChallengeActive(beforeSliceTracker?.Text),
@@ -509,7 +532,8 @@ public sealed class AutoFightSkill : ISmartSkill
                     if (stalledSlices < MaxStalledSlices && leftSeconds >= MinSliceRemainingSeconds)
                     {
                         // 圈内无紫标距离时：只要本片击杀数停滞，或战斗内部提前脱战退出（说明脚边已无怪），立刻环扫血条并冲刺逼近残余敌人
-                        if (afterSliceTracker?.DistanceMeters == null && (stalledSlices > 0 || !sliceTimedOut))
+                        // 高台/海崖目标跳过盲冲跟进，防止二次冲下悬崖落海
+                        if (!elevatedTarget && afterSliceTracker?.DistanceMeters == null && (stalledSlices > 0 || !sliceTimedOut))
                         {
                             await SearchAndAdvanceToEnemyInAreaAsync(runtime, Math.Max(1, stalledSlices), ct).ConfigureAwait(false);
                         }
@@ -887,13 +911,60 @@ public sealed class AutoFightSkill : ISmartSkill
             TaskControl.Logger.LogInformation("智能委托：圈内环扫未见血条，转向冲刺探索营地残余敌人（第 {Attempt} 次）", attempt);
         }
 
-        // 4. 冲刺前进贴近目标（确保 finally 必然抬键）
+        // 4. 冲刺前进贴近目标（150ms 切片实时监测水面/悬崖/离地，确保 finally 必然抬键）
         var sprintMs = foundEnemy ? 1600 : 2200;
+        const int sliceMs = 150;
+
+        bool CheckHazardOrEnemy(out bool sawEnemy)
+        {
+            sawEnemy = false;
+            using var cap = runtime.CaptureToRectArea();
+            var isMainUi = GameObserver.IsPlayableMainUi(cap);
+            var motion = isMainUi ? Bv.GetMotionStatus(cap) : MotionStatus.Normal;
+            var (waterAhead, voidAhead) = isMainUi
+                ? LocomotionSafetyGate.ProbeForward(cap.SrcMat)
+                : (false, false);
+            if (ShouldAbortAreaAdvanceSprint(isMainUi, motion, waterAhead, voidAhead))
+            {
+                TaskControl.Logger.LogInformation(
+                    "智能委托：圈内索敌冲刺前方检测到水面/悬崖或状态变化（主界面={MainUi}，运动={Motion}，水={Water}，悬崖={Void}），立即停步防坠落",
+                    isMainUi, motion, waterAhead, voidAhead);
+                return true;
+            }
+
+            if (!foundEnemy)
+            {
+                var bars = AvatarRecognition.FindBloodBars(runtime, cap)
+                    .Where(b => b.x > (int)(200 * assetScale))
+                    .ToList();
+                sawEnemy = bars.Count > 0;
+            }
+
+            return false;
+        }
+
+        if (CheckHazardOrEnemy(out _))
+        {
+            return;
+        }
+
         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
         InputHub.Foreground.SimulateAction(GIActions.SprintKeyboard, KeyType.KeyDown);
         try
         {
-            await runtime.Delay(sprintMs, ct).ConfigureAwait(false);
+            var elapsed = 0;
+            while (elapsed < sprintMs)
+            {
+                ct.ThrowIfCancellationRequested();
+                var wait = Math.Min(sliceMs, sprintMs - elapsed);
+                await runtime.Delay(wait, ct).ConfigureAwait(false);
+                elapsed += wait;
+
+                if (CheckHazardOrEnemy(out var sawEnemy) || sawEnemy)
+                {
+                    break;
+                }
+            }
         }
         finally
         {
@@ -957,6 +1028,34 @@ public sealed class AutoFightSkill : ISmartSkill
         return tracker != null
                && TrackerReader.IsChallengeActive(tracker.Text)
                && tracker.MarkerXNormalized != null;
+    }
+
+    /// <summary>
+    /// 判断 LLM 判定的精细任务类型是否属于海崖/烽火台/高台目标（应跳过圈内盲冲直接原地放脱手技能）。
+    /// </summary>
+    internal static bool IsElevatedLlmTaskType(string? taskType)
+    {
+        if (string.IsNullOrWhiteSpace(taskType))
+        {
+            return false;
+        }
+
+        var norm = taskType.Trim();
+        return string.Equals(norm, "combat_high_ground", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(norm, "high_ground", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(norm, "elevated", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 判断圈内索敌冲刺期间是否应立即停步（离开主界面、飞行/攀爬离地、或前方检测到水面/悬崖）。
+    /// </summary>
+    internal static bool ShouldAbortAreaAdvanceSprint(
+        bool isMainUi,
+        MotionStatus motion,
+        bool waterAhead,
+        bool voidAhead)
+    {
+        return !isMainUi || motion != MotionStatus.Normal || waterAhead || voidAhead;
     }
 
     private static readonly string[] BlindProbeKeywords =

@@ -339,8 +339,16 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
                     return new SmartToolResult(false, "unknown_tool", $"未注册的工具：{decision.Tool}");
                 }
 
-                // 调用工具前写入最近工具名，供下一步观察快照的 LastTool 使用
+                // 调用工具前写入最近工具名与 LLM 定性的任务类型，供后续技能与观察快照使用
                 session.LastTool = decision.Tool;
+                if (!string.IsNullOrWhiteSpace(decision.TaskType))
+                {
+                    session.LlmAssessedTaskType = decision.TaskType;
+                }
+                if (!string.IsNullOrWhiteSpace(decision.Thought))
+                {
+                    TaskControl.Logger.LogDebug("智能委托思考[{Type}]：{Thought}", decision.TaskType ?? "-", decision.Thought);
+                }
 
                 // 除纯等待与联网攻略外，其余技能都会向游戏发送输入；先确认游戏窗口在前台，避免失焦时把按键/点击发到其他程序
                 var requiresGameInput = decision.Tool is not ("wait" or "fetch_quest_playbook");

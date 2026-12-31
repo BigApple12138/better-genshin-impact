@@ -189,6 +189,11 @@ public class GameObservation
     /// 本轮已判定卡滞跳过的归一化委托名列表，提示模型与状态机不再反复切回死磕。
     /// </summary>
     public IReadOnlyList<string>? StuckCommissions { get; set; }
+
+    /// <summary>
+    /// 当前委托由 LLM 结合截图动态判定的精细任务类型（如 combat_high_ground、timed_challenge_trigger 等）。
+    /// </summary>
+    public string? LlmAssessedTaskType { get; set; }
 }
 
 /// <summary>
@@ -248,7 +253,18 @@ public enum CommissionIntent
 /// <param name="Tool">白名单内的工具名。</param>
 /// <param name="Args">工具参数对象，解析失败时为空对象。</param>
 /// <param name="Reason">决策理由，最长 200 字符。</param>
-public record SmartDecision(string Tool, JObject Args, string Reason);
+public record SmartDecision(string Tool, JObject Args, string Reason)
+{
+    /// <summary>
+    /// LLM 选工具前的简短思考分析（结合截图、坐标变化与地形风险）。
+    /// </summary>
+    public string? Thought { get; init; }
+
+    /// <summary>
+    /// LLM 结合截图判定的精细任务类型（如 combat_ground / combat_high_ground / destroy_structure / dialogue_npc / timed_challenge_trigger / timed_challenge_running / escort_balloon / puzzle）。
+    /// </summary>
+    public string? TaskType { get; init; }
+}
 
 /// <summary>
 /// 工具执行结果，供状态机与日志使用，永不向 LLM 抛异常。

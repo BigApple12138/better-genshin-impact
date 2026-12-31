@@ -205,6 +205,12 @@ public sealed class SmartLlmSession : IDisposable
                 requestMessages,
                 new ChatOptions { Temperature = 0 },
                 timeoutCts.Token).ConfigureAwait(false);
+            var reasoning = ExtractReasoningText(response);
+            if (!string.IsNullOrWhiteSpace(reasoning))
+            {
+                _logger.LogDebug("智能每日委托 LLM 原生思考摘要：{Reasoning}", Truncate(reasoning, 400));
+            }
+
             var reply = response.Text ?? string.Empty;
             _logger.LogDebug("智能每日委托 LLM 长会话回复（历史 {Count} 条）：{Reply}",
                 _history.Count, Truncate(reply, MaxLoggedReplyLength));
@@ -464,6 +470,24 @@ public sealed class SmartLlmSession : IDisposable
                 _pendingSystemEvents.RemoveRange(0, _pendingSystemEvents.Count - MaxPendingSystemEvents);
             }
         }
+    }
+
+    /// <summary>
+    /// 提取模型原生推理/思考内容（<see cref="TextReasoningContent"/>），供日志复盘使用。
+    /// </summary>
+    internal static string ExtractReasoningText(ChatResponse? response)
+    {
+        if (response?.Messages == null)
+        {
+            return string.Empty;
+        }
+
+        var parts = response.Messages
+            .SelectMany(m => m.Contents)
+            .OfType<TextReasoningContent>()
+            .Select(r => r.Text?.Trim())
+            .Where(t => !string.IsNullOrEmpty(t));
+        return string.Join("\n", parts);
     }
 
     /// <summary>

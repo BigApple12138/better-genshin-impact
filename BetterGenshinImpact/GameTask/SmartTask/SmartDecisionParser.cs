@@ -21,6 +21,16 @@ public static class SmartDecisionParser
     private const int MaxReasonLength = 200;
 
     /// <summary>
+    /// 前置思考分析的最大保留长度。
+    /// </summary>
+    private const int MaxThoughtLength = 400;
+
+    /// <summary>
+    /// LLM 判定任务类型的最大保留长度。
+    /// </summary>
+    private const int MaxTaskTypeLength = 48;
+
+    /// <summary>
     /// Markdown 代码围栏标记。
     /// </summary>
     private static readonly Regex CodeFencePattern = new(@"```(?:json)?", RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -301,7 +311,7 @@ public static class SmartDecisionParser
         // 参数必须是对象，否则视为空参数
         var args = root["args"] as JObject ?? new JObject();
 
-        // 理由只作为日志/提示数据，截断避免异常长文本
+        // 理由、前置思考与任务类型均只作为日志/策略数据，截断避免异常长文本
         var reason = root["reason"] is JValue { Type: JTokenType.String } reasonToken
             ? reasonToken.Value<string>() ?? ""
             : "";
@@ -310,8 +320,31 @@ public static class SmartDecisionParser
             reason = reason[..MaxReasonLength];
         }
 
-        decision = new SmartDecision(tool, args, reason);
+        var thought = ReadTrimmedOptionalString(root["thought"], MaxThoughtLength);
+        var taskType = ReadTrimmedOptionalString(root["task_type"], MaxTaskTypeLength)?.ToLowerInvariant();
+
+        decision = new SmartDecision(tool, args, reason)
+        {
+            Thought = thought,
+            TaskType = taskType
+        };
         return true;
+    }
+
+    private static string? ReadTrimmedOptionalString(JToken? token, int maxLength)
+    {
+        if (token is not JValue { Type: JTokenType.String } strToken)
+        {
+            return null;
+        }
+
+        var text = strToken.Value<string>()?.Trim();
+        if (string.IsNullOrEmpty(text))
+        {
+            return null;
+        }
+
+        return text.Length > maxLength ? text[..maxLength] : text;
     }
 
     /// <summary>
@@ -331,6 +364,8 @@ public static class SmartDecisionParser
             var body = invokeMatch.Groups[2].Value;
             var args = new JObject();
             var reason = "";
+            string? thought = null;
+            string? taskType = null;
             foreach (Match paramMatch in DsmlParameterPattern.Matches(body))
             {
                 var paramName = paramMatch.Groups[1].Value.Trim();
@@ -351,7 +386,26 @@ public static class SmartDecisionParser
                 }
                 else if (string.Equals(paramName, "reason", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (rawValue.EndsWith("\"}", StringComparison.Ordinal))
+                    {
+                        rawValue = rawValue[..^2];
+                    }
                     reason = rawValue;
+                }
+                else if (string.Equals(paramName, "thought", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!string.IsNullOrWhiteSpace(rawValue))
+                    {
+                        thought = rawValue.Length > MaxThoughtLength ? rawValue[..MaxThoughtLength] : rawValue;
+                    }
+                }
+                else if (string.Equals(paramName, "task_type", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!string.IsNullOrWhiteSpace(rawValue))
+                    {
+                        var lowered = rawValue.ToLowerInvariant();
+                        taskType = lowered.Length > MaxTaskTypeLength ? lowered[..MaxTaskTypeLength] : lowered;
+                    }
                 }
                 else if (!string.IsNullOrEmpty(paramName))
                 {
@@ -379,7 +433,11 @@ public static class SmartDecisionParser
                 reason = reason[..MaxReasonLength];
             }
 
-            decision = new SmartDecision(tool, args, reason);
+            decision = new SmartDecision(tool, args, reason)
+            {
+                Thought = thought,
+                TaskType = taskType
+            };
             return true;
         }
 

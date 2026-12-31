@@ -97,6 +97,16 @@ public sealed class SmartSkillSession
     public string? BlindProbeFightAttemptedKey { get; set; }
 
     /// <summary>
+    /// 当前委托由 LLM 结合画面判定的最新精细任务类型（供底层技能动态调整行为，如高台目标跳过盲冲）。
+    /// </summary>
+    public string? LlmAssessedTaskType { get; set; }
+
+    /// <summary>
+    /// 当前委托在圈内未见水平血条时已放行的脱手技能试探次数（上限由 AutoFightSkill 控制）。
+    /// </summary>
+    public int BlindProbeFightCount { get; set; }
+
+    /// <summary>
     /// 最近一次被接纳的玩家世界坐标时间戳（UTC），用于过滤单帧不可能跳变。
     /// </summary>
     internal DateTimeOffset? LastPlayerPositionUpdatedUtc { get; set; }
@@ -177,6 +187,8 @@ public sealed class SmartSkillSession
         FailedPathFiles.Clear();
         CompletedPathFiles.Clear();
         BlindProbeFightAttemptedKey = null;
+        BlindProbeFightCount = 0;
+        LlmAssessedTaskType = null;
         PendingJumpPosition = null;
         LastTeleportId = null;
     }

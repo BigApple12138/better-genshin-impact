@@ -5,6 +5,7 @@ using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
+using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.SmartTask;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
 using SmartAutoFightSkill = BetterGenshinImpact.GameTask.SmartTask.Skills.AutoFightSkill;
@@ -12,6 +13,7 @@ using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.Pulonia.Services;
 using BetterGenshinImpact.View.Pages.SoloTaskSettings;
 using BetterGenshinImpact.ViewModel.SoloTaskSettings;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
 using OpenCvSharp;
@@ -500,5 +502,100 @@ public sealed class OneDragonSettingsAndCombatFixTests
         Assert.True(result.Partial);
         Assert.Contains("新的风暴尚未出现", stuckRecorded);
         Assert.Contains("均已卡滞或不可追踪", result.Message);
+    }
+
+    [Fact]
+    public void SmartDecisionParser_ParsesThoughtAndTaskType_BeforeToolAndBackwardsCompatible()
+    {
+        var allowed = new HashSet<string>(StringComparer.Ordinal) { "auto_fight", "move_character" };
+
+        var thinkingJson = """
+        {"thought":"塔顶有弓箭手且四周是望风角海崖，禁止盲冲","task_type":"COMBAT_HIGH_GROUND","tool":"auto_fight","args":{"seconds":30,"elevated_target":true},"reason":"原地脱手技能清高台怪"}
+        """;
+        var parsed = SmartDecisionParser.Parse(thinkingJson, allowed);
+        Assert.NotNull(parsed);
+        Assert.Equal("auto_fight", parsed!.Tool);
+        Assert.Equal("combat_high_ground", parsed.TaskType);
+        Assert.Contains("望风角海崖", parsed.Thought);
+        Assert.True(parsed.Args.Value<bool>("elevated_target"));
+
+        var legacyJson = """{"tool":"auto_fight","args":{"seconds":20},"reason":"旧格式兼容"}""";
+        var legacy = SmartDecisionParser.Parse(legacyJson, allowed);
+        Assert.NotNull(legacy);
+        Assert.Equal("auto_fight", legacy!.Tool);
+        Assert.Null(legacy.Thought);
+        Assert.Null(legacy.TaskType);
+
+        var dsml = """
+        <｜DSML｜ calls>
+        <｜DSML｜ invoke name="move_character">
+        <｜DSML｜ parameter name="thought" string="true">标记在左前方且前方安全</｜DSML｜ parameter>
+        <｜DSML｜ parameter name="task_type" string="true">TIMED_CHALLENGE_TRIGGER</｜DSML｜ parameter>
+        <｜DSML｜ parameter name="args" string="false">{"direction":"forward_left","duration_ms":600}</｜DSML｜ parameter>
+        <｜DSML｜ parameter name="reason" string="true">微调靠近"}</｜DSML｜ parameter>
+        </｜DSML｜ invoke>
+        </｜DSML｜ calls>
+        """;
+        var dsmlParsed = SmartDecisionParser.Parse(dsml, allowed);
+        Assert.NotNull(dsmlParsed);
+        Assert.Equal("move_character", dsmlParsed!.Tool);
+        Assert.Equal("timed_challenge_trigger", dsmlParsed.TaskType);
+        Assert.Equal("标记在左前方且前方安全", dsmlParsed.Thought);
+        Assert.Equal("微调靠近", dsmlParsed.Reason);
+    }
+
+    [Fact]
+    public void AutoFightSkill_ElevatedTarget_RecognizesLlmTaskType_AndSafetyGateAbortsCliffWaterSprint()
+    {
+        Assert.True(SmartAutoFightSkill.IsElevatedLlmTaskType("combat_high_ground"));
+        Assert.True(SmartAutoFightSkill.IsElevatedLlmTaskType("HIGH_GROUND"));
+        Assert.True(SmartAutoFightSkill.IsElevatedLlmTaskType("elevated"));
+        Assert.False(SmartAutoFightSkill.IsElevatedLlmTaskType("combat_ground"));
+        Assert.False(SmartAutoFightSkill.IsElevatedLlmTaskType(null));
+
+        Assert.False(SmartAutoFightSkill.ShouldAbortAreaAdvanceSprint(true, MotionStatus.Normal, false, false));
+        Assert.True(SmartAutoFightSkill.ShouldAbortAreaAdvanceSprint(false, MotionStatus.Normal, false, false));
+        Assert.True(SmartAutoFightSkill.ShouldAbortAreaAdvanceSprint(true, MotionStatus.Fly, false, false));
+        Assert.True(SmartAutoFightSkill.ShouldAbortAreaAdvanceSprint(true, MotionStatus.Climb, false, false));
+        Assert.True(SmartAutoFightSkill.ShouldAbortAreaAdvanceSprint(true, MotionStatus.Normal, true, false));
+        Assert.True(SmartAutoFightSkill.ShouldAbortAreaAdvanceSprint(true, MotionStatus.Normal, false, true));
+    }
+
+    [Fact]
+    public void SmartPrompt_IncludesThinkingFirstSchema_AndLlmTaskTypeGuidance()
+    {
+        var prompt = SmartPrompt.SystemPrompt;
+        var thoughtIdx = prompt.IndexOf("\"thought\":", StringComparison.Ordinal);
+        var taskTypeIdx = prompt.IndexOf("\"task_type\":", StringComparison.Ordinal);
+        var toolIdx = prompt.IndexOf("\"tool\":\"工具名\"", StringComparison.Ordinal);
+
+        Assert.True(thoughtIdx >= 0 && taskTypeIdx > thoughtIdx && toolIdx > taskTypeIdx,
+            "SystemPrompt 必须要求 thought → task_type → tool 顺序");
+        Assert.Contains("elevated_target", prompt);
+        Assert.Contains("combat_high_ground", prompt);
+
+        var obs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            TaskIntent = CommissionIntent.Combat,
+            LlmAssessedTaskType = "combat_high_ground"
+        };
+        var userPrompt = SmartPrompt.BuildUserPrompt(obs, ["auto_fight"], hasImage: true);
+        Assert.Contains("初步参考意图=Combat", userPrompt);
+        Assert.Contains("已定性任务类型=combat_high_ground", userPrompt);
+    }
+
+    [Fact]
+    public void SmartLlmSession_ExtractReasoningText_CollectsTextReasoningContent()
+    {
+        var message = new ChatMessage(ChatRole.Assistant,
+        [
+            new TextReasoningContent("先观察到塔顶有弓箭手"),
+            new TextContent("{\"tool\":\"auto_fight\",\"args\":{},\"reason\":\"ok\"}")
+        ]);
+        var response = new ChatResponse(message);
+
+        Assert.Equal("先观察到塔顶有弓箭手", SmartLlmSession.ExtractReasoningText(response));
+        Assert.Equal(string.Empty, SmartLlmSession.ExtractReasoningText(null));
     }
 }
