@@ -182,7 +182,8 @@ public sealed class AutoFightSkill : ISmartSkill
                     if (!string.IsNullOrWhiteSpace(selectedParty)
                         && !string.Equals(session.ActivePartyName, selectedParty, StringComparison.Ordinal))
                     {
-                        var switched = await new SwitchPartyTask(runtime).Start(selectedParty, ct).ConfigureAwait(false);
+                        // 战前营地临场切队严禁离开现场传神像
+                        var switched = await new SwitchPartyTask(runtime).Start(selectedParty, ct, recoverDeadAvatars: false).ConfigureAwait(false);
                         if (switched)
                         {
                             session.ActivePartyName = selectedParty;

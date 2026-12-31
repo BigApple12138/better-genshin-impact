@@ -1,11 +1,14 @@
+using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.Core.Simulator.Extensions;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Exceptions;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.Service;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using System;
@@ -38,17 +41,24 @@ public class SwitchPartyTask
     private readonly ReturnMainUiTask _returnMainUiTask;
 
     /// <summary>
+    /// 当前配置根（用于切队后非战斗阵亡检测前往七天神像恢复）。
+    /// </summary>
+    private readonly AllConfig _config;
+
+    /// <summary>
     /// 创建切换队伍任务
     /// </summary>
     /// <param name="runtime">本次运行使用的运行环境</param>
-    public SwitchPartyTask(GameRuntime runtime)
+    /// <param name="config">配置根（为空时自动取当前运行时配置）</param>
+    public SwitchPartyTask(GameRuntime runtime, AllConfig? config = null)
     {
         _runtime = runtime;
+        _config = config ?? ConfigService.Config;
         _assetScale = runtime.SystemInfo.AssetScale;
         _returnMainUiTask = new ReturnMainUiTask(runtime);
     }
 
-    public async Task<bool> Start(string partyName, CancellationToken ct)
+    public async Task<bool> Start(string partyName, CancellationToken ct, bool recoverDeadAvatars = true)
     {
         bool isInPartyViewUi = false;
 
@@ -139,6 +149,10 @@ public class SwitchPartyTask
                 InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
                 await _runtime.Delay(500, ct);
                 await _returnMainUiTask.Start(ct);
+                if (recoverDeadAvatars)
+                {
+                    await TryRecoverDeadAvatarsAfterSwitchAsync(ct);
+                }
             }
 
             return true;
@@ -218,6 +232,11 @@ public class SwitchPartyTask
                         await ConfirmParty(page, ct, isInPartyViewUi);
 
                         RunnerContext.Instance.ClearCombatScenes();
+                        if (isInPartyViewUi && recoverDeadAvatars)
+                        {
+                            await TryRecoverDeadAvatarsAfterSwitchAsync(ct);
+                        }
+
                         return true;
                     }
                 }
@@ -277,5 +296,29 @@ public class SwitchPartyTask
         var r2 = Bv.ClickWhiteConfirmButton(ra, new Rect(page.Width - page.Width / 4, page.Height / 4, page.Width / 4, page.Height - page.Height / 4));
         await _runtime.Delay(500, ct);
         if (isInPartyViewUi) await _returnMainUiTask.Start(ct);
+    }
+
+    /// <summary>
+    /// 切队回到大世界主界面后检查是否存在阵亡角色；异常仅记警告不影响切队成功结果。
+    /// </summary>
+    private async Task TryRecoverDeadAvatarsAfterSwitchAsync(CancellationToken ct)
+    {
+        try
+        {
+            await _runtime.Delay(250, ct);
+            await PartyDeadAvatarDetector.CheckAndRecoverDeadAvatarsAsync(_runtime, _config, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (NormalEndException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "切队后检查阵亡角色异常，已忽略并继续后续任务");
+        }
     }
 }

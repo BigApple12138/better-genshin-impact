@@ -161,7 +161,8 @@ public sealed class FightPickupHelper
                 try
                 {
                     Logger.LogInformation($"切换为拾取队伍：{_taskParam.KazuhaPartyName}");
-                    var success = await new SwitchPartyTask(_runtime).Start(_taskParam.KazuhaPartyName, ct);
+                    // 战后拾取切队严禁触发神像复活传送，避免中断当前拾取流程
+                    var success = await new SwitchPartyTask(_runtime).Start(_taskParam.KazuhaPartyName, ct, recoverDeadAvatars: false);
                     if (success)
                     {
                         Logger.LogInformation($"成功切换队伍为{_taskParam.KazuhaPartyName}");
@@ -297,7 +298,7 @@ public sealed class FightPickupHelper
                 try
                 {
                     Logger.LogInformation($"切换为原队伍：{oldPartyName}");
-                    var success = await new SwitchPartyTask(_runtime).Start(oldPartyName, ct);
+                    var success = await new SwitchPartyTask(_runtime).Start(oldPartyName, ct, recoverDeadAvatars: false);
                     if (success)
                     {
                         Logger.LogInformation($"切换为原队伍{oldPartyName}");
