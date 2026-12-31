@@ -29,6 +29,11 @@ public static class CommissionPathMatcher
     public const double MaxDistanceByCoordinateOnly = 35.0;
 
     /// <summary>
+    /// 多阶段串联委托续段路径（首点非 teleport）允许匹配的最大起跑距离（米）。
+    /// </summary>
+    public const double MaxContinuationStartDistance = 65.0;
+
+    /// <summary>
     /// 默认扫描的委托路径根目录列表（均位于 BetterGI 程序目录 <c>User\AutoPathing</c> 下）。
     /// </summary>
     public static IReadOnlyList<string> DefaultSearchRoots =>
@@ -49,7 +54,9 @@ public static class CommissionPathMatcher
         double TargetY,
         bool HasTeleportStart = false,
         double? StartTargetX = null,
-        double? StartTargetY = null);
+        double? StartTargetY = null,
+        double? StartX = null,
+        double? StartY = null);
 
     /// <summary>
     /// 在默认目录中查找最匹配当前委托名与目标坐标的 <see cref="PathingTask"/>。
@@ -59,7 +66,9 @@ public static class CommissionPathMatcher
         Point2f objectivePosition,
         string mapName = nameof(MapTypes.Teyvat),
         IEnumerable<string>? customSearchRoots = null,
-        ISet<string>? excludeFilePaths = null)
+        ISet<string>? excludeFilePaths = null,
+        double? playerX = null,
+        double? playerY = null)
     {
         var roots = customSearchRoots ?? DefaultSearchRoots;
         var candidates = new List<PathCandidate>();
@@ -133,7 +142,9 @@ public static class CommissionPathMatcher
                         targetWp.Y,
                         HasTeleportStart: string.Equals(task.Positions[0].Type, "teleport", StringComparison.OrdinalIgnoreCase),
                         StartTargetX: startTargetX,
-                        StartTargetY: startTargetY));
+                        StartTargetY: startTargetY,
+                        StartX: task.Positions[0].X,
+                        StartY: task.Positions[0].Y));
                 }
                 catch (Exception e)
                 {
@@ -150,7 +161,7 @@ public static class CommissionPathMatcher
                 loadFailures, candidates.Count);
         }
 
-        var best = MatchBestCandidate(candidates, commissionTitle, objectivePosition.X, objectivePosition.Y, mapName);
+        var best = MatchBestCandidate(candidates, commissionTitle, objectivePosition.X, objectivePosition.Y, mapName, playerX, playerY);
         if (best == null)
         {
             return null;
@@ -175,7 +186,9 @@ public static class CommissionPathMatcher
         string? commissionTitle,
         double objectiveX,
         double objectiveY,
-        string mapName = nameof(MapTypes.Teyvat))
+        string mapName = nameof(MapTypes.Teyvat),
+        double? playerX = null,
+        double? playerY = null)
     {
         if (candidates.Count == 0)
         {
@@ -183,6 +196,8 @@ public static class CommissionPathMatcher
         }
 
         var normTitle = Normalize(commissionTitle);
+        PathCandidate? bestTitleContinuation = null;
+        var bestTitleContinuationStartDist = double.MaxValue;
         PathCandidate? bestTitleTp = null;
         var bestTitleTpDist = double.MaxValue;
         PathCandidate? bestTitleAny = null;
@@ -214,6 +229,33 @@ public static class CommissionPathMatcher
 
             if (titleMatched && dist <= MaxDistanceWhenTitleMatched)
             {
+                if (!c.HasTeleportStart && playerX.HasValue && playerY.HasValue)
+                {
+                    var contStartX = c.StartX ?? c.StartTargetX;
+                    var contStartY = c.StartY ?? c.StartTargetY;
+                    if (contStartX.HasValue && contStartY.HasValue)
+                    {
+                        var playerStartDist = Math.Sqrt(
+                            (contStartX.Value - playerX.Value) * (contStartX.Value - playerX.Value)
+                            + (contStartY.Value - playerY.Value) * (contStartY.Value - playerY.Value));
+                        if (playerStartDist <= MaxContinuationStartDistance)
+                        {
+                            var isCloser = playerStartDist < bestTitleContinuationStartDist - 5.0;
+                            var isTieEarlier = bestTitleContinuation != null
+                                               && Math.Abs(playerStartDist - bestTitleContinuationStartDist) <= 5.0
+                                               && string.Compare(
+                                                   Path.GetFileName(c.FilePath),
+                                                   Path.GetFileName(bestTitleContinuation.FilePath),
+                                                   StringComparison.OrdinalIgnoreCase) < 0;
+                            if (bestTitleContinuation == null || isCloser || isTieEarlier)
+                            {
+                                bestTitleContinuationStartDist = playerStartDist;
+                                bestTitleContinuation = c;
+                            }
+                        }
+                    }
+                }
+
                 if (c.HasTeleportStart)
                 {
                     if (dist < bestTitleTpDist)
@@ -246,7 +288,7 @@ public static class CommissionPathMatcher
             }
         }
 
-        return bestTitleTp ?? bestTitleAny ?? bestCoordTp ?? bestCoordAny;
+        return bestTitleContinuation ?? bestTitleTp ?? bestTitleAny ?? bestCoordTp ?? bestCoordAny;
     }
 
     private static string Normalize(string? text)

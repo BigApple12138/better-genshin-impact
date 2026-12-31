@@ -743,6 +743,21 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                         }
                     }
 
+                    // 近距黄/蓝标兜底：部分多阶段委托（如「新的风暴尚未出现」第 2 阶段）进入后标点转为黄色，
+                    // 仅在追踪距离 ≤ 120m 且该标旁距离与追踪距离误差 ≤ 25m 时采纳，避免被无关任务标劫持
+                    if (centerX == null && session.MarkerMode == QuestMarkerMode.CommissionPurple && lastDistance is > 0 and <= 120.0)
+                    {
+                        using var ownAltRa = ra == null ? runtime.CaptureToRectArea() : null;
+                        var altRa = ra ?? ownAltRa!;
+                        if (QuestMarkerDetector.FindPixelCenter(altRa, ignoreCharacterBodyMask: false, mode: QuestMarkerMode.All) is { } altCenter
+                            && IsVerifiedFallbackMarkerDistance(lastDistance, TrackerReader.TryReadMarkerDistance(altRa, altCenter)))
+                        {
+                            centerX = altCenter.X;
+                            frameWidth = altRa.Width;
+                            TaskControl.Logger.LogDebug("智能委托：近距未见紫标，已通过距离校验采纳替代任务标（x={X:0}，追踪={Dist:0}m）", altCenter.X, lastDistance);
+                        }
+                    }
+
                     if (centerX == null)
                     {
                         // 贴墙攀爬时紫标常超出屏幕上缘：保持 W 续爬，豁免丢标计数/扫视，避免打断登顶
@@ -841,6 +856,19 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
                                         lostCount = 0;
                                         markerLostMs = 0d;
                                         continue;
+                                    }
+
+                                    if (session.MarkerMode == QuestMarkerMode.CommissionPurple && lastDistance is > 0 and <= 120.0)
+                                    {
+                                        using var altSweepRa = runtime.CaptureToRectArea();
+                                        if (QuestMarkerDetector.FindPixelCenter(altSweepRa, ignoreCharacterBodyMask: false, mode: QuestMarkerMode.All) is { } altCenter
+                                            && IsVerifiedFallbackMarkerDistance(lastDistance, TrackerReader.TryReadMarkerDistance(altSweepRa, altCenter)))
+                                        {
+                                            lostCount = 0;
+                                            markerLostMs = 0d;
+                                            TaskControl.Logger.LogDebug("智能委托：环视未见紫标，通过距离校验命中替代任务标（x={X:0}，追踪={Dist:0}m）", altCenter.X, lastDistance);
+                                            continue;
+                                        }
                                     }
                                 }
 
@@ -1365,6 +1393,23 @@ public sealed class WalkTowardObjectiveSkill : ISmartSkill
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// 校验近距丢紫标后探测到的非紫色（黄/蓝）标记距离是否与左侧追踪距离一致，防止被无关主线/支线任务标劫持。
+    /// </summary>
+    internal static bool IsVerifiedFallbackMarkerDistance(double? trackerDistance, double? markerDistance)
+    {
+        if (!trackerDistance.HasValue || !markerDistance.HasValue)
+        {
+            return false;
+        }
+
+        return trackerDistance.Value > 0
+               && trackerDistance.Value <= 120.0
+               && markerDistance.Value > 0
+               && markerDistance.Value <= 140.0
+               && Math.Abs(markerDistance.Value - trackerDistance.Value) <= 25.0;
     }
 
     /// <summary>

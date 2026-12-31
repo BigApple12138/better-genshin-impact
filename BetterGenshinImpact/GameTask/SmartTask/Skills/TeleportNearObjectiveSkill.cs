@@ -349,6 +349,12 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                                 "近似目标坐标附近的候选传送点均已标记不可用或未激活；请改用 walk_toward_objective 步行前往，或打开大地图手动选择已解锁锚点");
                         }
 
+                        if (ShouldRejectFarFallbackTeleport(candidateIndex, initialDistance, summaries[0].Distance))
+                        {
+                            return new SmartToolResult(false, "teleport_failed",
+                                $"当前距目标仅 {initialDistance:0}m，附近最近锚点反而在 {summaries[0].Distance:0}m 外且无可用续段路径，请直接步行/绕路靠近（如需换其他高台锚点请显式传 candidate_index）");
+                        }
+
                         // 退出 J 任务菜单前先确认不在对话界面，以免误按 ESC 退出对话
                         using (var preReturn = runtime.CaptureToRectArea())
                         {
@@ -775,6 +781,20 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
     /// <param name="playerPos">玩家当前已知坐标。</param>
     /// <param name="maxWalkStartMeters">允许直接从当前位置步行至首点的最大距离（米）。</param>
     /// <returns>应跳过该路径并降级传送返回 true。</returns>
+    /// <summary>
+    /// 判断自动兜底传送是否会把已靠近目标的玩家反而传回远处锚点。
+    /// 仅在 <paramref name="candidateIndex"/> 为自动选择（&lt; 0）时拦截；显式指定候选索引仍放行。
+    /// </summary>
+    internal static bool ShouldRejectFarFallbackTeleport(
+        int candidateIndex,
+        double? initialDistance,
+        double bestAnchorDistanceMeters)
+    {
+        return candidateIndex < 0
+               && initialDistance is > 0 and <= 80
+               && bestAnchorDistanceMeters > initialDistance.Value + 80;
+    }
+
     internal static bool ShouldSkipMatchedPathWithoutTeleport(
         PathingTask path,
         MapCoordinate? playerPos,
@@ -811,6 +831,13 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
     {
         // 按优先级依次尝试活跃标题、知识库别名反推标题与今日候选委托名；
         // 全为空时保留纯坐标（35 单位容差）精确匹配兜底
+        var excludedPaths = new HashSet<string>(session.FailedPathFiles, StringComparer.OrdinalIgnoreCase);
+        excludedPaths.UnionWith(session.CompletedPathFiles);
+        var playerPos = session.LastPlayerPosition
+                        ?? (session.PerceptionBus?.Latest.IsPlayerPositionFresh(TimeSpan.FromSeconds(3)) == true
+                            ? session.PerceptionBus.Latest.PlayerPosition
+                            : null);
+
         PathingTask? matchedPath = null;
         string? matchedByTitle = null;
         var titles = BuildPathMatchTitles(session.ActiveCommissionTitle, initialTrackerText, session.LastCommissions);
@@ -820,7 +847,9 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 candidateTitle,
                 matchPos,
                 nameof(MapTypes.Teyvat),
-                excludeFilePaths: session.FailedPathFiles);
+                excludeFilePaths: excludedPaths,
+                playerX: playerPos?.X,
+                playerY: playerPos?.Y);
             if (matchedPath != null)
             {
                 matchedByTitle = candidateTitle;
@@ -834,7 +863,9 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 null,
                 matchPos,
                 nameof(MapTypes.Teyvat),
-                excludeFilePaths: session.FailedPathFiles);
+                excludeFilePaths: excludedPaths,
+                playerX: playerPos?.X,
+                playerY: playerPos?.Y);
         }
 
         if (matchedPath == null)
@@ -885,6 +916,8 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 var postDist = postTracker?.DistanceMeters;
                 if (postDist == null || postDist <= 150)
                 {
+                    var completedKey = string.IsNullOrWhiteSpace(matchedPath.FullPath) ? matchedPath.FileName : matchedPath.FullPath;
+                    session.CompletedPathFiles.Add(completedKey);
                     return new SmartToolResult(true, "ok",
                         $"已命中本地委托路径「{matchedPath.Info?.Name ?? matchedPath.FileName}」并沿路抵达目标点 ({matchPos.X:0.#}, {matchPos.Y:0.#})");
                 }

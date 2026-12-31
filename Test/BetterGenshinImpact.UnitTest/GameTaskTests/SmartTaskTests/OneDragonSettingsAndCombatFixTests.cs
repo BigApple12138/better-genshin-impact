@@ -276,4 +276,86 @@ public sealed class OneDragonSettingsAndCombatFixTests
         thread.Start();
         return completion.Task;
     }
+
+    [Fact]
+    public void CommissionPathMatcher_PrefersNearbyContinuationSegment_AndSkipsCompletedFirstStage()
+    {
+        var candidates = new[]
+        {
+            new CommissionPathMatcher.PathCandidate(
+                @"C:\paths\望风海岸__新的风暴尚未出现-1.json",
+                "新的风暴尚未出现-1",
+                "Teyvat",
+                TargetX: -1875.25,
+                TargetY: 2829.44,
+                HasTeleportStart: true,
+                StartX: -1629.12,
+                StartY: 2833.79),
+            new CommissionPathMatcher.PathCandidate(
+                @"C:\paths\望风海岸__新的风暴尚未出现-2-战斗段2.json",
+                "新的风暴尚未出现-2-战斗段2",
+                "Teyvat",
+                TargetX: -1835.0,
+                TargetY: 2890.0,
+                HasTeleportStart: false,
+                StartX: -1847.67,
+                StartY: 2873.07),
+            new CommissionPathMatcher.PathCandidate(
+                @"C:\paths\望风海岸__新的风暴尚未出现-2-战斗段1.json",
+                "新的风暴尚未出现-2-战斗段1",
+                "Teyvat",
+                TargetX: -1847.67,
+                TargetY: 2873.07,
+                HasTeleportStart: false,
+                StartX: -1863.46,
+                StartY: 2842.77)
+        };
+
+        // 远距起步时（无玩家坐标）应优先命中带传送起点的 -1
+        var farPick = CommissionPathMatcher.MatchBestCandidate(candidates, "新的风暴尚未出现", -1876, 2828.6);
+        Assert.NotNull(farPick);
+        Assert.EndsWith("-1.json", farPick!.FilePath);
+
+        // 刚和芬德对完话（玩家在 -1875.2, 2829.4，距 -2-战斗段1 起点仅 ~17.8m），即使 -1 仍在候选集中也应优先续段 -2-战斗段1
+        var contPick = CommissionPathMatcher.MatchBestCandidate(candidates, "新的风暴尚未出现", -1876, 2828.6, playerX: -1875.2, playerY: 2829.4);
+        Assert.NotNull(contPick);
+        Assert.EndsWith("-2-战斗段1.json", contPick!.FilePath);
+
+        // 排除已完成的 -1 后仍精准命中 -2-战斗段1
+        var remaining = candidates.Where(c => !c.FilePath.EndsWith("-1.json", StringComparison.Ordinal)).ToArray();
+        var afterCompleted = CommissionPathMatcher.MatchBestCandidate(remaining, "新的风暴尚未出现", -1876, 2828.6, playerX: -1875.2, playerY: 2829.4);
+        Assert.NotNull(afterCompleted);
+        Assert.EndsWith("-2-战斗段1.json", afterCompleted!.FilePath);
+    }
+
+    [Fact]
+    public void SmartSkillSession_ResetNavigationState_ClearsCompletedPathFiles()
+    {
+        var session = new SmartSkillSession();
+        session.CompletedPathFiles.Add("stage-1.json");
+        session.ResetNavigationStateForNewCommission();
+        Assert.Empty(session.CompletedPathFiles);
+    }
+
+    [Fact]
+    public void TeleportNearObjectiveSkill_ShouldRejectFarFallbackTeleport_ProtectsNearPlayer()
+    {
+        Assert.True(TeleportNearObjectiveSkill.ShouldRejectFarFallbackTeleport(-1, 57, 250));
+        Assert.False(TeleportNearObjectiveSkill.ShouldRejectFarFallbackTeleport(0, 57, 250));
+        Assert.False(TeleportNearObjectiveSkill.ShouldRejectFarFallbackTeleport(1, 57, 250));
+        Assert.False(TeleportNearObjectiveSkill.ShouldRejectFarFallbackTeleport(-1, 57, 100));
+        Assert.False(TeleportNearObjectiveSkill.ShouldRejectFarFallbackTeleport(-1, 300, 350));
+        Assert.False(TeleportNearObjectiveSkill.ShouldRejectFarFallbackTeleport(-1, null, 250));
+    }
+
+    [Fact]
+    public void WalkTowardObjectiveSkill_IsVerifiedFallbackMarkerDistance_AcceptsMatchingAndRejectsUnrelated()
+    {
+        Assert.True(WalkTowardObjectiveSkill.IsVerifiedFallbackMarkerDistance(57, 55));
+        Assert.True(WalkTowardObjectiveSkill.IsVerifiedFallbackMarkerDistance(57, 80));
+        Assert.False(WalkTowardObjectiveSkill.IsVerifiedFallbackMarkerDistance(57, 420));
+        Assert.False(WalkTowardObjectiveSkill.IsVerifiedFallbackMarkerDistance(150, 148));
+        Assert.False(WalkTowardObjectiveSkill.IsVerifiedFallbackMarkerDistance(57, null));
+        Assert.False(WalkTowardObjectiveSkill.IsVerifiedFallbackMarkerDistance(null, 55));
+    }
 }

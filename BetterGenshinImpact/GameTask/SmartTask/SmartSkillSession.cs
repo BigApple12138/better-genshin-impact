@@ -76,6 +76,11 @@ public sealed class SmartSkillSession
     public HashSet<string> FailedPathFiles { get; } = new(System.StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
+    /// 当前委托已成功执行过的本地路径文件集合，避免多阶段串联委托重复跑回第 1 阶段起点。
+    /// </summary>
+    public HashSet<string> CompletedPathFiles { get; } = new(System.StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// 最近一次成功传送的传送点 ID。
     /// </summary>
     public string? LastTeleportId { get; set; }
@@ -139,6 +144,7 @@ public sealed class SmartSkillSession
         CandidateTeleports.Clear();
         FailedTeleportIds.Clear();
         FailedPathFiles.Clear();
+        CompletedPathFiles.Clear();
         LastTeleportId = null;
     }
 
