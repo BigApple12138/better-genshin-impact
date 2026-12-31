@@ -1225,7 +1225,7 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
     private async Task StartComboFight()
     {
         // 1. 先识别切队后的真实场上阵容，避免复用 AutoComboRuntime.Session 中旧队伍的缓存树（开场前进已由 WaitForBattleReady 统一完成）
-        var combatScenes = await InitializeCombatScenesLoop();
+        using var combatScenes = await InitializeCombatScenesLoop();
         var comboTreeSession = await AutoComboBuildTask.BuildOrLoadComboAsync(combatScenes.GetAvatars().ToArray(), _config, Logger, _ct);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
@@ -1264,8 +1264,8 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         {
             // 无论战斗正常结束、失败还是外层取消，都先通知并等待结束检测任务收敛退出，并兜底释放全部输入
             await cts.CancelAsync();
-            InputHub.ReleaseAll();
-            InputHub.Foreground.Mouse.LeftButtonUp();
+            _runtime.Input.ReleaseAll();
+            _runtime.Input.Foreground.Mouse.LeftButtonUp();
             AutoFightTask.FightStatusFlag = false;
             try
             {

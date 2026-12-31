@@ -230,45 +230,50 @@ public sealed class OneDragonSettingsAndCombatFixTests
     }
 
     [Fact]
-    public void DedicatedSettingsViews_InstantiateAndBindOnStaThread()
+    public Task DedicatedSettingsViews_InstantiateAndBindOnStaThread() => RunSta(() =>
     {
-        Exception? failure = null;
+        var config = new AllConfig();
+        config.AutoComboBuildConfig.ModelName = "test-model";
+
+        var crystalVm = new AutoCrystalFlySettingsViewModel(new JObject(), config);
+        var crystalView = new AutoCrystalFlySettingsView { DataContext = crystalVm };
+        Layout(crystalView);
+
+        var commissionVm = new SmartDailyCommissionSettingsViewModel(new JObject(), config);
+        Assert.Contains("test-model", commissionVm.EffectiveModelSummary);
+        var commissionView = new SmartDailyCommissionSettingsView { DataContext = commissionVm };
+        Layout(commissionView);
+    });
+
+    private static void Layout(System.Windows.FrameworkElement view)
+    {
+        view.Measure(new System.Windows.Size(760, double.PositiveInfinity));
+        view.Arrange(new System.Windows.Rect(view.DesiredSize));
+        view.UpdateLayout();
+        System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+    }
+
+    private static Task RunSta(Action action)
+    {
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
             try
             {
-                var app = System.Windows.Application.Current ?? new System.Windows.Application();
-                if (!app.Resources.MergedDictionaries.Any(d => d is Wpf.Ui.Markup.ControlsDictionary))
-                {
-                    app.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ThemesDictionary { Theme = Wpf.Ui.Appearance.ApplicationTheme.Dark });
-                    app.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ControlsDictionary());
-                }
-
-                var config = new AllConfig();
-                config.AutoComboBuildConfig.ModelName = "test-model";
-
-                var crystalVm = new AutoCrystalFlySettingsViewModel(new JObject(), config);
-                var crystalView = new AutoCrystalFlySettingsView { DataContext = crystalVm };
-                crystalView.Measure(new System.Windows.Size(600, 800));
-                crystalView.Arrange(new System.Windows.Rect(0, 0, 600, 800));
-                crystalView.UpdateLayout();
-
-                var commissionVm = new SmartDailyCommissionSettingsViewModel(new JObject(), config);
-                Assert.Contains("test-model", commissionVm.EffectiveModelSummary);
-                var commissionView = new SmartDailyCommissionSettingsView { DataContext = commissionVm };
-                commissionView.Measure(new System.Windows.Size(600, 800));
-                commissionView.Arrange(new System.Windows.Rect(0, 0, 600, 800));
-                commissionView.UpdateLayout();
+                action();
+                completion.SetResult();
             }
             catch (Exception ex)
             {
-                failure = ex;
+                completion.SetException(ex);
+            }
+            finally
+            {
+                System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown();
             }
         });
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
-        thread.Join();
-
-        Assert.Null(failure);
+        return completion.Task;
     }
 }

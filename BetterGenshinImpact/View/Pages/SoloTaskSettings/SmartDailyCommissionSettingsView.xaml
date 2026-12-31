@@ -9,78 +9,70 @@
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="SoloTaskSettingsResources.xaml" />
+                <ResourceDictionary Source="/BetterGI;component/View/Controls/Style/SettingCardStyles.xaml" />
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>
     </UserControl.Resources>
-    <!-- 智能每日委托专属设置卡片：直接联动全局 SmartTaskConfig 并展示当前生效模型。 -->
+    <!-- 智能每日委托专属设置卡片：沿用 SettingCardStyles（独立于父资源树），展示生效模型与全局预算草稿。 -->
     <StackPanel>
-        <ui:CardControl Style="{StaticResource SoloCard}">
-            <ui:CardControl.Header>
-                <StackPanel Margin="0,0,16,0">
-                    <ui:TextBlock FontTypography="Body" Text="{i18n:T 当前生效模型}" TextWrapping="Wrap" />
-                    <TextBlock Style="{StaticResource SoloDescription}"
-                               Text="{i18n:T 与 Agent 控制台及自动连招共享配置；完整 LLM 与双模型参数请在 Agent 控制台调整。}" />
+        <HeaderedContentControl Style="{StaticResource SettingSection}" Header="{i18n:T 模型配置}"
+                                Content="{i18n:T 与 Agent 控制台及自动连招共享配置；完整 LLM 与双模型参数请在 Agent 控制台调整。}" />
+        <Border Style="{StaticResource SettingCard}">
+            <DockPanel Style="{StaticResource SettingRow}" Margin="16,12">
+                <TextBlock DockPanel.Dock="Right" Margin="16,0,0,0" VerticalAlignment="Center"
+                           FontWeight="SemiBold"
+                           Text="{Binding EffectiveModelSummary, Mode=OneWay}"
+                           TextWrapping="Wrap" />
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="{i18n:T 当前生效模型}" TextWrapping="Wrap" />
+                    <TextBlock Style="{StaticResource SoloDescription}" Margin="0,2,0,0"
+                               Text="{i18n:T 优先使用智能任务配置，留空时自动复用自动连招模型。}" />
                 </StackPanel>
-            </ui:CardControl.Header>
-            <ui:TextBlock VerticalAlignment="Center"
-                          FontTypography="BodyStrong"
-                          Text="{Binding EffectiveModelSummary, Mode=OneWay}"
-                          TextWrapping="Wrap" />
-        </ui:CardControl>
+            </DockPanel>
+        </Border>
 
-        <ui:CardExpander IsExpanded="True" Style="{StaticResource SoloExpander}">
-            <ui:CardExpander.Header>
-                <StackPanel Margin="0,0,16,0">
-                    <ui:TextBlock FontTypography="Body" Text="{i18n:T 运行预算与安全开关（全局生效）}" TextWrapping="Wrap" />
-                    <TextBlock Style="{StaticResource SoloDescription}" Text="{i18n:T 修改后立即同步到全局智能任务配置。}" />
-                </StackPanel>
-            </ui:CardExpander.Header>
+        <HeaderedContentControl Style="{StaticResource SettingSection}" Header="{i18n:T 运行预算与安全开关（全局生效）}"
+                                Content="{i18n:T 确认保存后同步到全局智能任务配置；弹窗取消不会改动现有配置。}" />
+        <Border Style="{StaticResource SettingCard}">
             <StackPanel>
-                <Grid Style="{StaticResource SoloRow}">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                        <ui:TextBlock FontTypography="Body" Text="{i18n:T 单次最长运行时间（分钟）}" TextWrapping="Wrap" />
-                        <TextBlock Style="{StaticResource SoloDescription}" Text="{i18n:T 设为 0 使用默认上限 45 分钟。}" />
-                    </StackPanel>
-                    <ui:NumberBox Grid.Column="1" Width="130" Minimum="0" Maximum="180"
-                                  MaxDecimalPlaces="0" SmallChange="1" ClearButtonEnabled="False"
-                                  SpinButtonPlacementMode="Inline"
+                <DockPanel Style="{StaticResource SettingRow}" Margin="16,12">
+                    <ui:NumberBox DockPanel.Dock="Right" Width="130" Margin="16,0,0,0" VerticalAlignment="Center"
+                                  Minimum="0" Maximum="180" MaxDecimalPlaces="0" SmallChange="1"
+                                  ClearButtonEnabled="False" SpinButtonPlacementMode="Inline"
                                   ValidationMode="InvalidInputOverwritten"
                                   Value="{Binding MaxMinutes, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                </Grid>
-                <Separator />
-                <Grid Style="{StaticResource SoloRow}">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                        <ui:TextBlock FontTypography="Body" Text="{i18n:T 单次最大 LLM 调用次数}" TextWrapping="Wrap" />
-                        <TextBlock Style="{StaticResource SoloDescription}" Text="{i18n:T 设为 0 使用默认上限 80 次，超限后转为确定性回退。}" />
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="{i18n:T 单次最长运行时间（分钟）}" TextWrapping="Wrap" />
+                        <TextBlock Style="{StaticResource SoloDescription}" Margin="0,2,0,0"
+                                   Text="{i18n:T 设为 0 使用默认上限 45 分钟。}" />
                     </StackPanel>
-                    <ui:NumberBox Grid.Column="1" Width="130" Minimum="0" Maximum="300"
-                                  MaxDecimalPlaces="0" SmallChange="1" ClearButtonEnabled="False"
-                                  SpinButtonPlacementMode="Inline"
-                                  ValidationMode="InvalidInputOverwritten"
-                                  Value="{Binding MaxLlmCalls, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                </Grid>
-                <Separator />
-                <Grid Style="{StaticResource SoloRow}">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                        <ui:TextBlock FontTypography="Body" Text="{i18n:T 仅规划试运行}" TextWrapping="Wrap" />
-                        <TextBlock Style="{StaticResource SoloDescription}" Text="{i18n:T 开启后只读取委托列表并输出一次规划日志，不操作游戏。}" />
-                    </StackPanel>
-                    <ui:ToggleSwitch Grid.Column="1" VerticalAlignment="Center"
-                                     IsChecked="{Binding PlanOnly, Mode=TwoWay}" />
-                </Grid>
+                </DockPanel>
+                <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}">
+                    <DockPanel Style="{StaticResource SettingRow}" Margin="16,12">
+                        <ui:NumberBox DockPanel.Dock="Right" Width="130" Margin="16,0,0,0" VerticalAlignment="Center"
+                                      Minimum="0" Maximum="300" MaxDecimalPlaces="0" SmallChange="1"
+                                      ClearButtonEnabled="False" SpinButtonPlacementMode="Inline"
+                                      ValidationMode="InvalidInputOverwritten"
+                                      Value="{Binding MaxLlmCalls, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{i18n:T 单次最大 LLM 调用次数}" TextWrapping="Wrap" />
+                            <TextBlock Style="{StaticResource SoloDescription}" Margin="0,2,0,0"
+                                       Text="{i18n:T 设为 0 使用默认上限 80 次，超限后转为确定性回退。}" />
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+                <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}">
+                    <DockPanel Style="{StaticResource SettingRow}" Margin="16,12">
+                        <ui:ToggleSwitch DockPanel.Dock="Right" Margin="16,0,0,0" VerticalAlignment="Center"
+                                         IsChecked="{Binding PlanOnly, Mode=TwoWay}" />
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{i18n:T 仅规划试运行}" TextWrapping="Wrap" />
+                            <TextBlock Style="{StaticResource SoloDescription}" Margin="0,2,0,0"
+                                       Text="{i18n:T 开启后只读取委托列表并输出一次规划日志，不操作游戏。}" />
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
             </StackPanel>
-        </ui:CardExpander>
+        </Border>
     </StackPanel>
 </UserControl>
