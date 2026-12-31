@@ -26,6 +26,12 @@ public partial class AutoMapUnlockConfig : ObservableObject
     private bool _includeWaypoints = true;
 
     /// <summary>
+    /// 是否自动跳过明显位于地下洞窟、水下遗迹或深层地底的普通传送锚点（七天神像始终保留）。
+    /// </summary>
+    [ObservableProperty]
+    private bool _skipUndergroundWaypoints = true;
+
+    /// <summary>
     /// 开图赶路沿途见到宝箱/镇守怪/神瞳时是否顺手清理开启。
     /// </summary>
     [ObservableProperty]

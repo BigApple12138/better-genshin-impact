@@ -197,7 +197,7 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
 
         bool moved = false;
         double zoomLimit = double.MaxValue;
-        foreach (var level in StopZoomLevels(completed.Zoom))
+        foreach (var level in StopZoomLevels(completed.Zoom, completed.Leg.PreferWideZoom))
         {
             if (level >= zoomLimit) continue;
             var currentZoom = await WaitForStopZoomAsync(ReadStopZoom, runtime.Delay, ct);
@@ -321,10 +321,12 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
     }
 
     // 停止时先复用选中牛头时的实际缩放档位，仍无法区分才逐档放大，避免缩小后将两个牛头合并成同名列表。
-    internal static IEnumerable<double> StopZoomLevels(double zoom)
+    // 宽视野模式（黑雾区开图）最低仅下探到 2.0，防止把大地图缩放污染至 1.x。
+    internal static IEnumerable<double> StopZoomLevels(double zoom, bool preferWideZoom = false)
     {
-        for (; zoom > 1; zoom -= .25) yield return zoom;
-        yield return 1;
+        var minZoom = preferWideZoom ? 2.0 : 1.0;
+        for (; zoom > minZoom; zoom -= .25) yield return zoom;
+        yield return minZoom;
     }
 
     // 停止追踪时沿用同名列表的安全间距，避免选中相邻标记。
@@ -409,7 +411,7 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
         bool moved = false;
         bool blocked = false;
         var failure = "大地图坐标未知";
-        foreach (var level in ZoomLevels(TpTask.GetDisplayTpPointZoomLevel(mapName)))
+        foreach (var level in SelectZoomLevels(TpTask.GetDisplayTpPointZoomLevel(mapName), movement.PreferWideZoom))
         {
             if (level > zoomLimit) continue;
             if (!blocked && level < 2) break;
@@ -432,8 +434,11 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
                 if (selection == MarkerStep.TooClose)
                 {
                     var distance = MarkerPlacement.PlayerDistance(view.Value.Choice.Pixel, movement, view.Value.Grid, width, height);
+                    var nextZoom = MarkerPlacement.ZoomForClearance(view.Value.Zoom, level, distance, width, destination, moved);
+                    if (movement.PreferWideZoom && nextZoom < 2.0)
+                        throw new InvalidOperationException("标记导航目标在宽视野下距角色过近，需改用偏移标点");
                     blocked = true;
-                    zoomLimit = MarkerPlacement.ZoomForClearance(view.Value.Zoom, level, distance, width, destination, moved);
+                    zoomLimit = nextZoom;
                     zoomCenter = view.Value.Grid.WorldCenter(width, height);
                     Logger.LogInformation("标记导航 目标距角色 {Distance:F1} px，放大后重新定位", distance);
                     break;
@@ -468,6 +473,8 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
                     await runtime.Delay(500, ct);
                     continue;
                 }
+                if (movement.PreferWideZoom)
+                    throw new InvalidOperationException("标记导航目标在宽视野下被地图图标遮挡");
                 blocked = true;
                 zoomCenter = view.Value.Grid.WorldCenter(width, height);
                 zoomLimit = 1.75;
@@ -614,10 +621,14 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
         }
     }
 
-    // 缩小以增加可见地标。遮挡时转为放大，直到能单独点击该节点。
-    private static IEnumerable<double> ZoomLevels(double maximum)
+    /// <summary>
+    /// 选择大地图标点时的候选缩放档位。宽视野模式（黑雾区开图）始终保持 >= 2.0，避免周围地标出界。
+    /// </summary>
+    internal static IReadOnlyList<double> SelectZoomLevels(double maximum, bool preferWideZoom)
     {
-        foreach (var level in new[] { 2.0, 2.5, 3, 3.5, 4, 1.75, 1.5, 1.25, 1 })
-            if (level <= maximum) yield return level;
+        double[] levels = preferWideZoom
+            ? [2.5, 3.0, 3.5, 4.0, 2.0]
+            : [2.0, 2.5, 3, 3.5, 4, 1.75, 1.5, 1.25, 1];
+        return levels.Where(level => level <= maximum).ToArray();
     }
 }

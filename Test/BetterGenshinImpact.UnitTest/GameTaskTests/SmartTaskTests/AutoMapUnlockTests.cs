@@ -1,7 +1,9 @@
 using System.IO;
 using System.Reflection;
 using BetterGenshinImpact.GameTask.AutoMapUnlock;
+using BetterGenshinImpact.GameTask.AutoPathing.MapMarker;
 using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
+using BetterGenshinImpact.GameTask.Common.Map.MiniMap;
 using BetterGenshinImpact.GameTask.SmartTask;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
 using BetterGenshinImpact.GameTask.SoloTask;
@@ -263,5 +265,200 @@ public sealed class AutoMapUnlockTests
         Assert.False(AutoMapUnlockTask.ShouldFallbackToVisualAfterMarkerFailure(300, 100, 100, 100, llmAvailable: true, failureReason: "character_dead"));
         Assert.False(AutoMapUnlockTask.ShouldFallbackToVisualAfterMarkerFailure(300, 100, 100, 100, llmAvailable: true, failureReason: "target_timeout"));
         Assert.False(AutoMapUnlockTask.ShouldFallbackToVisualAfterMarkerFailure(300, 100, 100, 100, llmAvailable: true, failureMessage: "标记导航失败：游戏已关闭或失去焦点。"));
+    }
+
+    [Fact]
+    public void MapUnlockPlanner_FiltersUndergroundWaypoints_WhileKeepingAllStatues()
+    {
+        var points = new[]
+        {
+            new GiTpPosition { Id = "st_water", Name = "七天神像-火", Country = "纳塔", Type = "Goddess", Position = [-2656, 229.6m, 8578], Areas = ["涌流地", "溶水域"] },
+            new GiTpPosition { Id = "st_deep", Name = "七天神像-火", Country = "纳塔", Type = "Goddess", Position = [-2000, -80m, 8600], Areas = ["地下洞窟"] },
+            new GiTpPosition { Id = "wp_surface", Name = "地表锚点", Country = "纳塔", Type = "TeleportWaypoint", Position = [-1500, 140m, 8000], Areas = ["坚岩隘谷"] },
+            new GiTpPosition { Id = "wp_ruin_surface", Name = "遗迹旁锚点", Country = "纳塔", Type = "TeleportWaypoint", Position = [-1600, 120m, 8100], Areas = ["古老遗迹"] },
+            new GiTpPosition { Id = "wp_deep", Name = "地底锚点", Country = "纳塔", Type = "TeleportWaypoint", Position = [466, -609.5m, 10613], Areas = ["奥奇卡纳塔", "噩梦的温床"] },
+            new GiTpPosition { Id = "wp_cave", Name = "洞窟锚点", Country = "纳塔", Type = "TeleportWaypoint", Position = [-1800, 40m, 8112], Areas = ["火榴树根系·温热洞窟"] },
+            new GiTpPosition { Id = "wp_underwater", Name = "水下锚点", Country = "枫丹", Type = "TeleportWaypoint", Position = [2000, 295m, 4000], Areas = ["枫丹廷区", "神秘的水下遗迹"] },
+            new GiTpPosition { Id = "wp_split", Name = "横裂锚点", Country = "纳塔", Type = "TeleportWaypoint", Position = [-1426, 65m, 8269], Areas = ["坚岩隘谷", "硫晶支脉", "山脉的横裂"] }
+        };
+
+        var filtered = MapUnlockPlanner.BuildTargets(points, "全部", unlockStatuesFirst: true, includeWaypoints: true, skipUndergroundWaypoints: true);
+        Assert.Equal(["st_water", "st_deep", "wp_ruin_surface", "wp_surface"], filtered.Select(t => t.Id).ToArray());
+
+        var unfiltered = MapUnlockPlanner.BuildTargets(points, "全部", unlockStatuesFirst: true, includeWaypoints: true, skipUndergroundWaypoints: false);
+        Assert.Equal(8, unfiltered.Count);
+    }
+
+    [Fact]
+    public void MapMarkerNavigation_SelectZoomLevels_StaysWideInFogMode()
+    {
+        var fogLevels = MapMarkerNavigation.SelectZoomLevels(4.0, preferWideZoom: true);
+        Assert.Equal([2.5, 3.0, 3.5, 4.0, 2.0], fogLevels);
+        Assert.All(fogLevels, z => Assert.True(z >= 2.0));
+
+        var normalLevels = MapMarkerNavigation.SelectZoomLevels(4.0, preferWideZoom: false);
+        Assert.Equal([2.0, 2.5, 3.0, 3.5, 4.0, 1.75, 1.5, 1.25, 1.0], normalLevels);
+
+        var cappedFog = MapMarkerNavigation.SelectZoomLevels(3.0, preferWideZoom: true);
+        Assert.Equal([2.5, 3.0, 2.0], cappedFog);
+    }
+
+    [Fact]
+    public void AutoPathingRoadIndex_LoadsTeyvatSegmentsAndFiltersTeleportsAndSwim()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"bgi_road_index_test_{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+            File.WriteAllText(Path.Combine(tempDir, "teyvat_ok.json"), """
+            {
+              "info": { "map_name": "Teyvat", "name": "ok" },
+              "positions": [
+                { "type": "teleport", "move_mode": "walk", "x": 100.0, "y": 100.0 },
+                { "type": "path", "move_mode": "walk", "x": 120.0, "y": 100.0 },
+                { "type": "path", "move_mode": "swim", "x": 140.0, "y": 100.0 },
+                { "type": "path", "move_mode": "dash", "x": 160.0, "y": 100.0 },
+                { "type": "path", "move_mode": "dash", "x": 500.0, "y": 100.0 },
+                { "type": "path", "move_mode": "walk", "x": 501.0, "y": 100.0 }
+              ]
+            }
+            """);
+            File.WriteAllText(Path.Combine(tempDir, "other_map.json"), """
+            {
+              "info": { "map_name": "Enkanomiya", "name": "skip" },
+              "positions": [
+                { "type": "path", "move_mode": "walk", "x": 0.0, "y": 0.0 },
+                { "type": "path", "move_mode": "walk", "x": 20.0, "y": 0.0 }
+              ]
+            }
+            """);
+            File.WriteAllText(Path.Combine(tempDir, "corrupt.json"), "{ invalid json");
+
+            var segments = AutoPathingRoadIndex.LoadFromDirectories([tempDir]);
+            Assert.Equal(2, segments.Count);
+            Assert.Contains(new RoadSegment(100, 100, 120, 100), segments);
+            Assert.Contains(new RoadSegment(140, 100, 160, 100), segments);
+
+            var hit = AutoPathingRoadIndex.QueryInBounds(segments, 95, 125, 95, 105);
+            Assert.Single(hit);
+            Assert.Equal(new RoadSegment(100, 100, 120, 100), hit[0]);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void TeyvatRoadAStarPlanner_DetoursAroundCliffWall_AndUsesVerifiedHighwayBridge()
+    {
+        // 往返精度与已知锚点对齐（纳塔 1166 & 蒙德 5）
+        var natlanPx = TeyvatRoadAStarPlanner.WorldToPixel256(7745.57, -1395.92);
+        var natlanRound = TeyvatRoadAStarPlanner.Pixel256ToWorld(natlanPx.X, natlanPx.Y);
+        Assert.Equal(7745.57, natlanRound.X, 4);
+        Assert.Equal(-1395.92, natlanRound.Y, 4);
+
+        var mondPx = TeyvatRoadAStarPlanner.WorldToPixel256(-874.22, 1993.73);
+        Assert.Equal(4314.555, mondPx.X, 2);
+        Assert.Equal(2573.5675, mondPx.Y, 2);
+
+        // 1) 合成地形图：平缓陆地 145，中间垂直峭壁带（y=80..220，宽 9px 高对比阶梯确保梯度 >= 48），在 ROI 内上方 y=55..79 留缺口
+        const double originX = 120;
+        const double originY = 120;
+        using var cliffMap = new Mat(new Size(240, 240), MatType.CV_8UC1, Scalar.All(145));
+        for (var y = 80; y < 220; y++)
+        {
+            for (var x = 116; x <= 124; x++)
+            {
+                cliffMap.Set(y, x, (byte)((((x - 116) / 2) % 2 == 0) ? 20 : 180));
+            }
+        }
+
+        var startA = TeyvatRoadAStarPlanner.Pixel256ToWorld(70, 120, originX, originY);
+        var goalA = TeyvatRoadAStarPlanner.Pixel256ToWorld(170, 120, originX, originY);
+        var detourRoute = TeyvatRoadAStarPlanner.PlanOnCostmap(cliffMap, startA, goalA, [], maxLegMeters: 100, originPxX: originX, originPxY: originY);
+        Assert.True(detourRoute.UsedTerrainCostmap);
+        Assert.True(detourRoute.RouteLengthMeters > detourRoute.DirectDistanceMeters + 100,
+            $"期望绕行总长 > {detourRoute.DirectDistanceMeters + 100:0.0}m，实际 {detourRoute.RouteLengthMeters:0.0}m");
+        // 确认路径通过上方缺口（对应像素 y < 80）
+        var minPy = detourRoute.Waypoints.Min(wp => TeyvatRoadAStarPlanner.WorldToPixel256(wp.X, wp.Y, originX, originY).Y);
+        Assert.True(minPy < 80, $"期望绕过上方缺口 (y < 80)，实际最小 y = {minPy:0.0}");
+
+        // 2) 合成水域阻隔 + 一条实测 AutoPathing 桥路（通过 y=150）
+        using var waterMap = new Mat(new Size(240, 240), MatType.CV_8UC1, Scalar.All(145));
+        Cv2.Rectangle(waterMap, new Rect(105, 0, 30, 240), Scalar.All(55), -1);
+        var bridgeLeft = TeyvatRoadAStarPlanner.Pixel256ToWorld(65, 150, originX, originY);
+        var bridgeRight = TeyvatRoadAStarPlanner.Pixel256ToWorld(175, 150, originX, originY);
+        var bridgeSegments = new[] { new RoadSegment(bridgeLeft.X, bridgeLeft.Y, bridgeRight.X, bridgeRight.Y) };
+        var bridgeRoute = TeyvatRoadAStarPlanner.PlanOnCostmap(waterMap, startA, goalA, bridgeSegments, maxLegMeters: 80, originPxX: originX, originPxY: originY);
+        Assert.True(bridgeRoute.HighwayPointCount > 0);
+        var maxPy = bridgeRoute.Waypoints.Max(wp => TeyvatRoadAStarPlanner.WorldToPixel256(wp.X, wp.Y, originX, originY).Y);
+        Assert.InRange(maxPy, 138, 162);
+
+        // 3) 无底图且无路网时安全回退分段直线
+        var fallback = TeyvatRoadAStarPlanner.PlanOnCostmap(null, new Point2d(0, 0), new Point2d(250, 0), [], maxLegMeters: 100);
+        Assert.False(fallback.UsedTerrainCostmap);
+        Assert.True(fallback.Waypoints.Count >= 3);
+        Assert.Equal(250, fallback.Waypoints[^1].X, 1);
+    }
+
+    [Fact]
+    public void AutoMapUnlockTask_BuildMarkerApproachStops_KeepsClearanceFromTargetIcon()
+    {
+        var target = new MapUnlockTarget("1166", "七天神像-火", "纳塔", "Goddess", 300, 100, true);
+        var anchor = new Point2d(0, 100);
+
+        // 含尾部距目标 < 45m 碎点（应被过滤并替换为约 58m 安全停靠点）
+        var rawWaypoints = new[] { new Point2d(100, 100), new Point2d(190, 100), new Point2d(280, 100), new Point2d(300, 100) };
+        var stops = AutoMapUnlockTask.BuildMarkerApproachStops(rawWaypoints, anchor, target, finalOffsetMeters: 58.0);
+        Assert.Equal(3, stops.Count);
+        var finalDist = Math.Sqrt(Math.Pow(stops[^1].X - target.X, 2) + Math.Pow(stops[^1].Y - target.Y, 2));
+        Assert.InRange(finalDist, 54, 62);
+
+        // 最后一个中继点已在 [45, 85]m 区间内，不应再追加折返点
+        var alreadyClear = new[] { new Point2d(120, 100), new Point2d(235, 100), new Point2d(300, 100) };
+        var stopsNoFold = AutoMapUnlockTask.BuildMarkerApproachStops(alreadyClear, anchor, target, finalOffsetMeters: 58.0);
+        Assert.Equal([new Point2d(120, 100), new Point2d(235, 100)], stopsNoFold);
+    }
+
+    [Fact]
+    public void MapMarkerNavigation_StopZoomLevels_RespectsPreferWideZoom()
+    {
+        var wideStops = MapMarkerNavigation.StopZoomLevels(2.5, preferWideZoom: true).ToArray();
+        Assert.Equal([2.5, 2.25, 2.0], wideStops);
+        Assert.All(wideStops, z => Assert.True(z >= 2.0));
+
+        var defaultStops = MapMarkerNavigation.StopZoomLevels(2.5).ToArray();
+        Assert.Equal(1.0, defaultStops[^1]);
+        Assert.True(defaultStops.Length > wideStops.Length);
+    }
+
+    [Fact]
+    public void AutoMapUnlockTask_ObserveMiniMapCamera_HandlesBgraNonStandardSize()
+    {
+        using var bgra = new Mat(new Size(300, 300), MatType.CV_8UC4, new Scalar(120, 140, 160, 255));
+        using var camera = new MiniMapPreprocessor();
+
+        var (angle, confidence) = AutoMapUnlockTask.ObserveMiniMapCamera(bgra, camera);
+        Assert.True(float.IsFinite(angle));
+        Assert.True(float.IsFinite(confidence));
+    }
+
+    [Fact]
+    public void TeyvatRoadAStarPlanner_PrunesTrailingMicroPointsNearGoal()
+    {
+        // 构造一段略长于 maxLegMeters 的直线，确保终点前不会保留 < 22m 的碎步中继点
+        var route = TeyvatRoadAStarPlanner.PlanOnCostmap(null, new Point2d(0, 0), new Point2d(110, 0), [], maxLegMeters: 100);
+        Assert.True(route.Waypoints.Count >= 1);
+        Assert.Equal(110, route.Waypoints[^1].X, 1);
+        for (var i = 0; i < route.Waypoints.Count - 1; i++)
+        {
+            var dx = route.Waypoints[i].X - route.Waypoints[^1].X;
+            var dy = route.Waypoints[i].Y - route.Waypoints[^1].Y;
+            Assert.True(Math.Sqrt(dx * dx + dy * dy) >= 22.0);
+        }
     }
 }

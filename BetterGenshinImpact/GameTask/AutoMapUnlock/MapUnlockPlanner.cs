@@ -41,6 +41,49 @@ public static class MapUnlockPlanner
         "纳塔", "挪德卡莱", "枫丹", "须弥", "稻妻", "璃月", "蒙德", "至冬", "全部"
     });
 
+    private static readonly string[] UndergroundAreaKeywords =
+    [
+        "地下", "洞窟", "地底", "下层", "水下", "暗道", "洞穴", "横裂", "石室",
+        "之底", "遗迹·", "试炼遗迹", "漫水的古迹", "隐世修行之处"
+    ];
+
+    /// <summary>
+    /// 判断指定点位是否明显位于地下洞窟、水下遗迹或深层地底（七天神像均位于地表，始终返回 false）。
+    /// </summary>
+    internal static bool IsLikelyUndergroundOrCave(GiTpPosition point)
+    {
+        if (string.Equals(point.Type, "Goddess", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (point.Position is { Length: >= 3 } && (double)point.Position[1] < -30.0)
+        {
+            return true;
+        }
+
+        if (point.Areas is { Length: > 0 })
+        {
+            foreach (var area in point.Areas)
+            {
+                if (string.IsNullOrWhiteSpace(area))
+                {
+                    continue;
+                }
+
+                foreach (var keyword in UndergroundAreaKeywords)
+                {
+                    if (area.Contains(keyword, StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>
     /// 过滤并规划待解锁目标顺序：默认先按最近邻链式串起全部七天神像解开黑雾，再串起普通传送锚点。
     /// </summary>
@@ -51,7 +94,8 @@ public static class MapUnlockPlanner
         bool includeWaypoints,
         ISet<string>? completedIds = null,
         double? startX = null,
-        double? startY = null)
+        double? startY = null,
+        bool skipUndergroundWaypoints = true)
     {
         ArgumentNullException.ThrowIfNull(allPoints);
 
@@ -76,6 +120,11 @@ public static class MapUnlockPlanner
             var isStatue = string.Equals(p.Type, "Goddess", StringComparison.OrdinalIgnoreCase);
             var isWaypoint = string.Equals(p.Type, "TeleportWaypoint", StringComparison.OrdinalIgnoreCase);
             if (!isStatue && !(includeWaypoints && isWaypoint))
+            {
+                continue;
+            }
+
+            if (skipUndergroundWaypoints && !isStatue && IsLikelyUndergroundOrCave(p))
             {
                 continue;
             }

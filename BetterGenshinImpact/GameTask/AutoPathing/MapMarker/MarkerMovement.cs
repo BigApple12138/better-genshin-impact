@@ -14,6 +14,10 @@ internal readonly record struct MarkerMovement(string MoveMode, bool Precise, do
     // 仅拖图时记录角色世界坐标，供后续净距和方位校正共用。
     internal OpenCvSharp.Point2d? PlayerOrigin { get; init; }
     internal double FacingCorrection { get; init; }
+    /// <summary>
+    /// 黑雾区开图时优先使用宽视野缩放（>= 2.0），避免放大到 1.x 将周围地标挤出视口导致网络定位内点归零。
+    /// </summary>
+    internal bool PreferWideZoom { get; init; }
     internal const double FacingTolerance = 2;
 
     // 沿用地图追踪图像坐标下的到达阈值。

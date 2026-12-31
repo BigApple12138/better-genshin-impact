@@ -14,6 +14,9 @@ public sealed class AutoMapUnlockParam
     /// <summary>可选覆盖：是否包含普通传送锚点。</summary>
     public bool? IncludeWaypoints { get; set; }
 
+    /// <summary>可选覆盖：是否自动跳过明显位于地下洞窟、水下或深层地底的普通传送锚点。</summary>
+    public bool? SkipUndergroundWaypoints { get; set; }
+
     /// <summary>可选覆盖：沿途是否开箱/清怪。</summary>
     public bool? OpenChestsAlongWay { get; set; }
 

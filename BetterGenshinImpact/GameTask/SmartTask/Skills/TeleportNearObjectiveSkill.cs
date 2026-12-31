@@ -1021,10 +1021,11 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         int pickIndex,
         CancellationToken ct)
     {
-        for (var attempt = 0; attempt < 3; attempt++)
+        for (var attempt = 0; attempt < 4; attempt++)
         {
             ct.ThrowIfCancellationRequested();
             LandmarkGrid? grid = null;
+            double? lastZoom = null;
             var candidates = new List<(double Px, double Py, double Wx, double Wy, double Dist)>();
             var mapW = 1920;
             var mapH = 1080;
@@ -1040,6 +1041,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 var positioning = new BigMapPositioning(tpConfig, TaskControl.Logger);
                 if (positioning.CheckMap(mapCapture, out var zoom) && zoom is double z)
                 {
+                    lastZoom = z;
                     grid = positioning.GetGrid(mapCapture.CacheGreyMat, mapName, z);
                 }
 
@@ -1140,11 +1142,14 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 return (false, lastReason, null, null);
             }
 
-            if (attempt < 2)
+            if (attempt < 3)
             {
-                TaskControl.Logger.LogInformation("黑雾网络定位未取到网格或可见蓝锚点（网格存在={HasGrid}，第 {Attempt} 次缩小视野重扫）", grid != null, attempt + 1);
+                var scrollNotches = !lastZoom.HasValue || lastZoom.Value < 2.2 ? 14 : 10;
+                TaskControl.Logger.LogInformation(
+                    "黑雾网络定位未取到网格或可见蓝锚点（网格存在={HasGrid}，缩放={Zoom}，第 {Attempt} 次缩小视野重扫 {Notches} 格）",
+                    grid != null, lastZoom.HasValue ? $"{lastZoom.Value:0.00}" : "未知", attempt + 1, scrollNotches);
                 runtime.GameRegionMove((rect, _) => (rect.Width / 2.0, rect.Height / 2.0));
-                for (var notch = 0; notch < 8; notch++)
+                for (var notch = 0; notch < scrollNotches; notch++)
                 {
                     ct.ThrowIfCancellationRequested();
                     InputHub.Foreground.Mouse.VerticalScroll(-1);
