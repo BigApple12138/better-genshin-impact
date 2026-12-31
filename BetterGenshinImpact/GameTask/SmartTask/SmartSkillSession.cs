@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -78,7 +79,37 @@ public sealed class SmartSkillSession
     /// <summary>
     /// 当前委托已成功执行过的本地路径文件集合，避免多阶段串联委托重复跑回第 1 阶段起点。
     /// </summary>
-    public HashSet<string> CompletedPathFiles { get; } = new(System.StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> CompletedPathFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 本轮确认无法切换的大区名（如未解锁的「至冬」），不随切换委托清空，用于 0ms 跳过同大区候选锚点。
+    /// </summary>
+    public HashSet<string> UnavailableTeleportCountries { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 本轮已判定卡滞跳过的归一化委托名，不随切换委托清空，防止切走后又切回死磕。
+    /// </summary>
+    public HashSet<string> StuckCommissionNames { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 当前委托是否已放行过一次圈内无血条脱手技能试探（应对烽火台/高台残余怪）。
+    /// </summary>
+    public string? BlindProbeFightAttemptedKey { get; set; }
+
+    /// <summary>
+    /// 最近一次被接纳的玩家世界坐标时间戳（UTC），用于过滤单帧不可能跳变。
+    /// </summary>
+    internal DateTimeOffset? LastPlayerPositionUpdatedUtc { get; set; }
+
+    /// <summary>
+    /// 最近一次成功传送或跑完路径的时间戳（UTC），刚传送后的短暂窗口内豁免位置跳变校验。
+    /// </summary>
+    internal DateTimeOffset? LastTeleportSucceededUtc { get; set; }
+
+    /// <summary>
+    /// 待二次确认的疑似大跨度跳变位置（连续两帧一致才正式采纳）。
+    /// </summary>
+    internal MapCoordinate? PendingJumpPosition { get; set; }
 
     /// <summary>
     /// 最近一次成功传送的传送点 ID。
@@ -145,6 +176,8 @@ public sealed class SmartSkillSession
         FailedTeleportIds.Clear();
         FailedPathFiles.Clear();
         CompletedPathFiles.Clear();
+        BlindProbeFightAttemptedKey = null;
+        PendingJumpPosition = null;
         LastTeleportId = null;
     }
 

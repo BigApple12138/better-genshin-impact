@@ -344,6 +344,8 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                     if (fogBlocked)
                     {
                         _session.LastPlayerPosition = null;
+                        _session.LastPlayerPositionUpdatedUtc = null;
+                        _session.PendingJumpPosition = null;
                         ResetPlayerPosition();
                         if (!_wasFogSuppressed)
                         {
@@ -358,11 +360,13 @@ public sealed class LivePerceptionBus : IAsyncDisposable, IDisposable
                         {
                             fogBlocked = true;
                             _session.LastPlayerPosition = null;
+                            _session.LastPlayerPositionUpdatedUtc = null;
+                            _session.PendingJumpPosition = null;
                             ResetPlayerPosition();
                         }
                         else if (playerCoord != null)
                         {
-                            _session.LastPlayerPosition = playerCoord;
+                            playerCoord = GameObserver.AcceptOrRejectPlayerPosition(_session, playerCoord, frameTime);
                         }
                     }
 

@@ -12,7 +12,9 @@ using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.Pulonia.Services;
 using BetterGenshinImpact.View.Pages.SoloTaskSettings;
 using BetterGenshinImpact.ViewModel.SoloTaskSettings;
+using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
+using OpenCvSharp;
 using System.Reflection;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.SmartTaskTests;
@@ -357,5 +359,146 @@ public sealed class OneDragonSettingsAndCombatFixTests
         Assert.False(WalkTowardObjectiveSkill.IsVerifiedFallbackMarkerDistance(150, 148));
         Assert.False(WalkTowardObjectiveSkill.IsVerifiedFallbackMarkerDistance(57, null));
         Assert.False(WalkTowardObjectiveSkill.IsVerifiedFallbackMarkerDistance(null, 55));
+    }
+
+    [Fact]
+    public void GameObserver_RejectsUniformScreenMiniMap_AndSingleFrameImpossibleJump()
+    {
+        using var blueSea = new Mat(new Size(212, 212), MatType.CV_8UC3, new Scalar(200, 120, 40));
+        using var whiteLoad = new Mat(new Size(212, 212), MatType.CV_8UC3, new Scalar(250, 250, 250));
+        using var textured = new Mat(new Size(212, 212), MatType.CV_8UC3, new Scalar(120, 130, 110));
+        Cv2.Rectangle(textured, new Rect(20, 20, 70, 70), new Scalar(60, 80, 50), -1);
+        Cv2.Rectangle(textured, new Rect(120, 110, 70, 70), new Scalar(180, 170, 150), -1);
+
+        Assert.True(GameObserver.IsDarkFeaturelessMiniMap(blueSea));
+        Assert.True(GameObserver.IsDarkFeaturelessMiniMap(whiteLoad));
+        Assert.False(GameObserver.IsDarkFeaturelessMiniMap(textured));
+
+        var session = new SmartSkillSession();
+        var t0 = DateTimeOffset.UtcNow;
+        var mondstadt = new MapCoordinate(-1842.2, 2876.6, "Teyvat");
+        Assert.Equal(mondstadt, GameObserver.AcceptOrRejectPlayerPosition(session, mondstadt, t0));
+
+        // 溺水黑屏幻觉出至冬坐标（单帧 > 1200m）：必须拒绝并保留蒙德坐标
+        var fakeSnezhnaya = new MapCoordinate(4861.4, 9623.9, "Teyvat");
+        Assert.Null(GameObserver.AcceptOrRejectPlayerPosition(session, fakeSnezhnaya, t0.AddSeconds(1)));
+        Assert.Equal(mondstadt, session.LastPlayerPosition);
+
+        // 连续两帧一致确认真实位移/重生后，允许接纳
+        Assert.Equal(fakeSnezhnaya, GameObserver.AcceptOrRejectPlayerPosition(session, fakeSnezhnaya, t0.AddSeconds(2)));
+        Assert.Equal(fakeSnezhnaya, session.LastPlayerPosition);
+    }
+
+    [Fact]
+    public void TeleportNearObjectiveSkill_BlacklistsFailedCountry_AndAllowsSwimmingTeleport()
+    {
+        var candidates = new List<TeleportCandidateSummary>
+        {
+            new(0, "id_s1", "雪桦车站", "至冬", 4799.5, 9343.6, 287, "正南 287", false),
+            new(1, "id_s2", "大枢纽", "至冬", 4393.1, 9508.8, 480, "正西 480", false),
+            new(2, "id_m1", "望风山地", "蒙德", -1627.5, 2832.8, 224, "正西 224", false)
+        };
+        var failedIds = new HashSet<string>(StringComparer.Ordinal);
+        var blocked = TeleportNearObjectiveSkill.MarkCountryCandidatesFailed(candidates, "至冬", failedIds);
+
+        Assert.Equal(2, blocked);
+        Assert.True(candidates[0].Failed);
+        Assert.True(candidates[1].Failed);
+        Assert.False(candidates[2].Failed);
+        Assert.Contains("id_s1", failedIds);
+        Assert.Contains("id_s2", failedIds);
+        Assert.DoesNotContain("id_m1", failedIds);
+
+        // 游泳/溺水状态必须允许自动传送回岸上锚点
+        Assert.False(TeleportNearObjectiveSkill.ShouldRejectFarFallbackTeleport(-1, 57, 250, isSwimming: true));
+        Assert.True(TeleportNearObjectiveSkill.ShouldRejectFarFallbackTeleport(-1, 57, 250, isSwimming: false));
+    }
+
+    [Fact]
+    public void AutoFightSkill_ShouldAllowBlindAreaProbeFight_AllowsOncePerCombatArea()
+    {
+        var inArea = new TrackerObservation("清剿烽火台上的魔物 已到达任务区域", null, null, null);
+        var farAway = new TrackerObservation("清剿烽火台上的魔物 57m", 57, null, null);
+
+        Assert.True(SmartAutoFightSkill.ShouldAllowBlindAreaProbeFight(inArea, "新的风暴尚未出现", null));
+        Assert.False(SmartAutoFightSkill.ShouldAllowBlindAreaProbeFight(inArea, "新的风暴尚未出现", "新的风暴尚未出现"));
+        Assert.False(SmartAutoFightSkill.ShouldAllowBlindAreaProbeFight(farAway, "新的风暴尚未出现", null));
+        Assert.False(SmartAutoFightSkill.ShouldAllowBlindAreaProbeFight(
+            new TrackerObservation("与芬德对话", null, null, null), "新的风暴尚未出现", null));
+    }
+
+    [Fact]
+    public void SmartAgentLoop_NormalizeTrackerObjective_StripsAreaArrivalAndOcrNoise()
+    {
+        Assert.Equal("清剿烽火台上的魔物", SmartAgentLoop.NormalizeTrackerObjective("清剿烽火台上的魔物 已到达任务区域"));
+        Assert.Equal("清剿烽火台上的魔物", SmartAgentLoop.NormalizeTrackerObjective("白 清剿烽火台上的魔物 57m"));
+        Assert.Equal("清剿烽火台上的魔物", SmartAgentLoop.NormalizeTrackerObjective("中 清剿烽火台上的魔物 到达任务区域"));
+    }
+
+    [Fact]
+    public async Task SmartAgentLoop_BlocksPingPongBackToStuckCommission_AndExitsGracefullyWhenAllStuck()
+    {
+        var commissions = new CommissionList(true, 1, 4,
+        [
+            new CommissionEntry(0, "极速前进", "极速前进"),
+            new CommissionEntry(1, "新的风暴尚未出现", "新的风暴尚未出现")
+        ], "test");
+        var activeTitle = "新的风暴尚未出现";
+        var activeTracker = "清剿烽火台上的魔物 已到达任务区域";
+        var stuckRecorded = new List<string>();
+        var decisionsExecuted = new List<string>();
+        var loop = new SmartAgentLoop(new SmartAgentLimits(80, 10, 10, false), NullLogger.Instance);
+
+        var result = await loop.RunAsync(
+            observe: req => new GameObservation
+            {
+                UiState = SmartUiState.MainUi,
+                Commissions = commissions,
+                Tracker = new TrackerObservation(activeTracker, null, null, null),
+                ActiveCommission = new CommissionKnowledgeEntry(activeTitle, CommissionCategory.Combat, "测试", [], ""),
+                LastTool = req.Steps == 0 ? null : "move_character",
+                LastToolCode = req.LastToolResult?.Code,
+                StepsUsed = req.Steps,
+                LlmCallsUsed = req.LlmCalls
+            },
+            decide: obs =>
+            {
+                // 即使 LLM 企图把极速前进切回已卡滞的「新的风暴尚未出现」，状态机也必须拦截
+                if (activeTitle == "极速前进")
+                {
+                    return Task.FromResult<(SmartDecision?, string?)>(
+                        (new SmartDecision("track_commission", new JObject { ["index"] = 1 }, "试图切回卡死委托"), "pingpong"));
+                }
+
+                return Task.FromResult<(SmartDecision?, string?)>(
+                    (new SmartDecision("move_character", new JObject { ["direction"] = "forward", ["duration_ms"] = 1000 }, "卡在塔底"), "move"));
+            },
+            execute: (decision, _) =>
+            {
+                decisionsExecuted.Add(decision.Tool);
+                if (decision.Tool == "read_commissions")
+                {
+                    return Task.FromResult(new SmartToolResult(true, "ok", "read"));
+                }
+
+                if (decision.Tool == "track_commission")
+                {
+                    var idx = decision.Args.Value<int>("index");
+                    activeTitle = idx == 0 ? "极速前进" : "新的风暴尚未出现";
+                    activeTracker = idx == 0 ? "在限定时间内抵达终点" : "清剿烽火台上的魔物 已到达任务区域";
+                    return Task.FromResult(new SmartToolResult(true, "ok", $"tracked {activeTitle}"));
+                }
+
+                return Task.FromResult(new SmartToolResult(true, "ok", "moved"));
+            },
+            log: null,
+            ct: CancellationToken.None,
+            elapsed: () => TimeSpan.FromSeconds(5),
+            onCommissionStuck: name => stuckRecorded.Add(name));
+
+        Assert.False(result.Success);
+        Assert.True(result.Partial);
+        Assert.Contains("新的风暴尚未出现", stuckRecorded);
+        Assert.Contains("均已卡滞或不可追踪", result.Message);
     }
 }

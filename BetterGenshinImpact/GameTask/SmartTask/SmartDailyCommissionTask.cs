@@ -439,7 +439,15 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
             // 3. 运行状态机循环（完成 4/4、超时、无法决策或取消时结束），并把系统自动步骤同步进长会话
             var result = await loop.RunAsync(Observe, DecideAsync, ExecuteAsync, log, ct,
                 logDirectory: runLogger?.RunDirectory,
-                onSystemStep: llmSession.RecordSystemEvent).ConfigureAwait(false);
+                onSystemStep: llmSession.RecordSystemEvent,
+                onCommissionStuck: name =>
+                {
+                    var key = SmartSkillSession.NormalizeCommissionName(name);
+                    if (!string.IsNullOrEmpty(key))
+                    {
+                        session.StuckCommissionNames.Add(key);
+                    }
+                }).ConfigureAwait(false);
             finalSummary = result.Message;
             TaskControl.Logger.LogInformation("智能每日委托结束：{Message}", result.Message);
 

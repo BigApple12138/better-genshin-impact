@@ -89,6 +89,11 @@ public sealed class SmartAgentLoop
     private const int MaxStepsWithoutCommissionProgress = 45;
 
     /// <summary>
+    /// 单个委托允许停留的最大步数上限：超过后标记为卡滞并切换下一条委托，防止单条任务拖死整条一条龙。
+    /// </summary>
+    internal const int MaxStepsPerCommission = 28;
+
+    /// <summary>
     /// 运行预算与模式。
     /// </summary>
     private readonly SmartAgentLimits _limits;
@@ -131,7 +136,8 @@ public sealed class SmartAgentLoop
         CancellationToken ct,
         Func<TimeSpan>? elapsed = null,
         string? logDirectory = null,
-        Action<string>? onSystemStep = null)
+        Action<string>? onSystemStep = null,
+        Action<string>? onCommissionStuck = null)
     {
         ArgumentNullException.ThrowIfNull(observe);
         ArgumentNullException.ThrowIfNull(decide);
@@ -352,8 +358,11 @@ public sealed class SmartAgentLoop
 
         // 3. 主循环：稀疏 LLM 决策 + 确定性快反射/回退，直到完成、超时或无法决策
         var futileCombatWalk = 0;
+        var stepsOnCurrentCommission = 0;
+        var pingPongRejectCount = 0;
         var forceSwitchCommission = false;
         var forceSwitchCursor = 0;
+        var stuckCommissions = new HashSet<string>(StringComparer.Ordinal);
         var consecutiveTalkReflexes = 0;
         var consecutiveDialogueFReflexes = 0;
         var verifyFailStreak = 0;
@@ -375,28 +384,72 @@ public sealed class SmartAgentLoop
                 return TimeoutResult();
             }
 
+            if (observation.StuckCommissions is { Count: > 0 })
+            {
+                foreach (var name in observation.StuckCommissions)
+                {
+                    var key = SmartSkillSession.NormalizeCommissionName(name);
+                    if (!string.IsNullOrEmpty(key))
+                    {
+                        stuckCommissions.Add(key);
+                    }
+                }
+            }
+
+            List<CommissionEntry> GetAvailableEntries(string? excludeTitle)
+            {
+                if (observation.Commissions is not { Entries.Count: > 0 })
+                {
+                    return [];
+                }
+
+                var untrackableNorms = (observation.UntrackableCommissions ?? Array.Empty<string>())
+                    .Select(SmartSkillSession.NormalizeCommissionName)
+                    .ToHashSet(StringComparer.Ordinal);
+                return observation.Commissions.Entries
+                    .Where(e =>
+                    {
+                        var norm = SmartSkillSession.NormalizeCommissionName(e.Name);
+                        if (string.IsNullOrEmpty(norm))
+                        {
+                            return false;
+                        }
+
+                        if (untrackableNorms.Contains(norm) || stuckCommissions.Contains(norm))
+                        {
+                            return false;
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(excludeTitle)
+                            && (e.Name.Contains(excludeTitle, StringComparison.Ordinal)
+                                || excludeTitle.Contains(e.Name, StringComparison.Ordinal)))
+                        {
+                            return false;
+                        }
+
+                        return true;
+                    })
+                    .ToList();
+            }
+
+            SmartAgentLoopResult AllStuckResult()
+            {
+                var message = $"剩余未完成委托均已卡滞或不可追踪（已完成 {doneCount}/{RequiredCommissions}），已自动止损退出并将控制权交回后续任务，共 {steps} 步、调用 LLM {llmCalls} 次；日志目录：{logDirectory ?? "未记录"}";
+                _logger.LogWarning("智能委托状态机自动止损：{Message}", message);
+                return new SmartAgentLoopResult(false, doneCount > 0, message, steps, llmCalls, doneCount, logDirectory);
+            }
+
             // 3.1 决策：对话界面优先走 0-LLM 快反射（最多连续 3 次），其余预算内调用 LLM，失败/耗尽时回退
             SmartDecision? decision = null;
             string? rawReply = null;
             string? tag = null;
             if (forceSwitchCommission && observation.Commissions is { Entries.Count: > 0 })
             {
-                var entries = observation.Commissions.Entries;
-                var untrackableNorms = (observation.UntrackableCommissions ?? Array.Empty<string>())
-                    .Select(SmartSkillSession.NormalizeCommissionName)
-                    .ToHashSet(StringComparer.Ordinal);
-                var available = entries
-                    .Where(e => !untrackableNorms.Contains(SmartSkillSession.NormalizeCommissionName(e.Name)))
-                    .ToList();
                 var currentTitle = prevBuiltinTitle ?? observation.ActiveCommission?.Title;
-                var pool = string.IsNullOrWhiteSpace(currentTitle)
-                    ? available
-                    : available.Where(e => string.IsNullOrWhiteSpace(e.Name)
-                                           || (!e.Name.Contains(currentTitle, StringComparison.Ordinal)
-                                               && !currentTitle.Contains(e.Name, StringComparison.Ordinal))).ToList();
+                var pool = GetAvailableEntries(currentTitle);
                 if (pool.Count == 0)
                 {
-                    pool = available.Count > 0 ? available : entries.ToList();
+                    return AllStuckResult();
                 }
 
                 var nextEntry = pool[forceSwitchCursor++ % pool.Count];
@@ -442,7 +495,60 @@ public sealed class SmartAgentLoop
                     (decision, rawReply) = await decide(observation).ConfigureAwait(false);
                 }
             }
-            if (decision == null)
+
+            // 拦截 LLM 试图切回已卡滞委托的乒乓行为
+            var rejectedPingPong = false;
+            if (decision is { Tool: "track_commission" }
+                && observation.Commissions is { Entries.Count: > 0 }
+                && decision.Args["index"]?.Value<int?>() is { } requestedIndex)
+            {
+                var requestedEntry = observation.Commissions.Entries.FirstOrDefault(e => e.Index == requestedIndex);
+                var requestedNorm = SmartSkillSession.NormalizeCommissionName(requestedEntry?.Name);
+                if (!string.IsNullOrEmpty(requestedNorm) && stuckCommissions.Contains(requestedNorm))
+                {
+                    var currentTitle = prevBuiltinTitle ?? observation.ActiveCommission?.Title;
+                    var otherPool = GetAvailableEntries(currentTitle);
+                    if (otherPool.Count > 0)
+                    {
+                        var nextEntry = otherPool[forceSwitchCursor++ % otherPool.Count];
+                        decision = new SmartDecision("track_commission",
+                            new JObject { ["index"] = nextEntry.Index },
+                            $"拦截切回已卡滞委托「{requestedEntry?.Name}」，改为尝试未卡滞候选");
+                        tag = "[回退]";
+                        pingPongRejectCount = 0;
+                    }
+                    else
+                    {
+                        var currentNorm = SmartSkillSession.NormalizeCommissionName(currentTitle);
+                        var currentAlreadyStuck = !string.IsNullOrEmpty(currentNorm) && stuckCommissions.Contains(currentNorm);
+                        if (currentAlreadyStuck || ++pingPongRejectCount >= 3)
+                        {
+                            if (!string.IsNullOrEmpty(currentNorm))
+                            {
+                                stuckCommissions.Add(currentNorm);
+                                onCommissionStuck?.Invoke(currentTitle!);
+                            }
+                            return AllStuckResult();
+                        }
+
+                        rejectedPingPong = true;
+                        decision = new SmartDecision("wait",
+                            new JObject { ["seconds"] = 1 },
+                            $"已拦截切回卡滞委托「{requestedEntry?.Name}」，保留当前未卡滞委托继续尝试");
+                        onSystemStep?.Invoke($"「{requestedEntry?.Name}」本轮已卡滞跳过，严禁再切回；请先调用 teleport_near_objective 检查本地路径或继续推进当前委托「{currentTitle}」。");
+                    }
+                }
+                else
+                {
+                    pingPongRejectCount = 0;
+                }
+            }
+            else if (decision != null && decision.Tool != "wait")
+            {
+                pingPongRejectCount = 0;
+            }
+
+            if (decision == null && !rejectedPingPong)
             {
                 decision = SmartFallbackPolicy.Decide(observation);
                 if (decision == null)
@@ -473,10 +579,12 @@ public sealed class SmartAgentLoop
             if (doneCount > prevDoneCount)
             {
                 stepsSinceCommissionProgress = 0;
+                stepsOnCurrentCommission = 0;
             }
             else
             {
                 stepsSinceCommissionProgress++;
+                stepsOnCurrentCommission++;
             }
 
             // 多阶段委托（鲁道夫→玛乔丽→鲁道夫）doneCount 只在结尾增长；
@@ -487,6 +595,10 @@ public sealed class SmartAgentLoop
             var switchedToDifferentCommission = !string.IsNullOrEmpty(prevBuiltinTitle)
                                                 && !string.IsNullOrEmpty(currentBuiltinTitle)
                                                 && !string.Equals(prevBuiltinTitle, currentBuiltinTitle, StringComparison.Ordinal);
+            if (switchedToDifferentCommission || (decision.Tool == "track_commission" && lastResult?.Success == true))
+            {
+                stepsOnCurrentCommission = 0;
+            }
             if (!string.IsNullOrWhiteSpace(trackerCore)
                 && (switchedToDifferentCommission || HasMeaningfulTrackerChange(prevTrackerCore, trackerCore))
                 && !seenTrackerCores.Contains(trackerCore))
@@ -539,10 +651,31 @@ public sealed class SmartAgentLoop
             {
                 futileCombatWalk = 0;
             }
-            if (futileCombatWalk >= 10)
+            var candidateStuckName = observation.ActiveCommission?.Title;
+            if (string.IsNullOrWhiteSpace(candidateStuckName))
             {
+                candidateStuckName = prevBuiltinTitle;
+            }
+            if (string.IsNullOrWhiteSpace(candidateStuckName))
+            {
+                candidateStuckName = prevTrackerCore;
+            }
+
+            var hasOtherCandidateOrPriorStuck = !string.IsNullOrWhiteSpace(candidateStuckName)
+                                                && (GetAvailableEntries(candidateStuckName).Count > 0 || stuckCommissions.Count > 0);
+            if (futileCombatWalk >= 10
+                || (stepsOnCurrentCommission >= MaxStepsPerCommission && hasOtherCandidateOrPriorStuck))
+            {
+                var stuckKey = SmartSkillSession.NormalizeCommissionName(candidateStuckName);
+                if (!string.IsNullOrEmpty(stuckKey))
+                {
+                    stuckCommissions.Add(stuckKey);
+                    onCommissionStuck?.Invoke(candidateStuckName!);
+                }
+
                 forceSwitchCommission = true;
                 futileCombatWalk = 0;
+                stepsOnCurrentCommission = 0;
             }
 
             // 3.3 自动校验先于 45 步熔断执行：确保刚打完最后一场战斗/结束对话的步先刷新 doneCount，再判断无进展熔断
@@ -678,6 +811,10 @@ public sealed class SmartAgentLoop
         // 处理中文“米”后直接跟标点或行尾等 \b 不一定命中的场景
         cleaned = Regex.Replace(cleaned, @"(?:高处|低处|地上|地下)?\s*\d+(?:\.\d+)?\s*米", string.Empty);
         cleaned = Regex.Replace(cleaned, @"(?:高处|低处|地上|地下)\s*$", string.Empty);
+        cleaned = cleaned.Replace("已到达任务区域", string.Empty, StringComparison.Ordinal)
+                         .Replace("到达任务区域", string.Empty, StringComparison.Ordinal);
+        // 剥离 OCR 偶发在追踪行首混入的单个孤立杂字（如 "白 清剿烽火台上的魔物"）
+        cleaned = Regex.Replace(cleaned, @"^\s*[\u4e00-\u9fa5]\s+(?=[\u4e00-\u9fa5]{2,})", string.Empty);
         return string.Join(' ', cleaned.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }
 

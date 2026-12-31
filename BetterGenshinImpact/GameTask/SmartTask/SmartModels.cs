@@ -184,6 +184,11 @@ public class GameObservation
     /// 已在大地图确认无追踪按钮（大概率已完成）的委托名列表，回退策略据此跳过。
     /// </summary>
     public IReadOnlyList<string>? UntrackableCommissions { get; set; }
+
+    /// <summary>
+    /// 本轮已判定卡滞跳过的归一化委托名列表，提示模型与状态机不再反复切回死磕。
+    /// </summary>
+    public IReadOnlyList<string>? StuckCommissions { get; set; }
 }
 
 /// <summary>

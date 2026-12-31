@@ -143,13 +143,22 @@ public sealed class GameObserver
             if (fogBlocked)
             {
                 session.LastPlayerPosition = null;
+                session.LastPlayerPositionUpdatedUtc = null;
+                session.PendingJumpPosition = null;
                 session.PerceptionBus?.ResetPlayerPosition();
             }
 
             if (playerCoord != null)
             {
-                session.LastPlayerPosition = playerCoord;
-                observation.PlayerPosition = playerCoord;
+                var accepted = AcceptOrRejectPlayerPosition(session, playerCoord, DateTimeOffset.UtcNow);
+                if (accepted != null)
+                {
+                    observation.PlayerPosition = accepted;
+                }
+                else if (session.LastPlayerPosition != null)
+                {
+                    observation.PlayerPosition = session.LastPlayerPosition;
+                }
             }
             else if (!fogBlocked && session.LastPlayerPosition != null)
             {
@@ -165,6 +174,10 @@ public sealed class GameObserver
         if (session.UntrackableCommissionNames.Count > 0)
         {
             observation.UntrackableCommissions = [.. session.UntrackableCommissionNames];
+        }
+        if (session.StuckCommissionNames.Count > 0)
+        {
+            observation.StuckCommissions = [.. session.StuckCommissionNames];
         }
         if (session.CandidateTeleports.Count > 0)
         {
@@ -408,6 +421,61 @@ public sealed class GameObserver
         return IsDarkFeaturelessMiniMap(miniMat);
     }
 
+    /// <summary>
+    /// 校验候选玩家世界坐标并拦截单帧不可能的大跨度跳变（如溺水黑屏误匹配到至冬）。
+    /// 仅当距离跳变超过 1200m 且非刚传送后，要求连续两帧位置一致（≤120m）才正式采纳。
+    /// </summary>
+    internal static MapCoordinate? AcceptOrRejectPlayerPosition(
+        SmartSkillSession session,
+        MapCoordinate? candidate,
+        DateTimeOffset nowUtc)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        if (candidate == null
+            || !double.IsFinite(candidate.X)
+            || !double.IsFinite(candidate.Y)
+            || Math.Abs(candidate.X) >= 15000
+            || Math.Abs(candidate.Y) >= 15000)
+        {
+            return null;
+        }
+
+        var prev = session.LastPlayerPosition;
+        var prevUpdated = session.LastPlayerPositionUpdatedUtc;
+        var recentTp = session.LastTeleportSucceededUtc is { } tpTime && (nowUtc - tpTime).TotalSeconds <= 15;
+        if (prev != null
+            && prevUpdated is { } lastTime
+            && (nowUtc - lastTime).TotalSeconds <= 12
+            && !recentTp
+            && string.Equals(prev.MapName, candidate.MapName, StringComparison.OrdinalIgnoreCase))
+        {
+            var jumpDist = Math.Sqrt((candidate.X - prev.X) * (candidate.X - prev.X)
+                                     + (candidate.Y - prev.Y) * (candidate.Y - prev.Y));
+            if (jumpDist > 1200.0)
+            {
+                var pending = session.PendingJumpPosition;
+                if (pending != null
+                    && string.Equals(pending.MapName, candidate.MapName, StringComparison.OrdinalIgnoreCase)
+                    && Math.Sqrt((candidate.X - pending.X) * (candidate.X - pending.X)
+                                 + (candidate.Y - pending.Y) * (candidate.Y - pending.Y)) <= 120.0)
+                {
+                    session.PendingJumpPosition = null;
+                    session.LastPlayerPosition = candidate;
+                    session.LastPlayerPositionUpdatedUtc = nowUtc;
+                    return candidate;
+                }
+
+                session.PendingJumpPosition = candidate;
+                return null;
+            }
+        }
+
+        session.PendingJumpPosition = null;
+        session.LastPlayerPosition = candidate;
+        session.LastPlayerPositionUpdatedUtc = nowUtc;
+        return candidate;
+    }
+
     internal static bool IsDarkFeaturelessMiniMap(Mat minimapBgr)
     {
         if (minimapBgr == null || minimapBgr.Empty() || minimapBgr.Cols < 40 || minimapBgr.Rows < 40)
@@ -436,7 +504,14 @@ public sealed class GameObserver
             return false;
         }
 
-        return Cv2.CountNonZero(inner) / (double)ringArea >= 0.88;
+        if (Cv2.CountNonZero(inner) / (double)ringArea >= 0.88)
+        {
+            return true;
+        }
+
+        // 一并拦截溺水淡黑、纯蓝海面与纯白加载屏（低方差或极端亮度），防止全图匹配幻觉出假坐标
+        Cv2.MeanStdDev(gray, out var meanScalar, out var stdScalar, ring);
+        return stdScalar.Val0 < 7.5 || meanScalar.Val0 < 35.0 || meanScalar.Val0 > 240.0;
     }
 
     /// <summary>

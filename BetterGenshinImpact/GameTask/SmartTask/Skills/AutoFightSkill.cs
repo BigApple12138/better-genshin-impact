@@ -256,6 +256,7 @@ public sealed class AutoFightSkill : ISmartSkill
                 var enemyVisibleThisSlice = skipDistanceGate || HasCloseEnemyInFrame(runtime, session);
                 // 常规 0/N 目标进圈无距离且视野内无敌人血条时，做两次换向环扫逼近以唤醒休眠遗迹守卫/埋地怪，
                 // 仍未见敌再暂缓开战，避免误杀休眠怪或对空气连放多段 E（标记驱动的哨塔/气球直接豁免）
+                var usedBlindAreaProbe = false;
                 if (!enemyVisibleThisSlice
                     && !needsCloseApproach
                     && beforeSliceTracker?.DistanceMeters == null
@@ -273,19 +274,38 @@ public sealed class AutoFightSkill : ISmartSkill
 
                     if (!enemyVisibleThisSlice && (beforeProgress0 == null || beforeProgress0.Value.Current == 0))
                     {
-                        return new SmartToolResult(false, "incomplete",
-                            $"进入委托圈内两次环扫逼近仍未发现可攻击敌人（追踪：{beforeSliceTracker?.Text ?? "无"}），暂不对空气空放技能，请走近目标或切换高处候选传送点");
+                        var probeKey = SmartSkillSession.NormalizeCommissionName(session.ActiveCommissionTitle);
+                        if (string.IsNullOrEmpty(probeKey))
+                        {
+                            probeKey = SmartSkillSession.NormalizeCommissionName(
+                                SmartAgentLoop.NormalizeTrackerObjective(beforeSliceTracker?.Text));
+                        }
+
+                        if (ShouldAllowBlindAreaProbeFight(beforeSliceTracker, probeKey, session.BlindProbeFightAttemptedKey))
+                        {
+                            session.BlindProbeFightAttemptedKey = probeKey;
+                            usedBlindAreaProbe = true;
+                            TaskControl.Logger.LogInformation("智能委托：圈内未见水平血条，放行 1 轮 12s 脱手技能试探（应对高台/烽火台残余怪）");
+                        }
+                        else
+                        {
+                            return new SmartToolResult(false, "incomplete",
+                                $"进入委托圈内两次环扫逼近仍未发现可攻击敌人（追踪：{beforeSliceTracker?.Text ?? "无"}），暂不对空气空放技能，请走近目标或切换高处候选传送点");
+                        }
                     }
                 }
 
-                var currentSlice = Math.Min(sliceSeconds, remainingSeconds);
+                var currentSlice = usedBlindAreaProbe
+                    ? Math.Min(12, remainingSeconds)
+                    : Math.Min(sliceSeconds, remainingSeconds);
                 var disableFinishDetect = ShouldDisableFinishDetect(
                     TrackerReader.IsChallengeActive(beforeSliceTracker?.Text),
                     session.ActiveCommissionKnowledge,
                     beforeSliceTracker?.Text);
-                var allowPostFightPickup = enemyVisibleThisSlice
-                                           || skipDistanceGate
-                                           || (beforeProgress0 is { Current: > 0 });
+                var allowPostFightPickup = !usedBlindAreaProbe
+                                           && (enemyVisibleThisSlice
+                                               || skipDistanceGate
+                                               || (beforeProgress0 is { Current: > 0 }));
                 var param = BuildOverworldFightParam(
                     useStrategyName,
                     config.AutoFightConfig,
@@ -937,6 +957,45 @@ public sealed class AutoFightSkill : ISmartSkill
         return tracker != null
                && TrackerReader.IsChallengeActive(tracker.Text)
                && tracker.MarkerXNormalized != null;
+    }
+
+    private static readonly string[] BlindProbeKeywords =
+    [
+        "烽火台", "高台", "哨塔", "高处", "魔物", "敌人", "丘丘人", "盗宝团", "愚人众", "残余"
+    ];
+
+    /// <summary>
+    /// 判断圈内水平视野未见到敌人血条时，是否允许放行 1 轮短时脱手技能试探（应对烽火台/木台高处弓箭手等水平视线盲区），
+    /// 同一委托至多放行一次，避免对空气反复空放技能。
+    /// </summary>
+    internal static bool ShouldAllowBlindAreaProbeFight(
+        TrackerObservation? tracker,
+        string? currentCommissionKey,
+        string? attemptedKey)
+    {
+        if (tracker == null
+            || tracker.DistanceMeters != null
+            || string.IsNullOrWhiteSpace(tracker.Text)
+            || string.IsNullOrWhiteSpace(currentCommissionKey)
+            || string.Equals(currentCommissionKey, attemptedKey, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (CommissionIntentClassifier.Classify(tracker.Text) != CommissionIntent.Combat)
+        {
+            return false;
+        }
+
+        foreach (var keyword in BlindProbeKeywords)
+        {
+            if (tracker.Text.Contains(keyword, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

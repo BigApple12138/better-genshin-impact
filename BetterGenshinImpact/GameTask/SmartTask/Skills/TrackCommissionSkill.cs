@@ -152,7 +152,7 @@ public sealed class TrackCommissionSkill : ISmartSkill
                 ? $"；知识库命中[{knowledge.Category}]：{knowledge.Goal}"
                 : string.Empty;
             var timedChallengeNote = knowledge?.Category == CommissionCategory.TimedChallenge
-                ? "；【注意】该委托属于限时跑酷类，若无本地预录路径脚本不建议原地盲跑，请优先切换追踪其他未完成委托"
+                ? "；【注意】该委托属于限时跑酷类：请先调用一次 teleport_near_objective 检查是否命中本地预录路径脚本；仅当未命中本地路径且远离起点时，再切换其他未完成委托"
                 : string.Empty;
 
             return new SmartToolResult(true, "ok",

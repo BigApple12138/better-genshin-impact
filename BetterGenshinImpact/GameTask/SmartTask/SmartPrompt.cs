@@ -134,6 +134,12 @@ public static class SmartPrompt
             .Append(obs.LlmCallsUsed).Append(" 次，已运行 ")
             .Append(obs.ElapsedSeconds.ToString("0.#")).Append(" 秒。\n");
 
+        if (obs.StuckCommissions is { Count: > 0 })
+        {
+            sb.Append("【已卡滞跳过委托】").AppendJoin("、", obs.StuckCommissions)
+                .Append("（本轮严禁再次切回这些委托）\n");
+        }
+
         // 6. 是否附带截图的说明，引导模型结合画面或仅凭文本判断
         sb.Append(hasImage
             ? "本消息附带一张当前游戏截图（位于文本之后），可辅助判断画面中的界面、小地图道路/河流/山脉与敌人位置。\n"

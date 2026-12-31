@@ -9,6 +9,7 @@ using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.Core.Recognition.OpenCv;
 using BetterGenshinImpact.Core.Simulator.Extensions;
+using BetterGenshinImpact.GameTask.AutoCrystalFly;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
@@ -85,6 +86,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
 
             string? initialTrackerText = null;
             double? initialDistance = null;
+            var isSwimming = false;
             var startedInBigMap = false;
             using (var initial = runtime.CaptureToRectArea())
             {
@@ -105,6 +107,8 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 }
                 else
                 {
+                    isSwimming = Bv.GetMotionStatus(initial) == MotionStatus.Normal
+                                 && LocomotionSafetyGate.IsSurroundedByWater(initial.SrcMat);
                     var initialTracker = tracker.Read(initial, session.MarkerMode);
                     initialTrackerText = initialTracker?.Text;
                     initialDistance = initialTracker?.DistanceMeters;
@@ -340,6 +344,12 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                     if (fallbackWaypoints.Count > 0)
                     {
                         var summaries = BuildCandidateSummaries(fallbackWaypoints, fallbackPos.X, fallbackPos.Y, session.FailedTeleportIds);
+                        if (ShouldRejectFarFallbackTeleport(candidateIndex, initialDistance, summaries[0].Distance, isSwimming))
+                        {
+                            return new SmartToolResult(false, "teleport_failed",
+                                $"当前距目标仅 {initialDistance:0}m，附近最近锚点反而在 {summaries[0].Distance:0}m 外且无可用续段路径，请直接步行/绕路靠近（如需换其他高台锚点请显式传 candidate_index）");
+                        }
+
                         session.CandidateTeleports.Clear();
                         session.CandidateTeleports.AddRange(summaries);
 
@@ -347,12 +357,6 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                         {
                             return new SmartToolResult(false, "teleport_candidates_unactivated",
                                 "近似目标坐标附近的候选传送点均已标记不可用或未激活；请改用 walk_toward_objective 步行前往，或打开大地图手动选择已解锁锚点");
-                        }
-
-                        if (ShouldRejectFarFallbackTeleport(candidateIndex, initialDistance, summaries[0].Distance))
-                        {
-                            return new SmartToolResult(false, "teleport_failed",
-                                $"当前距目标仅 {initialDistance:0}m，附近最近锚点反而在 {summaries[0].Distance:0}m 外且无可用续段路径，请直接步行/绕路靠近（如需换其他高台锚点请显式传 candidate_index）");
                         }
 
                         // 退出 J 任务菜单前先确认不在对话界面，以免误按 ESC 退出对话
@@ -671,6 +675,39 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
     /// 遇其它非取消异常（如 <see cref="TpTask"/> 重试退化出的 <see cref="InvalidOperationException"/> 或超时）仅本次跳过并顺延，
     /// 同时受总时间预算约束防止单步长时间阻塞。
     /// </summary>
+    /// <summary>
+    /// 批量将同一未解锁/切换失败大区的所有候选传送点标记为不可用，避免连续撞击同大区其余锚点浪费数十秒。
+    /// </summary>
+    internal static int MarkCountryCandidatesFailed(
+        IList<TeleportCandidateSummary> candidates,
+        string failedCountry,
+        ISet<string> failedTeleportIds)
+    {
+        var marked = 0;
+        if (string.IsNullOrWhiteSpace(failedCountry))
+        {
+            return 0;
+        }
+
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            if (!string.Equals(candidates[i].Country, failedCountry, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!candidates[i].Failed)
+            {
+                candidates[i] = candidates[i] with { Failed = true };
+                marked++;
+            }
+
+            failedTeleportIds.Add(candidates[i].Id);
+        }
+
+        return marked;
+    }
+
     private static async Task<(TeleportCandidateSummary? Succeeded, int UnactivatedCount, int OtherErrorCount, int RemainingUntried)> TryTeleportCandidatesAsync(
         TpTask tpTask,
         SmartSkillSession session,
@@ -689,6 +726,16 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         foreach (var candidate in attemptOrder)
         {
             ct.ThrowIfCancellationRequested();
+            if (!string.IsNullOrWhiteSpace(candidate.Country)
+                && session.UnavailableTeleportCountries.Contains(candidate.Country))
+            {
+                otherErrorCount++;
+                TaskControl.Logger.LogInformation(
+                    "智能任务：大区「{Country}」本轮已确认不可切换，0ms 跳过候选 [{Index}]「{Name}」",
+                    candidate.Country, candidate.Index, candidate.Name);
+                continue;
+            }
+
             if (triedCount > 0 && budgetSw.Elapsed.TotalSeconds >= MaxFailoverTotalSeconds)
             {
                 TaskControl.Logger.LogWarning("智能任务：传送顺延已达 {Seconds}s 总时限，停止继续尝试剩余候选", MaxFailoverTotalSeconds);
@@ -702,6 +749,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                     candidate.Index, candidate.Name, candidate.X, candidate.Y, mapName);
                 await tpTask.Tp(candidate.X, candidate.Y, mapName).ConfigureAwait(false);
                 session.LastTeleportId = candidate.Id;
+                session.LastTeleportSucceededUtc = DateTimeOffset.UtcNow;
                 return (candidate, unactivatedCount, otherErrorCount, Math.Max(0, totalAvailable - triedCount));
             }
             catch (TpPointNotActivate ex)
@@ -723,6 +771,17 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             catch (Exception ex) when (ex is not NormalEndException and not OperationCanceledException)
             {
                 otherErrorCount++;
+                var failedRegion = CrystalFlyRoutePlanner.TryExtractFailedSwitchRegion(ex.Message, ex);
+                if (!string.IsNullOrWhiteSpace(failedRegion))
+                {
+                    session.UnavailableTeleportCountries.Add(failedRegion);
+                    var blockedCount = MarkCountryCandidatesFailed(session.CandidateTeleports, failedRegion, session.FailedTeleportIds);
+                    TaskControl.Logger.LogWarning(
+                        "智能任务：大区「{Country}」切换失败，已整区拉黑（{Blocked} 个候选）以免连续空撞",
+                        failedRegion, blockedCount);
+                    continue;
+                }
+
                 TaskControl.Logger.LogWarning(
                     "智能任务：候选传送点 [{Index}]「{Name}」传送异常（{Reason}），本次跳过并自动顺延下一候选",
                     candidate.Index, candidate.Name, ex.Message);
@@ -783,13 +842,19 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
     /// <returns>应跳过该路径并降级传送返回 true。</returns>
     /// <summary>
     /// 判断自动兜底传送是否会把已靠近目标的玩家反而传回远处锚点。
-    /// 仅在 <paramref name="candidateIndex"/> 为自动选择（&lt; 0）时拦截；显式指定候选索引仍放行。
+    /// 仅在 <paramref name="candidateIndex"/> 为自动选择（&lt; 0）且不在水中时拦截；游泳溺水或显式指定候选索引仍放行。
     /// </summary>
     internal static bool ShouldRejectFarFallbackTeleport(
         int candidateIndex,
         double? initialDistance,
-        double bestAnchorDistanceMeters)
+        double bestAnchorDistanceMeters,
+        bool isSwimming = false)
     {
+        if (isSwimming)
+        {
+            return false;
+        }
+
         return candidateIndex < 0
                && initialDistance is > 0 and <= 80
                && bestAnchorDistanceMeters > initialDistance.Value + 80;
@@ -918,6 +983,18 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 {
                     var completedKey = string.IsNullOrWhiteSpace(matchedPath.FullPath) ? matchedPath.FileName : matchedPath.FullPath;
                     session.CompletedPathFiles.Add(completedKey);
+                    session.LastTeleportSucceededUtc = DateTimeOffset.UtcNow;
+                    if (session.ObjectiveWorldPosition == null)
+                    {
+                        var endWp = matchedPath.Positions.LastOrDefault(p =>
+                                        !string.Equals(p.Type, "teleport", StringComparison.OrdinalIgnoreCase))
+                                    ?? matchedPath.Positions[^1];
+                        session.ObjectiveWorldPosition = new MapCoordinate(
+                            Math.Round(endWp.X, 1),
+                            Math.Round(endWp.Y, 1),
+                            nameof(MapTypes.Teyvat));
+                    }
+
                     return new SmartToolResult(true, "ok",
                         $"已命中本地委托路径「{matchedPath.Info?.Name ?? matchedPath.FileName}」并沿路抵达目标点 ({matchPos.X:0.#}, {matchPos.Y:0.#})");
                 }
