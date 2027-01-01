@@ -177,6 +177,9 @@ public partial class TaskSettingsPageViewModel : ViewModel
     /// <summary>选择自动连招建树使用的模型。</summary>
     public LlmModelPickerViewModel AutoComboModels { get; }
 
+    /// <summary>选择智能任务（每日委托 / 奇域 / 开图 / 主线）共用的模型，复用统一模型管理。</summary>
+    public LlmModelPickerViewModel SmartTaskModels { get; }
+
     /// <summary>自动连招使用的是否为发鱼站：提示词由网关接管，设置页不再展示</summary>
     public bool IsAutoComboFishRelief => AutoComboModels.Current?.Provider.Api == LlmApi.FishRelief;
 
@@ -315,6 +318,8 @@ public partial class TaskSettingsPageViewModel : ViewModel
         AutoComboModels = new LlmModelPickerViewModel(models, () => Config.AutoComboBuildConfig.SelectedModel,
             value => Config.AutoComboBuildConfig.SelectedModel = value, allowsFishRelief: true);
         AutoComboModels.PropertyChanged += (_, _) => OnPropertyChanged(nameof(IsAutoComboFishRelief));
+        SmartTaskModels = new LlmModelPickerViewModel(models, () => Config.SmartTaskConfig.SelectedModel,
+            value => Config.SmartTaskConfig.SelectedModel = value, allowsFishRelief: false);
     }
 
     /// <summary>读取当前账号的设置，建立不能直接绑定到设置的部分；切换账号后重新读取。</summary>

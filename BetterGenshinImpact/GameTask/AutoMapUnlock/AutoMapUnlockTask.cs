@@ -395,17 +395,14 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                     MaxMinutes: maxMinutesPerTarget,
                     MaxConsecutiveFailures: 5,
                     MaxStepsWithoutProgress: 12,
-                    EnableDualModelRouting: false,
-                    EnableHumanTakeover: false,
-                    HumanTakeoverTimeoutMinutes: smartConfig.HumanTakeoverTimeoutMinutes,
-                    HumanTakeoverTimeoutAction: SmartTaskConfig.ResolveTakeoverTimeoutAction(smartConfig.HumanTakeoverTimeoutAction));
+                    EnableDualModelRouting: false);
 
                 using var session = SmartLlmClient.CreateSession(
                     _config, plannerModel, systemPrompt, TaskControl.Logger, maxHistoryTurns: 14, enableSemanticCompaction: false);
                 var startedAt = DateTime.Now;
                 var llmCalls = 0;
 
-                var runtimeLoop = new SmartAgentRuntime(profile, TaskControl.Logger, SmartHumanTakeoverHub.Shared);
+                var runtimeLoop = new SmartAgentRuntime(profile, TaskControl.Logger);
                 if (!llmAvailable)
                 {
                     skippedCount++;
@@ -423,7 +420,7 @@ public sealed class AutoMapUnlockTask : ISoloTask<AutoMapUnlockParam, NoData>
                     {
                         skillSession.CurrentStep = step + 1;
                         var pause = await SmartForegroundGuard.EnsureOperableOrPauseDecisionAsync(
-                            _runtime, profile, SmartHumanTakeoverHub.Shared, step + 1, goal, TaskControl.Logger, token)
+                            _runtime, TaskControl.Logger, token)
                             .ConfigureAwait(false);
                         if (pause != null)
                         {

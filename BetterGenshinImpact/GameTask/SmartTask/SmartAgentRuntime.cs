@@ -24,10 +24,7 @@ public sealed record SmartAgentProfile(
     int MaxMinutes = 0,
     int MaxConsecutiveFailures = 5,
     int MaxStepsWithoutProgress = 20,
-    bool EnableDualModelRouting = false,
-    bool EnableHumanTakeover = true,
-    int HumanTakeoverTimeoutMinutes = 0,
-    SmartTakeoverResolution HumanTakeoverTimeoutAction = SmartTakeoverResolution.SkipStep);
+    bool EnableDualModelRouting = false);
 
 /// <summary>
 /// 通用 Agent 运行时单轮路由决策上下文，用于决定本次请求走强规划模型还是快视觉执行模型。
@@ -105,19 +102,16 @@ public sealed class SmartAgentRuntime
 
     private readonly SmartAgentProfile _profile;
     private readonly ILogger _logger;
-    private readonly SmartHumanTakeoverHub _hub;
 
     /// <summary>
     /// 创建通用 Agent 运行时。
     /// </summary>
     public SmartAgentRuntime(
         SmartAgentProfile profile,
-        ILogger logger,
-        SmartHumanTakeoverHub? hub = null)
+        ILogger logger)
     {
         _profile = profile ?? throw new ArgumentNullException(nameof(profile));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _hub = hub ?? SmartHumanTakeoverHub.Shared;
     }
 
     /// <summary>
@@ -153,7 +147,6 @@ public sealed class SmartAgentRuntime
         string? pendingHint = null;
         SmartToolResult? lastResult = null;
 
-        _hub.BeginRun(_profile.Goal);
         try
         {
             while (steps < maxSteps)
@@ -163,7 +156,6 @@ public sealed class SmartAgentRuntime
                 if (maxDuration > TimeSpan.Zero && Elapsed() >= maxDuration)
                 {
                     var msg = $"已达到最大运行时间 {_profile.MaxMinutes} 分钟，安全停止。";
-                    _hub.EndRun(msg);
                     return new SmartAgentRunResult(false, steps > 0, msg, steps, llmCalls, escalationCalls, logDirectory, TimedOut: true);
                 }
 
@@ -203,13 +195,11 @@ public sealed class SmartAgentRuntime
 
                     _logger.LogWarning("智能任务决策失败（{Count}/{Max}）：{Error}，原始回复：{Reply}",
                         consecutiveFailures, _profile.MaxConsecutiveFailures, errText, replyPreview);
-                    _hub.PublishTrace(steps, "WARN", $"决策失败（{consecutiveFailures}/{_profile.MaxConsecutiveFailures}）：{errText}");
                     log?.Invoke(new SmartLogEntry(steps, $"tier={tier}", rawReply, "invalid_decision", errText, Math.Round(Elapsed().TotalSeconds, 3)));
 
                     if (consecutiveFailures >= _profile.MaxConsecutiveFailures)
                     {
                         var msg = $"连续 {consecutiveFailures} 次模型决策失败：{errText}";
-                        _hub.EndRun(msg);
                         return new SmartAgentRunResult(false, steps > 0, msg, steps, llmCalls, escalationCalls, logDirectory);
                     }
 
@@ -228,7 +218,6 @@ public sealed class SmartAgentRuntime
                     var ok = !string.Equals(status, "failed", StringComparison.OrdinalIgnoreCase);
                     var partial = string.Equals(status, "partial", StringComparison.OrdinalIgnoreCase);
                     log?.Invoke(new SmartLogEntry(steps, $"tier={tier}", rawReply, $"{decision.Tool}({status})", summary, Math.Round(Elapsed().TotalSeconds, 3)));
-                    _hub.EndRun(summary);
                     return new SmartAgentRunResult(ok && !partial, partial, summary, steps, llmCalls, escalationCalls, logDirectory);
                 }
 
@@ -242,7 +231,6 @@ public sealed class SmartAgentRuntime
                     }
                     lastResult = new SmartToolResult(true, "plan_updated", "计划笔记已更新。");
                     lastToolFailed = false;
-                    _hub.PublishTrace(steps, "INFO", $"更新计划：{currentPlan}");
                     log?.Invoke(new SmartLogEntry(steps, $"tier={tier}", rawReply, decision.Tool, currentPlan ?? string.Empty, Math.Round(Elapsed().TotalSeconds, 3)));
                     continue;
                 }
@@ -256,7 +244,7 @@ public sealed class SmartAgentRuntime
                     stepsWithoutProgress++;
                     lastToolFailed = true;
                     lastResult = new SmartToolResult(false, "suppressed_duplicate", "重复动作已被防循环守卫拦截，未实际执行。");
-                    _hub.PublishTrace(steps, "WARN", $"[SUPPRESSED] 拦截重复动作 {decision.Tool}({argsPreview})，下步将升级强模型纠偏。");
+                    _logger.LogWarning("智能任务拦截重复动作 {Tool}({Args})，下步将升级强模型纠偏", decision.Tool, argsPreview);
                     log?.Invoke(new SmartLogEntry(
                         steps,
                         $"tier={tier}",
@@ -268,7 +256,6 @@ public sealed class SmartAgentRuntime
                 else
                 {
                     // 4. 执行外部技能
-                    _hub.PublishTrace(steps, "TOOL", $"[{tier}] {decision.Tool}({argsPreview})");
                     var result = await execute(decision, ct).ConfigureAwait(false)
                                  ?? new SmartToolResult(false, "null_result", "工具返回空结果");
                     lastResult = result;
@@ -305,63 +292,29 @@ public sealed class SmartAgentRuntime
                         Math.Round(Elapsed().TotalSeconds, 3)));
                 }
 
-                // 5. 长期无进展熔断：开启 HITL 时优先请求人工接管脱困，否则直接停止
+                // 5. 长期无进展防卡死熔断
                 if (stepsWithoutProgress >= _profile.MaxStepsWithoutProgress)
                 {
-                    if (_profile.EnableHumanTakeover)
-                    {
-                        _logger.LogWarning("智能任务连续 {Stalls} 步无进展，准备请求人工接管（超时 {Minutes} 分钟），最近动作：{Tool}",
-                            stepsWithoutProgress, _profile.HumanTakeoverTimeoutMinutes, decision.Tool);
-                        var resolution = await _hub.RequestTakeoverAsync(
-                            SmartTakeoverReason.MaxStallsReached,
-                            $"连续 {stepsWithoutProgress} 步未取得明显进展（最近动作：{decision.Tool}），请手动脱困后点击“继续”。",
-                            steps,
-                            currentPlan ?? _profile.Goal,
-                            ct,
-                            timeout: _profile.HumanTakeoverTimeoutMinutes > 0
-                                ? TimeSpan.FromMinutes(_profile.HumanTakeoverTimeoutMinutes)
-                                : null,
-                            timeoutResolution: _profile.HumanTakeoverTimeoutAction).ConfigureAwait(false);
-
-                        if (resolution == SmartTakeoverResolution.Abort)
-                        {
-                            var abortMsg = "用户在卡滞接管面板终止了本次任务。";
-                            _hub.EndRun(abortMsg);
-                            return new SmartAgentRunResult(false, steps > 0, abortMsg, steps, llmCalls, escalationCalls, logDirectory);
-                        }
-
-                        stepsWithoutProgress = 0;
-                        justResumedFromHuman = true;
-                        guard.Reset();
-                        pendingHint = "USER_TAKEOVER_COMPLETED：玩家已手动脱困，请严格依据最新截图重新判断界面状态并继续推进。";
-                    }
-                    else
-                    {
-                        var stallMsg = $"连续 {stepsWithoutProgress} 步无进展，已触发防卡死熔断停止。";
-                        _hub.EndRun(stallMsg);
-                        return new SmartAgentRunResult(false, steps > 0, stallMsg, steps, llmCalls, escalationCalls, logDirectory);
-                    }
+                    var stallMsg = $"连续 {stepsWithoutProgress} 步无进展，已触发防卡死熔断停止。";
+                    _logger.LogWarning("{Message}", stallMsg);
+                    return new SmartAgentRunResult(false, steps > 0, stallMsg, steps, llmCalls, escalationCalls, logDirectory);
                 }
             }
 
             var limitMsg = $"已达到最大步数上限 {maxSteps} 步，安全停止。";
-            _hub.EndRun(limitMsg);
             return new SmartAgentRunResult(false, steps > 0, limitMsg, steps, llmCalls, escalationCalls, logDirectory);
         }
         catch (OperationCanceledException)
         {
-            _hub.EndRun("任务已取消。");
             throw;
         }
         catch (NormalEndException)
         {
-            _hub.EndRun("运行环境已停止。");
             throw;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "SmartAgentRuntime 执行异常");
-            _hub.EndRun($"运行异常：{ex.Message}");
             return new SmartAgentRunResult(false, steps > 0, $"运行异常：{ex.Message}", steps, llmCalls, escalationCalls, logDirectory);
         }
     }

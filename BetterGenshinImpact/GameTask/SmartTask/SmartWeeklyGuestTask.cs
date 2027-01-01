@@ -119,8 +119,6 @@ public class SmartWeeklyGuestTask : ISoloTask<NoParam, NoData>
             .ToList();
         var allowedTools = allowedToolsList.ToHashSet(StringComparer.Ordinal);
         var skillSession = new SmartSkillSession();
-        var takeoverHub = App.GetService<SmartHumanTakeoverHub>() ?? SmartHumanTakeoverHub.Shared;
-        takeoverHub.BeginRun($"智能七日历练（策略：{strategyName}，最多 {maxMatches} 场）");
         var finalSummary = "智能七日历练已结束。";
 
         // 独立日志目录 log/SmartWeeklyGuest
@@ -232,7 +230,6 @@ public class SmartWeeklyGuestTask : ISoloTask<NoParam, NoData>
             Action<SmartLogEntry> logStep = entry =>
             {
                 runLogger?.LogStep(entry);
-                takeoverHub.PublishTrace(entry.Step, "TOOL", $"{entry.Decision} => {entry.ToolResult}");
             };
 
             var loopResult = await loop.RunAsync(
@@ -253,7 +250,6 @@ public class SmartWeeklyGuestTask : ISoloTask<NoParam, NoData>
         }
         finally
         {
-            takeoverHub.EndRun(finalSummary);
             runLogger?.Dispose();
         }
     }

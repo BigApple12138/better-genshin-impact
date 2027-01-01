@@ -210,11 +210,30 @@ public static class SmartLlmClient
         }
 
         var smart = config.SmartTaskConfig;
-        if (tier == SmartModelTier.FastExecutor
-            && smart.EnableDualModelRouting
-            && !string.IsNullOrWhiteSpace(smart.FastVisionModelName))
+        if (tier == SmartModelTier.FastExecutor && smart.EnableDualModelRouting)
         {
-            return smart.FastVisionModelName.Trim();
+            if (smart.FastVisionModel != null)
+            {
+                var fastUnified = config.LlmConfig.Find(smart.FastVisionModel, allowsFishRelief: false);
+                if (fastUnified != null && fastUnified.Reference == smart.FastVisionModel)
+                {
+                    return fastUnified.Model.Name;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(smart.FastVisionModelName))
+            {
+                return smart.FastVisionModelName.Trim();
+            }
+        }
+
+        if (smart.SelectedModel != null)
+        {
+            var unified = config.LlmConfig.Find(smart.SelectedModel, allowsFishRelief: false);
+            if (unified != null && unified.Reference == smart.SelectedModel)
+            {
+                return unified.Model.Name;
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(smart.ModelName))
@@ -227,13 +246,28 @@ public static class SmartLlmClient
     }
 
     /// <summary>
-    /// 解析统一 LLM 连接：优先使用 <see cref="AllConfig.SmartTaskConfig"/> 的显式配置，
-    /// 留空时自动回退至上游统一 <see cref="AllConfig.LlmConfig"/>；并执行地址、密钥与模型校验。
+    /// 解析统一 LLM 连接：优先使用 <see cref="SmartTaskConfig.SelectedModel"/>，
+    /// 其次向下兼容旧的 <see cref="AllConfig.SmartTaskConfig"/> 字段，最后回退至自动连招所选统一模型。
     /// </summary>
     private static LlmConnection ResolveConnection(AllConfig config, string? modelNameOverride)
     {
+        var smart = config.SmartTaskConfig;
         var modelName = ResolveModelName(config, SmartModelTier.Planner, modelNameOverride);
-        var connection = AutoComboBuildTask.TryResolveConnection(
+
+        LlmConnection? connection = null;
+        if (smart.SelectedModel != null)
+        {
+            var unified = config.LlmConfig.Find(smart.SelectedModel, allowsFishRelief: false);
+            if (unified != null && unified.Reference == smart.SelectedModel)
+            {
+                var conn = unified.Connect();
+                connection = !string.IsNullOrWhiteSpace(modelNameOverride)
+                    ? conn with { Model = modelNameOverride.Trim() }
+                    : conn;
+            }
+        }
+
+        connection ??= AutoComboBuildTask.TryResolveConnection(
             config,
             modelNameOverride: string.IsNullOrWhiteSpace(modelName) ? null : modelName,
             allowsFishRelief: false,
@@ -241,7 +275,7 @@ public static class SmartLlmClient
 
         if (connection == null)
         {
-            throw new InvalidOperationException("未配置 LLM 模型名或服务地址（请在 AI 助手 / 自动连招或 Agent 控制台配置）");
+            throw new InvalidOperationException("未配置 LLM 模型名或服务地址（请在 AI 助手或独立任务模型管理中配置）");
         }
 
         if (connection.Api == LlmApi.FishRelief)
@@ -251,7 +285,7 @@ public static class SmartLlmClient
 
         if (string.IsNullOrWhiteSpace(connection.Model))
         {
-            throw new InvalidOperationException("未配置 LLM 模型名（请在 Agent 控制台或统一模型管理中填写）");
+            throw new InvalidOperationException("未配置 LLM 模型名（请在 AI 助手或统一模型管理中填写）");
         }
 
         _ = connection.ResolveEndpoint();

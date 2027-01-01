@@ -77,11 +77,9 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
     /// 构建智能主线/世界任务挂载的技能集合（供任务运行与单元测试复用）。
     /// </summary>
     /// <param name="registry">独立任务注册表。</param>
-    /// <param name="takeoverHub">人工接管协调中心。</param>
     /// <returns>按工具名索引的技能字典。</returns>
     public static Dictionary<string, ISmartSkill> BuildStorySkills(
-        SoloTaskRegistry? registry,
-        SmartHumanTakeoverHub takeoverHub)
+        SoloTaskRegistry? registry)
     {
         return SmartAgentToolkit.BuildSkills(
             new TeleportNearObjectiveSkill(),
@@ -95,8 +93,7 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
             new SetGameTimeSkill(),
             new FetchQuestPlaybookSkill(),
             new FollowVideoRouteSkill(),
-            new RunSoloTaskSkill(registry),
-            new RequestHumanTakeoverSkill(takeoverHub));
+            new RunSoloTaskSkill(registry));
     }
 
     /// <inheritdoc />
@@ -136,12 +133,11 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
         try
         {
             var registry = App.GetService<SoloTaskRegistry>();
-            var takeoverHub = App.GetService<SmartHumanTakeoverHub>() ?? SmartHumanTakeoverHub.Shared;
-            var skills = BuildStorySkills(registry, takeoverHub);
+            var skills = BuildStorySkills(registry);
             var allowedTools = skills.Keys
                 .Concat([SmartAgentToolkit.ToolUpdatePlan, SmartAgentRuntime.ToolFinishTask])
                 .ToHashSet(StringComparer.Ordinal);
-            var systemPrompt = SmartStoryPrompt.BuildSystemPrompt(skills.Values, registry, smartConfig.EnableHumanTakeover, continueNextChapter);
+            var systemPrompt = SmartStoryPrompt.BuildSystemPrompt(skills.Values, registry, continueNextChapter);
 
             perceptionBus = new LivePerceptionBus(_runtime, _config, skillSession, TaskControl.Logger);
             skillSession.PerceptionBus = perceptionBus;
@@ -187,10 +183,7 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
                 MaxMinutes: maxMinutes,
                 MaxConsecutiveFailures: 6,
                 MaxStepsWithoutProgress: 24,
-                EnableDualModelRouting: smartConfig.EnableDualModelRouting && !string.IsNullOrWhiteSpace(smartConfig.FastVisionModelName),
-                EnableHumanTakeover: smartConfig.EnableHumanTakeover,
-                HumanTakeoverTimeoutMinutes: smartConfig.HumanTakeoverTimeoutMinutes,
-                HumanTakeoverTimeoutAction: SmartTaskConfig.ResolveTakeoverTimeoutAction(smartConfig.HumanTakeoverTimeoutAction));
+                EnableDualModelRouting: smartConfig.EnableDualModelRouting && (!string.IsNullOrWhiteSpace(smartConfig.FastVisionModelName) || smartConfig.FastVisionModel != null));
 
             var startedAt = DateTime.Now;
             var llmCalls = 0;
@@ -213,16 +206,16 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
                 enableSemanticCompaction: true);
 
             Notify.Event(NotificationEvent.SmartTaskStart).Success($"智能主线启动：{goal}");
-            var runtimeLoop = new SmartAgentRuntime(profile, TaskControl.Logger, takeoverHub);
+            var runtimeLoop = new SmartAgentRuntime(profile, TaskControl.Logger);
             var result = await runtimeLoop.RunAsync(
                 decide: async (step, prompt, tier, token) =>
                 {
                     skillSession.CurrentStep = step + 1;
                     lastTier = tier;
 
-                    // 调 LLM 前 0-LLM 前台守卫：窗口失焦时静默等待，超时仍失焦则通知接管或安全暂停，杜绝空烧额度
+                    // 调 LLM 前 0-LLM 前台守卫：窗口失焦时静默等待，超时仍失焦则安全暂停，杜绝空烧额度
                     var pauseDecision = await SmartForegroundGuard.EnsureOperableOrPauseDecisionAsync(
-                        _runtime, profile, takeoverHub, step + 1, goal, TaskControl.Logger, token).ConfigureAwait(false);
+                        _runtime, TaskControl.Logger, token).ConfigureAwait(false);
                     if (pauseDecision != null)
                     {
                         return (pauseDecision, "[FOREGROUND_GUARD] " + pauseDecision.Reason, null);
@@ -431,8 +424,8 @@ public sealed class SmartStoryQuestTask : ISoloTask<SmartStoryQuestParam, NoData
                         return new SmartToolResult(false, "unknown_tool", $"未注册技能：{decision.Tool}");
                     }
 
-                    // 除等待、查攻略与请求人工接管外，操作游戏前均先检查前台与阵亡复苏自愈
-                    var requiresGameInput = decision.Tool is not ("wait" or "fetch_quest_playbook" or "request_human_takeover");
+                    // 除等待与查攻略外，操作游戏前均先检查前台与阵亡复苏自愈
+                    var requiresGameInput = decision.Tool is not ("wait" or "fetch_quest_playbook");
                     if (requiresGameInput)
                     {
                         if (_runtime.Window.RequiresForeground && !_runtime.IsOperable())

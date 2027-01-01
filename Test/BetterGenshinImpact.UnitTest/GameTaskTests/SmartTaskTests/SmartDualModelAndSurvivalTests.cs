@@ -21,17 +21,6 @@ public sealed class SmartDualModelAndSurvivalTests
         Assert.Contains("smart.takeover", codes);
     }
 
-    [Theory]
-    [InlineData("abort", SmartTakeoverResolution.Abort)]
-    [InlineData("ABORT", SmartTakeoverResolution.Abort)]
-    [InlineData("skip", SmartTakeoverResolution.SkipStep)]
-    [InlineData("", SmartTakeoverResolution.SkipStep)]
-    [InlineData(null, SmartTakeoverResolution.SkipStep)]
-    public void ResolveTakeoverTimeoutAction_MapsProperly(string? raw, SmartTakeoverResolution expected)
-    {
-        Assert.Equal(expected, SmartTaskConfig.ResolveTakeoverTimeoutAction(raw));
-    }
-
     [Fact]
     public void SelectCommissionModelTier_RoutesCorrectly()
     {

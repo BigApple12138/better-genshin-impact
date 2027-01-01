@@ -116,8 +116,6 @@ public class SmartTavernChallengeTask : ISoloTask<NoParam, NoData>
             .ToList();
         var allowedTools = allowedToolsList.ToHashSet(StringComparer.Ordinal);
         var skillSession = new SmartSkillSession();
-        var takeoverHub = App.GetService<SmartHumanTakeoverHub>() ?? SmartHumanTakeoverHub.Shared;
-        takeoverHub.BeginRun($"智能酒馆挑战（策略：{strategyName}，最多 {maxMatches} 场）");
         var finalSummary = "智能酒馆挑战已结束。";
 
         // 独立日志目录 log/SmartTavern，避免与智能每日委托日志混写
@@ -226,7 +224,6 @@ public class SmartTavernChallengeTask : ISoloTask<NoParam, NoData>
             Action<SmartLogEntry> logStep = entry =>
             {
                 runLogger?.LogStep(entry);
-                takeoverHub.PublishTrace(entry.Step, "TOOL", $"{entry.Decision} => {entry.ToolResult}");
             };
 
             var loopResult = await loop.RunAsync(
@@ -247,7 +244,6 @@ public class SmartTavernChallengeTask : ISoloTask<NoParam, NoData>
         }
         finally
         {
-            takeoverHub.EndRun(finalSummary);
             runLogger?.Dispose();
         }
     }

@@ -147,7 +147,6 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
         LivePerceptionBus? perceptionBus = null;
         IDisposable? autoPickLease = null;
         IDisposable? autoEatLease = null;
-        SmartHumanTakeoverHub? takeoverHub = null;
         SmartRunLogger? runLogger = null;
         var finalSummary = "智能每日委托已结束。";
         var stepsSinceLastPlanner = 0;
@@ -190,8 +189,6 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
             var allowedTools = registry.Names.ToHashSet(StringComparer.Ordinal);
             var limits = new SmartAgentLimits(maxLlmCalls, maxMinutes, llmTimeoutSeconds, planOnly);
             var loop = new SmartAgentLoop(limits, TaskControl.Logger);
-            takeoverHub = App.GetService<SmartHumanTakeoverHub>() ?? SmartHumanTakeoverHub.Shared;
-            takeoverHub.BeginRun(planOnly ? "智能每日委托（试运行 PlanOnly）" : "智能每日委托");
             Notify.Event(NotificationEvent.SmartTaskStart).Success(planOnly ? "智能每日委托启动（试运行）" : "智能每日委托启动");
 
             // 日志属于诊断信息：创建失败时降级为不记录，不中断任务
@@ -427,10 +424,9 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
                 return result;
             }
 
-            // 步骤日志回调：同时落盘并推送到 Agent 控制台实时轨迹流；日志写入失败不影响任务推进
+            // 步骤日志回调：落盘保存，写入失败不影响任务推进
             Action<SmartLogEntry> log = entry =>
             {
-                takeoverHub.PublishTrace(entry.Step, "TOOL", $"{entry.Decision} => {entry.ToolResult}");
                 if (runLogger != null)
                 {
                     try
@@ -504,7 +500,6 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
             {
                 await perceptionBus.DisposeAsync().ConfigureAwait(false);
             }
-            takeoverHub?.EndRun(finalSummary);
             runLogger?.Dispose();
         }
     }

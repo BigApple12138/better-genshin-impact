@@ -124,58 +124,18 @@ public static class SmartForegroundGuard
     }
 
     /// <summary>
-    /// 统一编排前台恢复与安全暂停：先静默等待恢复，窗口已关闭则直接安全暂停；
-    /// 仍失焦且开启人工接管时发起一次有界接管等待，接管后仍未恢复则返回合成的 <c>finish_task(partial)</c> 决策。
+    /// 统一编排前台恢复与安全暂停：先静默等待恢复，窗口已关闭或持续失焦则直接返回合成的 <c>finish_task(partial)</c> 决策（0 LLM 消耗）。
     /// </summary>
     /// <returns>返回 null 表示窗口已就绪可继续调用 LLM；非 null 表示应直接结束本轮并汇报原因。</returns>
     public static async Task<SmartDecision?> EnsureOperableOrPauseDecisionAsync(
         GameRuntime runtime,
-        SmartAgentProfile profile,
-        SmartHumanTakeoverHub takeoverHub,
-        int stepNumber,
-        string goal,
         ILogger logger,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(runtime);
-        ArgumentNullException.ThrowIfNull(profile);
-        ArgumentNullException.ThrowIfNull(takeoverHub);
         ArgumentNullException.ThrowIfNull(logger);
 
         if (await WaitUntilOperableAsync(runtime, logger, ct).ConfigureAwait(false))
-        {
-            return null;
-        }
-
-        if (runtime.IsStopping || !runtime.Window.IsAlive)
-        {
-            return BuildPauseDecision("游戏窗口已关闭或运行环境已停止，已自动安全暂停（未消耗额外大模型额度）。");
-        }
-
-        var abortForFocus = true;
-        if (profile.EnableHumanTakeover)
-        {
-            var timeoutMinutes = profile.HumanTakeoverTimeoutMinutes > 0
-                ? profile.HumanTakeoverTimeoutMinutes
-                : FallbackTakeoverTimeoutMinutes;
-            var resolution = await takeoverHub.RequestTakeoverAsync(
-                SmartTakeoverReason.AgentRequested,
-                "游戏窗口持续不在前台，已暂停以节省大模型额度（0 LLM 消耗）。请切回原神窗口后点“继续”，或点击“终止”。",
-                stepNumber,
-                goal,
-                ct,
-                timeout: TimeSpan.FromMinutes(timeoutMinutes),
-                timeoutResolution: profile.HumanTakeoverTimeoutAction).ConfigureAwait(false);
-            if (resolution != SmartTakeoverResolution.Abort && !runtime.IsStopping && runtime.Window.IsAlive)
-            {
-                try { runtime.Window.Activate(); }
-                catch (Exception ex) { logger.LogDebug(ex, "智能任务：接管后尝试激活游戏窗口失败"); }
-                await Task.Delay(ActivateSettleMs, ct).ConfigureAwait(false);
-                abortForFocus = runtime.IsStopping || !runtime.Window.IsAlive || !runtime.IsOperable();
-            }
-        }
-
-        if (!abortForFocus)
         {
             return null;
         }

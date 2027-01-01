@@ -180,9 +180,8 @@ public sealed class StoryQuestMarkerAndVideoRouteTests
     public void SmartStoryPrompt_Rule10GuardsAgainstBigMapEmptyTrackerMisread()
     {
         var prompt = SmartStoryPrompt.BuildSystemPrompt(
-            SmartStoryQuestTask.BuildStorySkills(null, new SmartHumanTakeoverHub()).Values,
+            SmartStoryQuestTask.BuildStorySkills(null).Values,
             null,
-            enableHumanTakeover: true,
             continueNextChapter: true);
 
         Assert.Contains("BigMap", prompt);
@@ -324,13 +323,12 @@ public sealed class StoryQuestMarkerAndVideoRouteTests
         Assert.NotNull(attr);
         Assert.Equal(SmartStoryQuestTask.TaskId, attr!.Id);
 
-        var skills = SmartStoryQuestTask.BuildStorySkills(registry: null, new SmartHumanTakeoverHub());
+        var skills = SmartStoryQuestTask.BuildStorySkills(registry: null);
         Assert.Contains("teleport_near_objective", skills.Keys);
         Assert.Contains("walk_toward_objective", skills.Keys);
         Assert.Contains("follow_video_route", skills.Keys);
         Assert.Contains("set_game_time", skills.Keys);
         Assert.Contains("switch_party", skills.Keys);
-        Assert.Contains("request_human_takeover", skills.Keys);
         Assert.Contains("auto_dialogue", skills.Keys);
         Assert.Contains("auto_fight", skills.Keys);
     }

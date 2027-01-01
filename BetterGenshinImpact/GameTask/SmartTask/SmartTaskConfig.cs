@@ -1,54 +1,61 @@
+using BetterGenshinImpact.Core.Llm;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace BetterGenshinImpact.GameTask.SmartTask;
 
 /// <summary>
-/// AgentGI 统一智能任务与大模型配置。
-/// 优先使用此处填写的服务商、地址、密钥与双模型配置；留空字段自动回退复用“自动连招”配置（<c>AutoComboBuildConfig</c>），保持完全向后兼容。
+/// 智能任务配置：模型优先复用上游统一的 <see cref="LlmConfig"/>（<see cref="SelectedModel"/>），
+/// 并保留旧的 Provider/Endpoint/ApiKey/ModelName 字段以向下兼容已有配置文件。
 /// </summary>
 public partial class SmartTaskConfig : ObservableObject
 {
     /// <summary>
-    /// 统一 LLM 服务商（OpenAiCompatible / Anthropic）；留空则回退至自动连招配置。
+    /// 智能任务主模型引用（与 AI 助手 / 自动连招共用统一模型管理）。
+    /// </summary>
+    [ObservableProperty]
+    private LlmModelReference? _selectedModel;
+
+    /// <summary>
+    /// 可选的快/低成本视觉执行模型引用（配合 <see cref="EnableDualModelRouting"/> 使用）。
+    /// </summary>
+    [ObservableProperty]
+    private LlmModelReference? _fastVisionModel;
+
+    /// <summary>
+    /// [兼容旧配置] LLM 服务商（OpenAi / Anthropic）；新配置请使用 <see cref="SelectedModel"/>。
     /// </summary>
     [ObservableProperty]
     private string _provider = "";
 
     /// <summary>
-    /// 统一 LLM 服务地址；留空则回退至自动连招配置。
+    /// [兼容旧配置] LLM 服务地址；新配置请使用 <see cref="SelectedModel"/>。
     /// </summary>
     [ObservableProperty]
     private string _endpoint = "";
 
     /// <summary>
-    /// 统一 LLM 密钥；留空则回退至自动连招配置。
+    /// [兼容旧配置] LLM 密钥；新配置请使用统一模型管理（Windows 凭据管理器）。
     /// </summary>
     [ObservableProperty]
     private string _apiKey = "";
 
     /// <summary>
-    /// 主决策/规划强模型名（Planner）；留空则回退至自动连招配置里的模型。
+    /// [兼容旧配置] 主决策/规划模型名覆盖；新配置请使用 <see cref="SelectedModel"/>。
     /// </summary>
     [ObservableProperty]
     private string _modelName = "";
 
     /// <summary>
-    /// 可选的快/低成本视觉执行模型名（FastExecutor）；配合 <see cref="EnableDualModelRouting"/> 在常规步骤降本提速。
+    /// [兼容旧配置] 快视觉执行模型名；新配置请使用 <see cref="FastVisionModel"/>。
     /// </summary>
     [ObservableProperty]
     private string _fastVisionModelName = "";
 
     /// <summary>
-    /// 是否启用双模型路由（常规视觉步骤走快模型，首步规划/卡滞纠偏/人工接管恢复/终局校验升级到强模型）。
+    /// 是否启用双模型路由（常规视觉步骤走快模型，首步规划/卡滞纠偏/终局校验升级到强模型）。
     /// </summary>
     [ObservableProperty]
     private bool _enableDualModelRouting = false;
-
-    /// <summary>
-    /// 是否允许 Agent 在遇到高风险操作、3D 地形卡死或复杂解谜时暂停并请求人工接管（Human-in-the-Loop）。
-    /// </summary>
-    [ObservableProperty]
-    private bool _enableHumanTakeover = true;
 
     /// <summary>
     /// 是否随 LLM 请求发送压缩截图（默认开启；关闭后为纯 OCR 文本模式）。
@@ -81,18 +88,6 @@ public partial class SmartTaskConfig : ObservableObject
     private int _llmTimeoutSeconds = 20;
 
     /// <summary>
-    /// 全托管人工接管等待超时分钟数：大于 0 时到期自动执行 <see cref="HumanTakeoverTimeoutAction"/>；0 表示一直等待。
-    /// </summary>
-    [ObservableProperty]
-    private int _humanTakeoverTimeoutMinutes = 5;
-
-    /// <summary>
-    /// 人工接管等待超时后的默认动作（"skip" 跳过当前卡住子步骤继续，"abort" 终止本次任务）。
-    /// </summary>
-    [ObservableProperty]
-    private string _humanTakeoverTimeoutAction = "skip";
-
-    /// <summary>
     /// 智能任务运行期间是否启用红血/复活自动吃药触发器（需装备便携营养袋）。
     /// </summary>
     [ObservableProperty]
@@ -109,16 +104,4 @@ public partial class SmartTaskConfig : ObservableObject
     /// </summary>
     [ObservableProperty]
     private bool _continueNextStoryChapter = true;
-
-    /// <summary>
-    /// 将配置的接管超时动作文本解析为枚举值；"abort" 返回 <see cref="SmartTakeoverResolution.Abort"/>，其余默认跳过。
-    /// </summary>
-    /// <param name="action">配置字符串。</param>
-    /// <returns>超时后自动执行的接管决策。</returns>
-    public static SmartTakeoverResolution ResolveTakeoverTimeoutAction(string? action)
-    {
-        return string.Equals(action?.Trim(), "abort", System.StringComparison.OrdinalIgnoreCase)
-            ? SmartTakeoverResolution.Abort
-            : SmartTakeoverResolution.SkipStep;
-    }
 }

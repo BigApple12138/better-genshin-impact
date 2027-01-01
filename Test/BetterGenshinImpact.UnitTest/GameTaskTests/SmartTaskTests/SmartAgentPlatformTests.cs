@@ -73,7 +73,6 @@ public sealed class SmartAgentPlatformTests
     [Fact]
     public async Task SmartAgentRuntime_DualModelAndFinishTask_CompletesCleanly()
     {
-        var hub = new SmartHumanTakeoverHub();
         var profile = new SmartAgentProfile(
             ProfileId: "test_profile",
             Goal: "测试双模型执行闭环",
@@ -81,10 +80,9 @@ public sealed class SmartAgentPlatformTests
             AllowedTools: ["update_plan", "click_point", "finish_task"],
             MaxSteps: 10,
             MaxMinutes: 5,
-            EnableDualModelRouting: true,
-            EnableHumanTakeover: false);
+            EnableDualModelRouting: true);
 
-        var runtime = new SmartAgentRuntime(profile, NullLogger.Instance, hub);
+        var runtime = new SmartAgentRuntime(profile, NullLogger.Instance);
         var seenTiers = new List<SmartModelTier>();
         var callIndex = 0;
 
@@ -113,64 +111,34 @@ public sealed class SmartAgentPlatformTests
     }
 
     [Fact]
-    public async Task SmartAgentRuntime_StallTriggersHumanTakeoverAndRegroundsWithPlanner()
+    public async Task SmartAgentRuntime_StallStopsSafelyWithPartialResult()
     {
-        var hub = new SmartHumanTakeoverHub();
         var profile = new SmartAgentProfile(
-            ProfileId: "hitl_test",
-            Goal: "测试卡滞人工接管",
+            ProfileId: "stall_test",
+            Goal: "测试卡滞自动熔断",
             SystemPrompt: "test",
             AllowedTools: ["click_point", "finish_task"],
             MaxSteps: 10,
             MaxMinutes: 5,
             MaxStepsWithoutProgress: 2,
-            EnableDualModelRouting: true,
-            EnableHumanTakeover: true);
+            EnableDualModelRouting: true);
 
-        var runtime = new SmartAgentRuntime(profile, NullLogger.Instance, hub);
-        var takeoverTriggered = false;
-        hub.CheckpointChanged += (_, cp) =>
-        {
-            if (cp != null)
-            {
-                takeoverTriggered = true;
-                _ = Task.Run(() => hub.ResolveTakeover(SmartTakeoverResolution.Resume));
-            }
-        };
-
-        var call = 0;
-        SmartModelTier? tierAfterResume = null;
-        string? promptAfterResume = null;
-
+        var runtime = new SmartAgentRuntime(profile, NullLogger.Instance);
         var result = await runtime.RunAsync(
-            decide: (step, prompt, tier, ct) =>
-            {
-                call++;
-                if (call <= 2)
-                {
-                    return Task.FromResult<(SmartDecision?, string?, string?)>(
-                        (new SmartDecision("click_point", new JObject { ["x"] = 100, ["y"] = 100 }, "卡住"), "{}", null));
-                }
-
-                tierAfterResume = tier;
-                promptAfterResume = prompt;
-                return Task.FromResult<(SmartDecision?, string?, string?)>(
-                    (new SmartDecision("finish_task", new JObject { ["status"] = "completed", ["summary"] = "接管后完成" }, "完成"), "{}", null));
-            },
+            decide: (step, prompt, tier, ct) => Task.FromResult<(SmartDecision?, string?, string?)>(
+                (new SmartDecision("click_point", new JObject { ["x"] = 100, ["y"] = 100 }, "卡住"), "{}", null)),
             execute: (decision, ct) => Task.FromResult(new SmartToolResult(false, "no_effect", "界面无变化")),
             log: null,
             ct: CancellationToken.None);
 
-        Assert.True(takeoverTriggered);
-        Assert.True(result.Success);
-        Assert.Equal(SmartModelTier.Planner, tierAfterResume);
-        Assert.Contains("USER_TAKEOVER_COMPLETED", promptAfterResume ?? string.Empty);
+        Assert.False(result.Success);
+        Assert.True(result.Partial);
+        Assert.Contains("防卡死熔断", result.Message);
     }
 
     [Fact]
     public async Task SmartAgentRuntime_DuplicateActionGuard_SuppressesExecutionAndEscalatesToPlanner()
     {
-        var hub = new SmartHumanTakeoverHub();
         var profile = new SmartAgentProfile(
             ProfileId: "dup_guard_test",
             Goal: "测试重复动作拦截",
@@ -179,10 +147,9 @@ public sealed class SmartAgentPlatformTests
             MaxSteps: 10,
             MaxMinutes: 5,
             MaxStepsWithoutProgress: 10,
-            EnableDualModelRouting: true,
-            EnableHumanTakeover: false);
+            EnableDualModelRouting: true);
 
-        var runtime = new SmartAgentRuntime(profile, NullLogger.Instance, hub);
+        var runtime = new SmartAgentRuntime(profile, NullLogger.Instance);
         var executedCount = 0;
         var call = 0;
         SmartModelTier? tierAfterSuppress = null;

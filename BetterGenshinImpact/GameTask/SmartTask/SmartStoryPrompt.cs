@@ -17,13 +17,11 @@ public static class SmartStoryPrompt
     /// </summary>
     /// <param name="skills">本次运行挂载的全部技能。</param>
     /// <param name="registry">原生独立任务注册表（用于列举 `run_solo_task` 目录）。</param>
-    /// <param name="enableHumanTakeover">是否开启人工接管。</param>
     /// <param name="continueNextChapter">完成后是否自动按 J 切换下一章/下一幕继续推进。</param>
     /// <returns>完整系统提示词。</returns>
     public static string BuildSystemPrompt(
         IEnumerable<ISmartSkill> skills,
         SoloTaskRegistry? registry,
-        bool enableHumanTakeover,
         bool continueNextChapter = true)
     {
         ArgumentNullException.ThrowIfNull(skills);
@@ -42,10 +40,6 @@ public static class SmartStoryPrompt
         sb.AppendLine("6. 遇到战斗直接调用 auto_fight（主线试用角色/5人队会自动启用通用战斗兜底）；遇到狂风之核、元素免疫等当前队难打目标可按需 switch_party。");
         sb.AppendLine("7. 遇到机关解谜、流程不清或地下多层路线复杂时，先调用 fetch_quest_playbook(quest_title=\"任务名\") 查精简攻略。");
         sb.AppendLine("8. 遇到“主界面 F 提示”时切勿按 Escape；左侧追踪栏文本变化即代表主线阶段已推进。");
-        if (enableHumanTakeover)
-        {
-            sb.AppendLine("9. 遇到专属 QTE 机关、极复杂多层迷宫或连续卡死脱困失败时，立刻调用 request_human_takeover(reason=\"中文说明\") 通知玩家手机带图接管，不要原地无限重试。");
-        }
 
         if (continueNextChapter)
         {

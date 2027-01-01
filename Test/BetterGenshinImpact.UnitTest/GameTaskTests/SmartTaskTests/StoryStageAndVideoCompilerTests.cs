@@ -110,8 +110,8 @@ public sealed class StoryStageAndVideoCompilerTests
         Assert.True(BetterGenshinImpact.GameTask.SmartTask.Skills.AutoFightSkill.ShouldSkipDistanceGate(true, false));
         Assert.False(BetterGenshinImpact.GameTask.SmartTask.Skills.AutoFightSkill.ShouldSkipDistanceGate(false, false));
 
-        var skills = SmartStoryQuestTask.BuildStorySkills(null, new SmartHumanTakeoverHub());
-        var prompt = SmartStoryPrompt.BuildSystemPrompt(skills.Values, null, enableHumanTakeover: true, continueNextChapter: true);
+        var skills = SmartStoryQuestTask.BuildStorySkills(null);
+        var prompt = SmartStoryPrompt.BuildSystemPrompt(skills.Values, null, continueNextChapter: true);
         Assert.Contains("按 J 打开任务列表", prompt);
         Assert.Contains("突发事件", prompt);
         Assert.Contains("跨章节自动连推", prompt);
@@ -125,9 +125,8 @@ public sealed class StoryStageAndVideoCompilerTests
             Goal: "赶路测试",
             SystemPrompt: "",
             AllowedTools: ["walk_toward_objective", "finish_task"],
-            MaxSteps: 8,
-            EnableHumanTakeover: false);
-        var runtime = new SmartAgentRuntime(profile, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, new SmartHumanTakeoverHub());
+            MaxSteps: 8);
+        var runtime = new SmartAgentRuntime(profile, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
         var executed = 0;
         var result = await runtime.RunAsync(
             decide: (step, _, _, _) =>
@@ -193,9 +192,8 @@ public sealed class StoryStageAndVideoCompilerTests
             SystemPrompt: "",
             AllowedTools: ["move_character", "walk_toward_objective", "finish_task"],
             MaxSteps: 10,
-            MaxStepsWithoutProgress: 4,
-            EnableHumanTakeover: false);
-        var runtime = new SmartAgentRuntime(profile, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, new SmartHumanTakeoverHub());
+            MaxStepsWithoutProgress: 4);
+        var runtime = new SmartAgentRuntime(profile, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
         var result = await runtime.RunAsync(
             decide: (step, _, _, _) =>
             {

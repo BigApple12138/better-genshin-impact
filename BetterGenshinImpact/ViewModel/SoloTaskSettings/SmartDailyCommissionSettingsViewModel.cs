@@ -39,12 +39,18 @@ public partial class SmartDailyCommissionSettingsViewModel : SoloTaskSettingsVie
     [ObservableProperty] private bool _planOnly;
 
     /// <summary>
-    /// 当前生效的主模型摘要（优先智能任务配置，留空回退自动连招配置）。
+    /// 当前生效的主模型摘要（优先统一模型引用，其次旧模型名，最后回退自动连招模型）。
     /// </summary>
     public string EffectiveModelSummary
     {
         get
         {
+            var unifiedModel = _config?.LlmConfig.Find(_smartConfig.SelectedModel, allowsFishRelief: false)?.Model.Name?.Trim();
+            if (!string.IsNullOrEmpty(unifiedModel) && _smartConfig.SelectedModel != null)
+            {
+                return unifiedModel;
+            }
+
             var smartModel = _smartConfig.ModelName?.Trim();
             if (!string.IsNullOrEmpty(smartModel))
             {
@@ -52,7 +58,7 @@ public partial class SmartDailyCommissionSettingsViewModel : SoloTaskSettingsVie
             }
 
             var comboModel = _config?.LlmConfig.Find(_config.AutoComboBuildConfig.SelectedModel, allowsFishRelief: false)?.Model.Name?.Trim();
-            return !string.IsNullOrEmpty(comboModel) ? $"{comboModel}（复用统一模型配置）" : "未配置（请到 Agent 控制台或统一模型管理填写）";
+            return !string.IsNullOrEmpty(comboModel) ? $"{comboModel}（复用统一模型配置）" : "未配置（请在 AI 助手或模型管理中添加）";
         }
     }
 
