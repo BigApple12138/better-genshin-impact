@@ -724,6 +724,9 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
         var nextHeartbeat = TimeSpan.FromSeconds(12);
         var exitAttempted = false;
         var llmExitTried = false;
+        var escPresses = 0;
+        DateTime? lastEscAt = null;
+        var menuDumped = false;
 
         logger.LogInformation("智能奇域挑战：局内保活等待「{Stage}」（最低 {MinS}s，上限 {MaxS}s）",
             stageName, minStaySeconds, maxStageSeconds);
@@ -735,6 +738,12 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
             var items = WonderlandVisionHelper.CaptureOcrItems(_runtime);
             // 仅在经过 8s 进局缓冲后，确认真正回到活动页才提前结束（避免被局内右上角关闭图标误判秒退）
             if (sw.Elapsed.TotalSeconds >= 8 && WonderlandEventParser.IsActivityPage(items))
+            {
+                return;
+            }
+
+            // 已按过 ESC 后优先走「返回提瓦特」（与官方 EnterAndExitWonderlandJob 相同的已验证路径：模板 + OCR 双保险）
+            if (exitAttempted && await TryBackToTeyvatAsync(items, logger, ct).ConfigureAwait(false))
             {
                 return;
             }
@@ -774,6 +783,26 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 logger.LogInformation("智能奇域挑战：「{Stage}」已满最低停留 {MinS}s，主动按 ESC 准备退出", stageName, minStaySeconds);
                 WonderlandVisionHelper.PressAllowedKey("ESC");
                 exitAttempted = true;
+                escPresses = 1;
+                lastEscAt = DateTime.UtcNow;
+                await _runtime.Delay(1000, ct).ConfigureAwait(false);
+                continue;
+            }
+
+            // ESC 后 4s 仍未发现退出入口：记录一次完整 OCR 摘要，便于定位真实菜单文案
+            if (exitAttempted && !menuDumped && lastEscAt is { } dumpAt && DateTime.UtcNow - dumpAt > TimeSpan.FromSeconds(4))
+            {
+                menuDumped = true;
+                logger.LogInformation("智能奇域挑战：ESC 后未见退出入口，当前画面 OCR：{Summary}", SummarizeItems(items));
+            }
+
+            // ESC 可能被游戏吞键：8s 内仍无任何退出入口则补按，最多 3 次（避免反复开关菜单）
+            if (exitAttempted && escPresses < 3 && lastEscAt is { } escAt && DateTime.UtcNow - escAt > TimeSpan.FromSeconds(8))
+            {
+                WonderlandVisionHelper.PressAllowedKey("ESC");
+                escPresses++;
+                lastEscAt = DateTime.UtcNow;
+                logger.LogInformation("智能奇域挑战：补按 ESC（第 {N}/3 次）", escPresses);
                 await _runtime.Delay(1000, ct).ConfigureAwait(false);
                 continue;
             }
@@ -814,7 +843,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
 
         // 超时强制安全退出
         logger.LogWarning("智能奇域挑战：「{Stage}」达到单局上限 {MaxS}s，尝试强制退出", stageName, maxStageSeconds);
-        for (var i = 0; i < 3; i++)
+        for (var i = 0; i < 4; i++)
         {
             ct.ThrowIfCancellationRequested();
             if (IsWonderlandPanelOpen())
@@ -822,9 +851,22 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 return;
             }
 
+            // 先看菜单是否已经弹出，避免再按 ESC 把它关掉
+            var preItems = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+            if (await TryBackToTeyvatAsync(preItems, logger, ct).ConfigureAwait(false))
+            {
+                return;
+            }
+
             WonderlandVisionHelper.PressAllowedKey("ESC");
             await _runtime.Delay(900, ct).ConfigureAwait(false);
             var items = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+            if (await TryBackToTeyvatAsync(items, logger, ct).ConfigureAwait(false))
+            {
+                return;
+            }
+
+            logger.LogInformation("智能奇域挑战：强制退出第 {N} 轮仍未见返回入口，OCR：{Summary}", i + 1, SummarizeItems(items));
             var exitBtn = WonderlandEventParser.FindButton(items, WonderlandButtonKind.ExitStage);
             if (exitBtn != null)
             {
@@ -850,6 +892,12 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
             if (WonderlandEventParser.IsActivityPage(items))
             {
                 return true;
+            }
+
+            // 局内/大厅 ESC 菜单里有「返回提瓦特」时直接走官方已验证路径回到大世界，再按 F6 重新进活动页
+            if (await TryBackToTeyvatAsync(items, logger, ct).ConfigureAwait(false))
+            {
+                continue;
             }
 
             if (WonderlandEventParser.IsRoomScreen(items))
@@ -1103,6 +1151,57 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
 
         return !WonderlandEventParser.IsRoomScreen(WonderlandVisionHelper.CaptureOcrItems(_runtime));
     }
+
+    /// <summary>
+    /// 若 ESC 菜单中出现「返回提瓦特」（模板优先，OCR 兜底），点击并确认，等待回到提瓦特主界面。
+    /// 未发现该入口时不做任何操作并返回 false。
+    /// </summary>
+    private async Task<bool> TryBackToTeyvatAsync(IReadOnlyList<WonderlandOcrItem> items, ILogger logger, CancellationToken ct)
+    {
+        var clicked = false;
+        using (var ra = _runtime.CaptureToRectArea())
+        {
+            var backRegion = ra.Find(ElementRecognition.Get("BtnBackTeyvat", ra));
+            if (!backRegion.IsEmpty())
+            {
+                clicked = Bv.FindAndClick(ra, ElementRecognition.Get("BtnBackTeyvat", ra));
+            }
+        }
+
+        if (!clicked)
+        {
+            var ocrBtn = WonderlandEventParser.FindButton(items, WonderlandButtonKind.BackToTeyvat);
+            if (ocrBtn == null)
+            {
+                return false;
+            }
+
+            WonderlandVisionHelper.ClickNormalized(_runtime, ocrBtn.CenterX, ocrBtn.CenterY);
+        }
+
+        logger.LogInformation("智能奇域挑战：点击「返回提瓦特」离开奇域，等待回到主界面");
+        await _runtime.Delay(800, ct).ConfigureAwait(false);
+        TryClickConfirmTemplate();
+        await _runtime.Delay(1000, ct).ConfigureAwait(false);
+
+        var backInMain = await NewRetry.WaitForElementAppear(
+            _runtime,
+            ElementRecognition.Get("PaimonMenu", _runtime.SystemInfo),
+            TryClickConfirmTemplate,
+            ct,
+            90,
+            1000).ConfigureAwait(false);
+        if (!backInMain)
+        {
+            logger.LogWarning("智能奇域挑战：点击返回提瓦特后 90s 内未检测到主界面");
+        }
+
+        await _runtime.Delay(800, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    private static string SummarizeItems(IReadOnlyList<WonderlandOcrItem> items)
+        => string.Join(" | ", items.Take(30).Select(i => $"{i.Text}@({i.CenterX:0.00},{i.CenterY:0.00})"));
 
     private bool IsWonderlandPanelOpen()
     {

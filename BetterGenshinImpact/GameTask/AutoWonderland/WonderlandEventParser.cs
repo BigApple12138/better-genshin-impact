@@ -59,6 +59,8 @@ public enum WonderlandButtonKind
     CreateRoom,
     /// <summary>返回房间按钮（详情页存在既有房间时出现）。</summary>
     ReturnToRoom,
+    /// <summary>返回提瓦特按钮（局内/大厅 ESC 菜单中的离开入口）。</summary>
+    BackToTeyvat,
     /// <summary>单人游玩按钮。</summary>
     SoloPlay,
     /// <summary>开始游戏/开始挑战/开始匹配按钮。</summary>
@@ -850,6 +852,7 @@ public static class WonderlandEventParser
         WonderlandButtonKind.GoToLobby => ["前往大厅", "进入大厅", "前往奇域大厅"],
         WonderlandButtonKind.CreateRoom => ["创建房间", "建房"],
         WonderlandButtonKind.ReturnToRoom => ["返回房间"],
+        WonderlandButtonKind.BackToTeyvat => ["返回提瓦特"],
         WonderlandButtonKind.SoloPlay => ["单人游玩", "单人挑战", "单人开始", "开始游玩"],
         WonderlandButtonKind.StartMatch => ["开始游戏", "开始挑战", "开始匹配", "立即开始", "准备就绪", "准备"],
         WonderlandButtonKind.ExitStage => ["返回大厅", "离开奇域", "退出游玩", "退出关卡", "退出挑战", "放弃挑战", "返回奇域", "离开房间", "退出房间", "退出"],

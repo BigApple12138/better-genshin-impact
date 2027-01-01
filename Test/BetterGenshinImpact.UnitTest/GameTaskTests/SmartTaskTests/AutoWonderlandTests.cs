@@ -302,6 +302,20 @@ public sealed class AutoWonderlandTests
     }
 
     [Fact]
+    public void FindButton_BackToTeyvat_MatchesEscMenuEntry()
+    {
+        var menuItems = new List<WonderlandOcrItem>
+        {
+            new("返回提瓦特", 0.10, 0.92),
+            new("设置", 0.50, 0.50),
+            new("退出游戏", 0.10, 0.95)
+        };
+
+        Assert.Equal("返回提瓦特", WonderlandEventParser.FindButton(menuItems, WonderlandButtonKind.BackToTeyvat)?.Text);
+        Assert.Null(WonderlandEventParser.FindButton([new("活动奇域", 0.5, 0.5)], WonderlandButtonKind.BackToTeyvat));
+    }
+
+    [Fact]
     public void WonderlandMemoryStore_ProtectsCorruptFile_ClonesSnapshot_AndAutoBlocksAfterTwoFailures()
     {
         var corruptDir = Path.Combine(Path.GetTempPath(), $"bgi_wonderland_corrupt_{Guid.NewGuid():N}");
