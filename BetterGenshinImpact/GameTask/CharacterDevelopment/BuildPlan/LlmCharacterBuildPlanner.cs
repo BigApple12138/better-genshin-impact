@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Llm;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -36,7 +37,7 @@ public static class LlmCharacterBuildPlanner
     {
         try
         {
-            ResolveClientParts(config, modelNameOverride, out _, out _, out _, out _);
+            _ = ResolveConnection(config, modelNameOverride);
             return null;
         }
         catch (Exception e)
@@ -67,24 +68,14 @@ public static class LlmCharacterBuildPlanner
             return new CharacterBuildPlannerResult(null, configError, null);
         }
 
-        ResolveClientParts(config, modelNameOverride, out var provider, out var endpoint, out var apiKey, out var modelName);
-        // 固化请求参数，避免后台等待期间界面修改配置导致前后不一致
-        var llm = new AutoComboBuildConfig
-        {
-            Provider = provider,
-            PlanningLlmEndpoint = endpoint?.ToString() ?? string.Empty,
-            ApiKey = apiKey,
-            ModelName = modelName,
-        };
+        var connection = ResolveConnection(config, modelNameOverride);
 
         var requestTimeout = timeout ?? DefaultTimeout;
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(requestTimeout);
         try
         {
-            using var client = provider == AutoComboLlmProvider.Anthropic
-                ? AutoComboBuildTask.CreateAnthropicChatClient(llm, endpoint, modelName)
-                : AutoComboBuildTask.CreateOpenAiCompatibleChatClient(llm, endpoint!, modelName);
+            using var client = connection.CreateClient();
 
             var messages = new List<ChatMessage>
             {
@@ -117,28 +108,22 @@ public static class LlmCharacterBuildPlanner
         }
     }
 
-    /// <summary>解析服务商、端点、密钥与模型名；配置不完整或服务商不支持时抛出带说明的异常。</summary>
-    private static void ResolveClientParts(AllConfig config, string? modelNameOverride, out string provider,
-        out Uri? endpoint, out string apiKey, out string modelName)
+    /// <summary>解析统一 LLM 连接并校验；配置不完整或服务商不支持时抛出带说明的异常。</summary>
+    private static LlmConnection ResolveConnection(AllConfig config, string? modelNameOverride)
     {
-        var llm = config.AutoComboBuildConfig;
-        provider = AutoComboLlmProvider.Normalize(llm.Provider);
-        if (provider == AutoComboLlmProvider.FishRelief)
+        var connection = AutoComboBuildTask.TryResolveConnection(config, modelNameOverride, allowsFishRelief: false)
+            ?? throw new InvalidOperationException("未配置 LLM 模型或服务地址（请在统一模型管理或自动连招卡片中配置）");
+        if (connection.Api == LlmApi.FishRelief)
         {
             throw new InvalidOperationException("发鱼站暂不支持生成角色培养方案，请改用 OpenAI 兼容端点或 Anthropic");
         }
 
-        modelName = string.IsNullOrWhiteSpace(modelNameOverride) ? llm.ModelName : modelNameOverride.Trim();
-        if (string.IsNullOrWhiteSpace(modelName))
+        if (string.IsNullOrWhiteSpace(connection.Model))
         {
-            throw new InvalidOperationException("未配置 LLM 模型名（可在自动连招卡片中填写）");
+            throw new InvalidOperationException("未配置 LLM 模型名（请在统一模型管理中填写）");
         }
 
-        endpoint = AutoComboLlmEndpoint.Resolve(llm.PlanningLlmEndpoint, provider, out var isLoopback);
-        apiKey = llm.ApiKey;
-        if (string.IsNullOrWhiteSpace(apiKey) && AutoComboLlmEndpoint.RequiresApiKey(provider, isLoopback))
-        {
-            throw new InvalidOperationException("未配置 LLM 密钥（请在自动连招卡片中填写）");
-        }
+        _ = connection.ResolveEndpoint();
+        return connection;
     }
 }

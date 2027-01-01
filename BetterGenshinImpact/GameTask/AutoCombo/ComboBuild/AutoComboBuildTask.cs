@@ -82,11 +82,8 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
             var avatarNames = avatars.Select(a => a.Name).ToList();
             Logger.LogInformation("识别队伍：{Avatars}", string.Join("、", avatarNames));
 
-            // 自动连招卡片字段留空时回退到智能任务 LLM 配置，避免仅配置 Agent 控制台时建树报错
-            var config = ResolveEffectiveBuildConfig(_config);
-
             // 只暂存建树会话；CombatScenes 的绑定与生命周期由消费方（测试按钮/后续 AutoFight）负责
-            AutoComboRuntime.Session = await BuildComboTreeAsync(avatars, config, Logger, ct);
+            AutoComboRuntime.Session = await BuildComboTreeAsync(avatars, _config, Logger, ct);
 
             // 建树会话已生成并暂存，构建结果可确认
             return SoloTaskResult.Success("连招行为树构建完成");
@@ -133,8 +130,7 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
         }
 
         logger.LogInformation("自动连招：当前队伍 [{Avatars}] 无可用本地缓存，开始调用 LLM 建树", string.Join("、", avatarNames));
-        var effectiveConfig = ResolveEffectiveBuildConfig(config);
-        var built = await BuildComboTreeAsync(avatars, effectiveConfig, logger, ct).ConfigureAwait(false);
+        var built = await BuildComboTreeAsync(avatars, config, logger, ct).ConfigureAwait(false);
         AutoComboRuntime.Session = built;
         return built;
     }
@@ -162,32 +158,79 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
             return cached;
         }
 
-        var effectiveConfig = ResolveEffectiveBuildConfig(config);
-        var built = await BuildComboTreeAsync(avatars, effectiveConfig, logger, ct).ConfigureAwait(false);
+        var built = await BuildComboTreeAsync(avatars, config, logger, ct).ConfigureAwait(false);
         AutoComboRuntime.Session = built;
         return built;
     }
 
     /// <summary>
-    /// 合并自动连招配置与 Agent 控制台统一 LLM 配置：优先使用自动连招卡片字段，留空时回退至 SmartTaskConfig，
-    /// 避免仅在 Agent 控制台配置了密钥/模型时建树报错。
+    /// 统一解析 LLM 连接：优先使用新的统一 <see cref="LlmConfig"/>，若未配置模型则回退兼容旧的 <see cref="SmartTaskConfig"/>。
     /// </summary>
-    internal static AutoComboBuildConfig ResolveEffectiveBuildConfig(AllConfig config)
+    internal static LlmConnection? TryResolveConnection(
+        AllConfig allConfig,
+        string? modelNameOverride = null,
+        bool allowsFishRelief = false,
+        bool preferSmartConfig = false)
     {
-        var combo = config.AutoComboBuildConfig;
-        var smart = config.SmartTaskConfig;
-        return new AutoComboBuildConfig
+        var smart = allConfig.SmartTaskConfig;
+        LlmConnection? FromSmart()
         {
-            Provider = !string.IsNullOrWhiteSpace(combo.Provider) ? combo.Provider
-                : (!string.IsNullOrWhiteSpace(smart.Provider) ? smart.Provider : AutoComboLlmProvider.Default),
-            PlanningLlmEndpoint = !string.IsNullOrWhiteSpace(combo.PlanningLlmEndpoint) ? combo.PlanningLlmEndpoint : smart.Endpoint,
-            ModelName = !string.IsNullOrWhiteSpace(combo.ModelName) ? combo.ModelName : smart.ModelName,
-            ApiKey = !string.IsNullOrWhiteSpace(combo.ApiKey) ? combo.ApiKey : smart.ApiKey,
-            ExtraPrompt = combo.ExtraPrompt,
-            MainPrompt = combo.MainPrompt,
-            FallbackPrompt = combo.FallbackPrompt,
-            AvatarDescriptionOverrides = combo.AvatarDescriptionOverrides
-        };
+            var hasSmart = !string.IsNullOrWhiteSpace(smart.Endpoint)
+                           || !string.IsNullOrWhiteSpace(smart.ApiKey)
+                           || !string.IsNullOrWhiteSpace(smart.ModelName);
+            if (!hasSmart)
+            {
+                return null;
+            }
+
+            var api = ParseLlmApi(smart.Provider);
+            var endpoint = !string.IsNullOrWhiteSpace(smart.Endpoint)
+                ? smart.Endpoint.Trim()
+                : (api == LlmApi.Anthropic ? LlmEndpoint.AnthropicDefaultBaseUrl : string.Empty);
+            var model = !string.IsNullOrWhiteSpace(modelNameOverride) ? modelNameOverride.Trim() : (smart.ModelName?.Trim() ?? string.Empty);
+            if (string.IsNullOrWhiteSpace(endpoint) && string.IsNullOrWhiteSpace(model))
+            {
+                return null;
+            }
+
+            return new LlmConnection(api, endpoint, smart.ApiKey ?? string.Empty, model);
+        }
+
+        LlmConnection? FromLlmConfig()
+        {
+            var selected = allConfig.LlmConfig.Find(allConfig.AutoComboBuildConfig.SelectedModel, allowsFishRelief);
+            if (selected == null)
+            {
+                return null;
+            }
+
+            var conn = selected.Connect();
+            return !string.IsNullOrWhiteSpace(modelNameOverride)
+                ? conn with { Model = modelNameOverride.Trim() }
+                : conn;
+        }
+
+        return preferSmartConfig
+            ? (FromSmart() ?? FromLlmConfig())
+            : (FromLlmConfig() ?? FromSmart());
+    }
+
+    /// <summary>
+    /// 将配置中的供应商字符串归一化为 <see cref="LlmApi"/> 枚举。
+    /// </summary>
+    internal static LlmApi ParseLlmApi(string? provider)
+    {
+        if (string.Equals(provider?.Trim(), "Anthropic", StringComparison.OrdinalIgnoreCase))
+        {
+            return LlmApi.Anthropic;
+        }
+
+        if (string.Equals(provider?.Trim(), "FishRelief", StringComparison.OrdinalIgnoreCase))
+        {
+            return LlmApi.FishRelief;
+        }
+
+        return LlmApi.OpenAi;
     }
 
     /// <summary>
@@ -236,8 +279,12 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
     /// 日志由调用方注入：主任务传 TaskControl.Logger，单测可传自定义实现，避免触及主程序静态初始化
     /// 返回建树会话（含构建器、黑板与队伍成员）；异常退出时尝试打印当前已构建的行为树预览，便于定位 LLM 建树进度
     /// </summary>
-    public static async Task<ComboTreeSession> BuildComboTreeAsync(Avatar[] avatars, AutoComboBuildConfig config, ILogger logger, CancellationToken ct)
+    public static async Task<ComboTreeSession> BuildComboTreeAsync(Avatar[] avatars, AllConfig allConfig, ILogger logger, CancellationToken ct)
     {
+        var config = allConfig.AutoComboBuildConfig;
+        var connection = TryResolveConnection(allConfig, allowsFishRelief: true)
+            ?? throw new Exception("还没有添加模型：请在任务设置页的“自动连招”卡片或 Agent 控制台添加");
+
         // 展示行为树浮窗：建树过程（含 LLM 多轮 preview）实时可见
         AutoComboTreeWindowService.Instance.Show();
         AutoComboTreeViewModel.Instance.Clear();
@@ -250,7 +297,7 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
             builder = new AutoComboBuildBuilder(avatars).WithBlackboard(blackboard);
             var tools = new AutoComboBuildTools(builder, avatars);
 
-            var chatClient = CreateChatClient(config, logger, tools, builder);
+            var chatClient = CreateChatClient(connection, logger, tools, builder);
 
             var aiFunctions = tools.Tools
                 // 禁止 LLM 调用 RunTree/ShowTreeStatus
@@ -260,12 +307,12 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
 
             var messages = new List<ChatMessage>
             {
-                new(ChatRole.System, BuildSystemMessage(config, avatarNames, logger, isFallback: false)),
+                new(ChatRole.System, BuildSystemMessage(connection.Api, config, avatarNames, logger, isFallback: false)),
                 new(ChatRole.User, $"请为当前队伍构建战斗策略行为树"),
             };
             var options = new ChatOptions { Tools = aiFunctions };
 
-            logger.LogInformation("开始调用 LLM 构建行为树（模型：{Model}）", config.ModelName);
+            logger.LogInformation("开始调用 LLM 构建行为树（模型：{Model}）", connection.Model);
             var response = await chatClient.GetResponseAsync(messages, options, ct);
             logger.LogInformation("LLM 返回：{Text}", response.Text);
 
@@ -304,14 +351,14 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
                     var repairBlackboard = new Blackboard();
                     var repairBuilder = new AutoComboBuildBuilder(avatars).WithBlackboard(repairBlackboard);
                     var repairTools = new AutoComboBuildTools(repairBuilder, avatars);
-                    var repairChatClient = CreateChatClient(config, logger, repairTools, repairBuilder);
+                    var repairChatClient = CreateChatClient(connection, logger, repairTools, repairBuilder);
                     var repairFunctions = repairTools.Tools
                         .Where(d => !new[] { nameof(AutoComboBuildTools.RunTree), nameof(AutoComboBuildTools.ShowTreeStatus) }.Contains(d.Method.Name))
                         .Select(d => AIFunctionFactory.Create(d))
                         .ToArray();
                     var repairMessages = new List<ChatMessage>
                     {
-                        new(ChatRole.System, BuildSystemMessage(config, avatarNames, logger, isFallback: false)),
+                        new(ChatRole.System, BuildSystemMessage(connection.Api, config, avatarNames, logger, isFallback: false)),
                         new(ChatRole.User, $"{AutoComboTreeCritic.FormatRepairPrompt(criticIssues)}\n\n【上一版行为树预览（请在此基础上最小改动修正）】\n{ascii}")
                     };
                     var repairResponse = await repairChatClient.GetResponseAsync(repairMessages, new ChatOptions { Tools = repairFunctions }, ct);
@@ -349,7 +396,7 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
             var fallbackCalls = new List<AutoComboCacheStore.RecordedToolCall>();
             try
             {
-                (fallbackBuilder, fallbackAscii, fallbackCalls) = await BuildFallbackTreeAsync(avatars, blackboard, config, logger, ct);
+                (fallbackBuilder, fallbackAscii, fallbackCalls) = await BuildFallbackTreeAsync(avatars, blackboard, connection, config, logger, ct);
             }
             catch (OperationCanceledException)
             {
@@ -373,7 +420,7 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
                 {
                     AutoComboCacheStore.Save(
                         avatarNames,
-                        config.ModelName,
+                        connection.Model,
                         ascii,
                         fallbackAscii,
                         mainCalls,
@@ -428,14 +475,14 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
     /// 调用方需容错：本方法异常时兜底树缺位，运行时降级为单个普攻叶子
     /// </summary>
     private static async Task<(AutoComboBuildFallbackBuilder Builder, string Ascii, List<AutoComboCacheStore.RecordedToolCall> Calls)> BuildFallbackTreeAsync(
-        Avatar[] avatars, Blackboard blackboard, AutoComboBuildConfig config, ILogger logger, CancellationToken ct)
+        Avatar[] avatars, Blackboard blackboard, LlmConnection connection, AutoComboBuildConfig config, ILogger logger, CancellationToken ct)
     {
         var avatarNames = avatars.Select(a => a.Name).ToList();
 
         var builder = new AutoComboBuildFallbackBuilder(avatars).WithBlackboard(blackboard).PushComposite(children => new Sequence("兜底攻击序列", true, children));
         var tools = new AutoComboBuildFallbackTools(builder);
 
-        var chatClient = CreateChatClient(config, logger, tools, null, builder);
+        var chatClient = CreateChatClient(connection, logger, tools, null, builder);
 
         var aiFunctions = tools.Tools
             // 禁止 LLM 调用 RunTree/ShowTreeStatus
@@ -445,12 +492,12 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
 
         var messages = new List<ChatMessage>
         {
-            new(ChatRole.System, BuildSystemMessage(config, avatarNames, logger, isFallback: true)),
+            new(ChatRole.System, BuildSystemMessage(connection.Api, config, avatarNames, logger, isFallback: true)),
             new(ChatRole.User, $"请为当前队伍构建兜底攻击行为树"),
         };
         var options = new ChatOptions { Tools = aiFunctions };
 
-        logger.LogInformation("开始调用 LLM 构建兜底行为树（模型：{Model}）", config.ModelName);
+        logger.LogInformation("开始调用 LLM 构建兜底行为树（模型：{Model}）", connection.Model);
         var response = await chatClient.GetResponseAsync(messages, options, ct);
         logger.LogInformation("兜底建树 LLM 返回：{Text}", response.Text);
 
@@ -473,7 +520,7 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
     }
 
     /// <summary>
-    /// 系统消息：走发鱼站时发送渲染信封（提示词与工具由网关按清单重建），其余服务商发送内置/自定义提示词
+    /// 系统消息：走发鱼站时发送渲染信封（提示词与工具由网关按清单重建），其余供应商发送内置/自定义提示词
     /// </summary>
     /// <summary>
     /// 校验响应中所有工具调用均有配对执行结果（捕获达轮次上限未执行的半成品退出路径）。
@@ -489,9 +536,9 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
         }
     }
 
-    private static string BuildSystemMessage(AutoComboBuildConfig config, List<string> avatarNames, ILogger logger, bool isFallback)
+    private static string BuildSystemMessage(LlmApi api, AutoComboBuildConfig config, List<string> avatarNames, ILogger logger, bool isFallback)
     {
-        if (AutoComboLlmProvider.Normalize(config.Provider) == AutoComboLlmProvider.FishRelief)
+        if (api == LlmApi.FishRelief)
         {
             return FishReliefEnvelope.Build(
                 isFallback ? FishReliefEnvelope.TaskFallback : FishReliefEnvelope.TaskMain,
@@ -504,24 +551,12 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
     }
 
     /// <summary>
-    /// 根据 LLM 配置创建带工具调用循环的 IChatClient
+    /// 根据连接配置创建带工具调用循环的 IChatClient
     /// </summary>
-    private static IChatClient CreateChatClient(AutoComboBuildConfig config, ILogger logger, IBuildToolsState buildTools, AutoComboBuildBuilder? mainBuilder, AutoComboBuildFallbackBuilder? fallbackBuilder = null)
+    private static IChatClient CreateChatClient(LlmConnection connection, ILogger logger, IBuildToolsState buildTools, AutoComboBuildBuilder? mainBuilder, AutoComboBuildFallbackBuilder? fallbackBuilder = null)
     {
-        var provider = AutoComboLlmProvider.Normalize(config.Provider);
-        var modelName = ResolveModelName(config.ModelName);
-
-        // OpenAI 兼容端点必须由用户提供（发鱼站使用内置网关地址）；Anthropic 允许留空，由 SDK 使用官方地址
-        var endpoint = AutoComboLlmEndpoint.Resolve(config.PlanningLlmEndpoint, provider, out var isLoopback);
-
-        // 密钥随每个请求发送，非 HTTPS 传输时会在网络中明文暴露；发鱼站由网关统一鉴权，本机回环地址（本地中转/本地模型）同样豁免
-        if (string.IsNullOrWhiteSpace(config.ApiKey) && AutoComboLlmEndpoint.RequiresApiKey(provider, isLoopback))
-        {
-            throw new Exception("请先在任务设置页的“自动连招”卡片中配置 LLM 密钥（本机回环地址与发鱼站除外）");
-        }
-
-        // 发鱼站也是 OpenAI 兼容接口
-        var client = LlmClientFactory.Create(LlmProvider.Normalize(provider), endpoint, config.ApiKey, modelName);
+        // 地址和密钥的检查在连接中进行，见 LlmConnection.ResolveEndpoint
+        var client = connection.CreateClient();
 
         // CsTrees.MEAI 自带 tree 字段裁剪装饰：每次请求前移除历史中旧的树预览（只保留最后一个），降低多轮 token 消耗
         client = new CompactResultChatClient(client);
@@ -549,28 +584,4 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
         // 截断检查装饰：LLM 因上下文耗尽或达到 max_tokens 被截断时（finish_reason=length）显式报错
         return new LengthCutoffCheckChatClient(client, logger);
     }
-
-    /// <summary>
-    /// 取实际请求的模型名：必须由用户明确选择，不做任何内置兜底
-    /// </summary>
-    private static string ResolveModelName(string modelName)
-    {
-        if (string.IsNullOrWhiteSpace(modelName))
-        {
-            throw new Exception("未选择 LLM 模型：请在任务设置页的“自动连招”卡片中填写或选择");
-        }
-
-        return modelName;
-    }
-    /// <summary>
-    /// 创建 OpenAI 兼容端点的 IChatClient（委托给统一的 <see cref="LlmClientFactory"/>）。
-    /// </summary>
-    internal static IChatClient CreateOpenAiCompatibleChatClient(AutoComboBuildConfig config, Uri endpoint, string modelName)
-        => LlmClientFactory.Create(LlmProvider.OpenAiCompatible, endpoint, config.ApiKey, modelName);
-
-    /// <summary>
-    /// 创建 Anthropic 官方 Messages API 的 IChatClient（委托给统一的 <see cref="LlmClientFactory"/>）。
-    /// </summary>
-    internal static IChatClient CreateAnthropicChatClient(AutoComboBuildConfig config, Uri? endpoint, string modelName)
-        => LlmClientFactory.Create(LlmProvider.Anthropic, endpoint, config.ApiKey, modelName);
 }

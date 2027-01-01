@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Llm;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -64,7 +65,7 @@ public static class SmartLlmClient
     {
         try
         {
-            ResolveClientParts(config, modelNameOverride, out _, out _, out _, out _);
+            _ = ResolveConnection(config, modelNameOverride);
             return null;
         }
         catch (Exception e)
@@ -92,19 +93,8 @@ public static class SmartLlmClient
         bool enableSemanticCompaction = false)
     {
         ArgumentNullException.ThrowIfNull(logger);
-        ResolveClientParts(config, modelNameOverride, out var provider, out var endpoint, out var apiKey, out var modelName);
-
-        var llm = new AutoComboBuildConfig
-        {
-            Provider = provider,
-            PlanningLlmEndpoint = endpoint?.ToString() ?? string.Empty,
-            ApiKey = apiKey,
-            ModelName = modelName,
-        };
-
-        var client = provider == AutoComboLlmProvider.Anthropic
-            ? AutoComboBuildTask.CreateAnthropicChatClient(llm, endpoint, modelName)
-            : AutoComboBuildTask.CreateOpenAiCompatibleChatClient(llm, endpoint!, modelName);
+        var connection = ResolveConnection(config, modelNameOverride);
+        var client = connection.CreateClient();
 
         return new SmartLlmSession(client, systemPrompt, logger, maxHistoryTurns, enableSemanticCompaction);
     }
@@ -134,29 +124,17 @@ public static class SmartLlmClient
         ArgumentNullException.ThrowIfNull(logger);
 
         // 1. 解析并校验配置；配置不完整时直接返回错误，不发起网络请求
-        string provider;
-        Uri? endpoint;
-        string apiKey;
-        string modelName;
+        LlmConnection connection;
         try
         {
-            ResolveClientParts(config, modelNameOverride, out provider, out endpoint, out apiKey, out modelName);
+            connection = ResolveConnection(config, modelNameOverride);
         }
         catch (Exception e)
         {
             return new SmartLlmResult(null, e.Message);
         }
 
-        // 2. 固化请求参数，避免后台等待期间界面修改配置导致前后不一致
-        var llm = new AutoComboBuildConfig
-        {
-            Provider = provider,
-            PlanningLlmEndpoint = endpoint?.ToString() ?? string.Empty,
-            ApiKey = apiKey,
-            ModelName = modelName,
-        };
-
-        // 3. 链接用户取消令牌并附加超时，用于区分“用户取消”与“请求超时”
+        // 2. 链接用户取消令牌并附加超时，用于区分“用户取消”与“请求超时”
         // 超时先钳制到 1~600 秒：负数/零按 1 秒处理，超大值按 600 秒处理，避免 CancelAfter 抛出参数异常
         var requestTimeout = ClampTimeout(timeout);
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -164,9 +142,7 @@ public static class SmartLlmClient
         {
             // CancelAfter 放在 try 内且入参已钳制，确保除用户取消外不会向上抛出异常
             timeoutCts.CancelAfter(requestTimeout);
-            using var client = provider == AutoComboLlmProvider.Anthropic
-                ? AutoComboBuildTask.CreateAnthropicChatClient(llm, endpoint, modelName)
-                : AutoComboBuildTask.CreateOpenAiCompatibleChatClient(llm, endpoint!, modelName);
+            using var client = connection.CreateClient();
 
             // 用户消息先放文本提示词，有截图时再追加图片内容（多模态）
             var content = new List<AIContent> { new TextContent(userPrompt) };
@@ -246,46 +222,40 @@ public static class SmartLlmClient
             return smart.ModelName.Trim();
         }
 
-        return config.AutoComboBuildConfig.ModelName?.Trim() ?? string.Empty;
+        return config.LlmConfig.Find(config.AutoComboBuildConfig.SelectedModel, allowsFishRelief: false)?.Model.Name?.Trim()
+               ?? string.Empty;
     }
 
     /// <summary>
-    /// 解析服务商、端点、密钥与模型名：优先读取 <see cref="AllConfig.SmartTaskConfig"/> 的统一配置，
-    /// 留空字段自动回退复用 <see cref="AllConfig.AutoComboBuildConfig"/>；配置不完整或服务商不支持时抛出带说明的异常。
+    /// 解析统一 LLM 连接：优先使用 <see cref="AllConfig.SmartTaskConfig"/> 的显式配置，
+    /// 留空时自动回退至上游统一 <see cref="AllConfig.LlmConfig"/>；并执行地址、密钥与模型校验。
     /// </summary>
-    /// <param name="config">配置根。</param>
-    /// <param name="modelNameOverride">可选的模型覆盖；留空按统一配置/自动连招配置解析。</param>
-    /// <param name="provider">归一化后的服务商。</param>
-    /// <param name="endpoint">解析后的服务地址；Anthropic 使用官方地址时为 null。</param>
-    /// <param name="apiKey">LLM 密钥。</param>
-    /// <param name="modelName">实际请求的模型名。</param>
-    private static void ResolveClientParts(AllConfig config, string? modelNameOverride, out string provider,
-        out Uri? endpoint, out string apiKey, out string modelName)
+    private static LlmConnection ResolveConnection(AllConfig config, string? modelNameOverride)
     {
-        var smart = config.SmartTaskConfig;
-        var llm = config.AutoComboBuildConfig;
+        var modelName = ResolveModelName(config, SmartModelTier.Planner, modelNameOverride);
+        var connection = AutoComboBuildTask.TryResolveConnection(
+            config,
+            modelNameOverride: string.IsNullOrWhiteSpace(modelName) ? null : modelName,
+            allowsFishRelief: false,
+            preferSmartConfig: true);
 
-        var rawProvider = !string.IsNullOrWhiteSpace(smart.Provider) ? smart.Provider : llm.Provider;
-        provider = AutoComboLlmProvider.Normalize(rawProvider);
-        if (provider == AutoComboLlmProvider.FishRelief)
+        if (connection == null)
+        {
+            throw new InvalidOperationException("未配置 LLM 模型名或服务地址（请在 AI 助手 / 自动连招或 Agent 控制台配置）");
+        }
+
+        if (connection.Api == LlmApi.FishRelief)
         {
             throw new InvalidOperationException("发鱼站暂不支持智能 Agent，请改用 OpenAI 兼容端点或 Anthropic");
         }
 
-        modelName = ResolveModelName(config, SmartModelTier.Planner, modelNameOverride);
-        if (string.IsNullOrWhiteSpace(modelName))
+        if (string.IsNullOrWhiteSpace(connection.Model))
         {
-            throw new InvalidOperationException("未配置 LLM 模型名（请在 Agent 控制台或自动连招卡片中填写）");
+            throw new InvalidOperationException("未配置 LLM 模型名（请在 Agent 控制台或统一模型管理中填写）");
         }
 
-        var rawEndpoint = !string.IsNullOrWhiteSpace(smart.Endpoint) ? smart.Endpoint : llm.PlanningLlmEndpoint;
-        endpoint = AutoComboLlmEndpoint.Resolve(rawEndpoint, provider, out var isLoopback);
-
-        apiKey = !string.IsNullOrWhiteSpace(smart.ApiKey) ? smart.ApiKey : llm.ApiKey;
-        if (string.IsNullOrWhiteSpace(apiKey) && AutoComboLlmEndpoint.RequiresApiKey(provider, isLoopback))
-        {
-            throw new InvalidOperationException("未配置 LLM 密钥（请在 Agent 控制台或自动连招卡片中填写）");
-        }
+        _ = connection.ResolveEndpoint();
+        return connection;
     }
 
     /// <summary>

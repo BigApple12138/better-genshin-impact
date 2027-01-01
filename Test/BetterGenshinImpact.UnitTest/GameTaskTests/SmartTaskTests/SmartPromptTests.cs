@@ -136,28 +136,30 @@ public sealed class SmartPromptTests
     public void ValidateConfiguration_ReportsMissingOrUnsupportedConfiguration()
     {
         var config = new AllConfig();
-        config.AutoComboBuildConfig.Provider = "fishrelief";
+        config.SmartTaskConfig.Provider = "fishrelief";
+        config.SmartTaskConfig.Endpoint = "http://127.0.0.1:8080/v1";
+        config.SmartTaskConfig.ModelName = "fish-model";
         Assert.Contains("发鱼站", SmartLlmClient.ValidateConfiguration(config, null));
 
-        config.AutoComboBuildConfig.Provider = "openai";
-        config.AutoComboBuildConfig.PlanningLlmEndpoint = "https://api.example.com/v1";
-        config.AutoComboBuildConfig.ModelName = "";
+        config.SmartTaskConfig.Provider = "openai";
+        config.SmartTaskConfig.Endpoint = "https://api.example.com/v1";
+        config.SmartTaskConfig.ModelName = "";
         Assert.Contains("模型名", SmartLlmClient.ValidateConfiguration(config, null));
 
-        config.AutoComboBuildConfig.ModelName = "test-model";
+        config.SmartTaskConfig.ModelName = "test-model";
         Assert.Contains("密钥", SmartLlmClient.ValidateConfiguration(config, null));
 
-        config.AutoComboBuildConfig.ApiKey = "key";
+        config.SmartTaskConfig.ApiKey = "key";
         Assert.Null(SmartLlmClient.ValidateConfiguration(config, null));
 
         // 本机回环地址不要求密钥
         var local = new AllConfig();
-        local.AutoComboBuildConfig.PlanningLlmEndpoint = "http://127.0.0.1:1234";
-        local.AutoComboBuildConfig.ModelName = "local-model";
+        local.SmartTaskConfig.Endpoint = "http://127.0.0.1:1234";
+        local.SmartTaskConfig.ModelName = "local-model";
         Assert.Null(SmartLlmClient.ValidateConfiguration(local, null));
 
-        // 模型名可由覆盖值提供，覆盖值为空时回退自动连招模型名
-        local.AutoComboBuildConfig.ModelName = "";
+        // 模型名可由覆盖值提供，覆盖值为空时回退配置模型名
+        local.SmartTaskConfig.ModelName = "";
         Assert.Null(SmartLlmClient.ValidateConfiguration(local, "override-model"));
         Assert.Contains("模型名", SmartLlmClient.ValidateConfiguration(local, "   "));
     }

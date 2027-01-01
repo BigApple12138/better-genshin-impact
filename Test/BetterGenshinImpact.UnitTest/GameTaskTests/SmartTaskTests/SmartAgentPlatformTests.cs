@@ -27,15 +27,15 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.SmartTaskTests;
 public sealed class SmartAgentPlatformTests
 {
     [Fact]
-    public void UnifiedLlmConfig_FallsBackToAutoComboAndSupportsDualModelRouting()
+    public void UnifiedLlmConfig_FallsBackToLlmConfigAndSupportsDualModelRouting()
     {
         var config = new AllConfig();
-        config.AutoComboBuildConfig.Provider = AutoComboLlmProvider.Anthropic;
-        config.AutoComboBuildConfig.PlanningLlmEndpoint = "";
-        config.AutoComboBuildConfig.ApiKey = "legacy-key";
-        config.AutoComboBuildConfig.ModelName = "claude-sonnet-4";
+        config.SmartTaskConfig.Provider = "Anthropic";
+        config.SmartTaskConfig.Endpoint = "";
+        config.SmartTaskConfig.ApiKey = "legacy-key";
+        config.SmartTaskConfig.ModelName = "claude-sonnet-4";
 
-        // 1. 统一配置留空时完全向后兼容 AutoComboBuildConfig
+        // 1. 显式配置 SmartTaskConfig（Anthropic 留空 Endpoint 默认官方地址）
         Assert.Null(SmartLlmClient.ValidateConfiguration(config, null));
         Assert.Equal("claude-sonnet-4", SmartLlmClient.ResolveModelName(config, SmartModelTier.Planner));
         Assert.Equal("claude-sonnet-4", SmartLlmClient.ResolveModelName(config, SmartModelTier.FastExecutor));

@@ -1,6 +1,7 @@
 using System.IO;
 using System.Runtime.CompilerServices;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Llm;
 using BetterGenshinImpact.GameTask.AutoCombo;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
@@ -18,37 +19,44 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoComboTests;
 public sealed class AutoComboEffectiveConfigTests
 {
     /// <summary>
-    /// 自动连招卡片模型/端点/密钥为空时应使用智能任务配置，卡片显式填写时优先使用卡片配置。
+    /// 未配置统一 LlmConfig 时应回退兼容 SmartTaskConfig；同时配置时优先使用新 LlmConfig。
     /// </summary>
     [Fact]
-    public void ResolveEffectiveBuildConfig_FallsBackToSmartTaskConfigAndPrefersComboOverrides()
+    public void TryResolveConnection_FallsBackToSmartTaskConfigAndPrefersLlmConfig()
     {
         var config = new AllConfig();
-        config.AutoComboBuildConfig.Provider = "openai";
-        config.AutoComboBuildConfig.ModelName = "";
-        config.AutoComboBuildConfig.PlanningLlmEndpoint = "";
-        config.AutoComboBuildConfig.ApiKey = "";
-
         config.SmartTaskConfig.Provider = "openai";
         config.SmartTaskConfig.ModelName = "smart-model";
         config.SmartTaskConfig.Endpoint = "https://example.test/v1";
         config.SmartTaskConfig.ApiKey = "smart-key";
 
-        var fallback = AutoComboBuildTask.ResolveEffectiveBuildConfig(config);
-
-        Assert.Equal("smart-model", fallback.ModelName);
-        Assert.Equal("https://example.test/v1", fallback.PlanningLlmEndpoint);
+        var fallback = AutoComboBuildTask.TryResolveConnection(config, allowsFishRelief: true);
+        Assert.NotNull(fallback);
+        Assert.Equal(LlmApi.OpenAi, fallback!.Api);
+        Assert.Equal("smart-model", fallback.Model);
+        Assert.Equal("https://example.test/v1", fallback.Endpoint);
         Assert.Equal("smart-key", fallback.ApiKey);
 
-        config.AutoComboBuildConfig.ModelName = "combo-model";
-        config.AutoComboBuildConfig.PlanningLlmEndpoint = "https://combo.example.test/v1";
-        config.AutoComboBuildConfig.ApiKey = "combo-key";
+        config.LlmConfig.Providers.Add(new LlmProvider
+        {
+            Id = "p1",
+            Name = "统一供应商",
+            Api = LlmApi.Anthropic,
+            Endpoint = "https://combo.example.test",
+            Models = [new LlmModel { Name = "combo-model" }]
+        });
+        config.AutoComboBuildConfig.SelectedModel = new LlmModelReference("p1", "combo-model");
 
-        var overridden = AutoComboBuildTask.ResolveEffectiveBuildConfig(config);
+        var preferred = AutoComboBuildTask.TryResolveConnection(config, allowsFishRelief: true);
+        Assert.NotNull(preferred);
+        Assert.Equal(LlmApi.Anthropic, preferred!.Api);
+        Assert.Equal("combo-model", preferred.Model);
+        Assert.Equal("https://combo.example.test", preferred.Endpoint);
 
-        Assert.Equal("combo-model", overridden.ModelName);
-        Assert.Equal("https://combo.example.test/v1", overridden.PlanningLlmEndpoint);
-        Assert.Equal("combo-key", overridden.ApiKey);
+        // Agent 控制台优先读取 SmartTaskConfig
+        var smartPreferred = AutoComboBuildTask.TryResolveConnection(config, preferSmartConfig: true);
+        Assert.NotNull(smartPreferred);
+        Assert.Equal("smart-model", smartPreferred!.Model);
     }
 
     /// <summary>

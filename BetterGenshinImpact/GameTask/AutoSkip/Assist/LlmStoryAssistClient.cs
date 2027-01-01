@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Llm;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -28,10 +29,7 @@ internal static class LlmStoryAssistClient
 
     /// <summary>发给 LLM 的请求快照，在截图线程构建，只含不可变数据，供后台任务安全读取。</summary>
     internal sealed record Request(
-        string Provider,
-        Uri? Endpoint,
-        string ApiKey,
-        string ModelName,
+        LlmConnection Connection,
         string ExtraPrompt,
         string Reason,
         IReadOnlyList<string> Options);
@@ -46,7 +44,7 @@ internal static class LlmStoryAssistClient
     {
         try
         {
-            ResolveClientParts(config, assistConfig, out _, out _, out _, out _);
+            _ = ResolveConnection(config, assistConfig);
             return null;
         }
         catch (Exception e)
@@ -66,8 +64,8 @@ internal static class LlmStoryAssistClient
     public static Request CreateRequest(AllConfig config, AutoSkipConfig assistConfig, string reason,
         IReadOnlyList<string> options)
     {
-        ResolveClientParts(config, assistConfig, out var provider, out var endpoint, out var apiKey, out var modelName);
-        return new Request(provider, endpoint, apiKey, modelName, assistConfig.LlmAssistExtraPrompt?.Trim() ?? string.Empty,
+        var connection = ResolveConnection(config, assistConfig);
+        return new Request(connection, assistConfig.LlmAssistExtraPrompt?.Trim() ?? string.Empty,
             reason, options.ToArray());
     }
 
@@ -81,18 +79,7 @@ internal static class LlmStoryAssistClient
     /// <returns>选中的选项原文；模型放弃或回复无法映射时为 null</returns>
     public static async Task<string?> ChooseOptionAsync(Request request, ILogger logger, CancellationToken ct)
     {
-        // 仅用于构造 SDK 客户端的密钥载体，避免后台线程直接读取可被界面修改的配置对象
-        var llm = new AutoComboBuildConfig
-        {
-            Provider = request.Provider,
-            PlanningLlmEndpoint = request.Endpoint?.ToString() ?? string.Empty,
-            ApiKey = request.ApiKey,
-            ModelName = request.ModelName,
-        };
-
-        using var client = request.Provider == AutoComboLlmProvider.Anthropic
-            ? AutoComboBuildTask.CreateAnthropicChatClient(llm, request.Endpoint, request.ModelName)
-            : AutoComboBuildTask.CreateOpenAiCompatibleChatClient(llm, request.Endpoint!, request.ModelName);
+        using var client = request.Connection.CreateClient();
 
         var messages = new List<ChatMessage>
         {
@@ -217,37 +204,26 @@ internal static class LlmStoryAssistClient
         return null;
     }
 
-    /// <summary>解析服务商、端点、密钥与模型名；配置不完整或服务商不支持时抛出带说明的异常。</summary>
-    /// <param name="config">配置根</param>
-    /// <param name="assistConfig">自动剧情配置</param>
-    /// <param name="provider">归一化后的服务商</param>
-    /// <param name="endpoint">解析后的服务地址；Anthropic 使用官方地址时为 null</param>
-    /// <param name="apiKey">LLM 密钥</param>
-    /// <param name="modelName">实际请求的模型名</param>
-    private static void ResolveClientParts(AllConfig config, AutoSkipConfig assistConfig, out string provider,
-        out Uri? endpoint, out string apiKey, out string modelName)
+    /// <summary>解析统一 LLM 连接并校验；配置不完整或服务商不支持时抛出带说明的异常。</summary>
+    private static LlmConnection ResolveConnection(AllConfig config, AutoSkipConfig assistConfig)
     {
-        var llm = config.AutoComboBuildConfig;
-        provider = AutoComboLlmProvider.Normalize(llm.Provider);
-        if (provider == AutoComboLlmProvider.FishRelief)
+        var modelOverride = string.IsNullOrWhiteSpace(assistConfig.LlmAssistModelName)
+            ? null
+            : assistConfig.LlmAssistModelName.Trim();
+        var connection = AutoComboBuildTask.TryResolveConnection(config, modelOverride, allowsFishRelief: false)
+            ?? throw new InvalidOperationException("未配置 LLM 模型或服务地址（请在统一模型管理或自动剧情设置中配置）");
+        if (connection.Api == LlmApi.FishRelief)
         {
             throw new InvalidOperationException("发鱼站暂不支持自动剧情 LLM 辅助，请改用 OpenAI 兼容端点或 Anthropic");
         }
 
-        modelName = string.IsNullOrWhiteSpace(assistConfig.LlmAssistModelName)
-            ? llm.ModelName
-            : assistConfig.LlmAssistModelName.Trim();
-        if (string.IsNullOrWhiteSpace(modelName))
+        if (string.IsNullOrWhiteSpace(connection.Model))
         {
-            throw new InvalidOperationException("未配置 LLM 模型名（可在自动剧情设置或自动连招卡片中填写）");
+            throw new InvalidOperationException("未配置 LLM 模型名（可在自动剧情设置或统一模型管理中填写）");
         }
 
-        endpoint = AutoComboLlmEndpoint.Resolve(llm.PlanningLlmEndpoint, provider, out var isLoopback);
-        apiKey = llm.ApiKey;
-        if (string.IsNullOrWhiteSpace(apiKey) && AutoComboLlmEndpoint.RequiresApiKey(provider, isLoopback))
-        {
-            throw new InvalidOperationException("未配置 LLM 密钥（请在自动连招卡片中填写）");
-        }
+        _ = connection.ResolveEndpoint();
+        return connection;
     }
 
     /// <summary>忽略大小写查找 JSON 属性（兼容模型返回的驼峰与蛇形命名）。</summary>

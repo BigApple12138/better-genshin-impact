@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Llm;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
 using BetterGenshinImpact.GameTask.SmartTask;
 using BetterGenshinImpact.GameTask.SoloTask;
@@ -36,13 +37,13 @@ public partial class AgentConsolePageViewModel : ObservableObject, IViewModel, I
     public AllConfig Config { get; }
 
     /// <summary>
-    /// 可选 LLM 服务商下拉项。
+    /// 可选 LLM 服务商下拉项（兼容旧配置值与新 LlmApi 枚举名）。
     /// </summary>
     public string[] ProviderOptions { get; } =
     [
         "",
-        AutoComboLlmProvider.OpenAiCompatible,
-        AutoComboLlmProvider.Anthropic
+        nameof(LlmApi.OpenAi),
+        nameof(LlmApi.Anthropic)
     ];
 
     /// <summary>
@@ -256,15 +257,21 @@ public partial class AgentConsolePageViewModel : ObservableObject, IViewModel, I
         IsFetchingModels = true;
         ModelFetchStatusText = "正在拉取模型列表…";
         var smart = Config.SmartTaskConfig;
-        var fallback = Config.AutoComboBuildConfig;
-        var provider = !string.IsNullOrWhiteSpace(smart.Provider) ? smart.Provider : fallback.Provider;
-        var endpoint = !string.IsNullOrWhiteSpace(smart.Endpoint) ? smart.Endpoint : fallback.PlanningLlmEndpoint;
-        var apiKey = !string.IsNullOrWhiteSpace(smart.ApiKey) ? smart.ApiKey : fallback.ApiKey;
+        var connection = AutoComboBuildTask.TryResolveConnection(Config, allowsFishRelief: false, preferSmartConfig: true);
+        var provider = connection?.Api ?? AutoComboBuildTask.ParseLlmApi(smart.Provider);
+        var endpointText = connection?.Endpoint ?? smart.Endpoint;
+        var apiKey = connection?.ApiKey ?? smart.ApiKey;
 
         try
         {
-            var (models, correctedEndpoint) = await AutoComboModelListFetcher.FetchAsync(
-                provider, endpoint, apiKey, CancellationToken.None);
+            var endpointUri = LlmEndpoint.Parse(endpointText, out var isLoopback, allowsInsecure: false);
+            if (string.IsNullOrWhiteSpace(apiKey) && !isLoopback)
+            {
+                throw new InvalidOperationException("请先填写 LLM 密钥");
+            }
+
+            var (models, correctedEndpoint) = await LlmModelListFetcher.FetchAsync(
+                provider, endpointUri, apiKey, triesAlternatives: provider == LlmApi.OpenAi, CancellationToken.None);
 
             AvailableModels = new ObservableCollection<string>(models);
 

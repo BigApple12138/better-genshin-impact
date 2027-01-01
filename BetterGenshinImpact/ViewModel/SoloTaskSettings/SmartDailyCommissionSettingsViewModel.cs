@@ -51,8 +51,8 @@ public partial class SmartDailyCommissionSettingsViewModel : SoloTaskSettingsVie
                 return smartModel;
             }
 
-            var comboModel = _config?.AutoComboBuildConfig.ModelName?.Trim();
-            return !string.IsNullOrEmpty(comboModel) ? $"{comboModel}（复用自动连招）" : "未配置（请到 Agent 控制台或自动连招卡片填写）";
+            var comboModel = _config?.LlmConfig.Find(_config.AutoComboBuildConfig.SelectedModel, allowsFishRelief: false)?.Model.Name?.Trim();
+            return !string.IsNullOrEmpty(comboModel) ? $"{comboModel}（复用统一模型配置）" : "未配置（请到 Agent 控制台或统一模型管理填写）";
         }
     }
 

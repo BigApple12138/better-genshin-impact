@@ -69,15 +69,16 @@ public partial class CharacterBuildPlanDialogViewModel : ObservableObject
     /// <summary>确认后返回的任务计划；取消时为 null。</summary>
     public PuloniaTaskPlan? Result { get; private set; }
 
-    /// <summary>当前自动连招配置中默认模型的提示文本。</summary>
+    /// <summary>当前自动连招/统一模型配置中默认模型的提示文本。</summary>
     public string ModelHint
     {
         get
         {
-            var model = _config.AutoComboBuildConfig.ModelName;
+            var model = _config.LlmConfig.Find(_config.AutoComboBuildConfig.SelectedModel, allowsFishRelief: false)?.Model.Name
+                        ?? _config.SmartTaskConfig.ModelName;
             return string.IsNullOrWhiteSpace(model)
-                ? "留空则使用自动连招卡片中的模型（当前未填写，请在此填写）"
-                : $"留空则使用自动连招卡片中的模型（当前：{model}）";
+                ? "留空则使用统一模型管理中的模型（当前未填写，请在此填写）"
+                : $"留空则使用统一模型管理中的模型（当前：{model}）";
         }
     }
 

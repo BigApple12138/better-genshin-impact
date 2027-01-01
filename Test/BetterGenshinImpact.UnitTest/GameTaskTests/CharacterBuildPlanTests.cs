@@ -270,27 +270,29 @@ public sealed class CharacterBuildPlanTests
     public void PlannerValidation_ReportsMissingOrUnsupportedConfiguration()
     {
         var config = new AllConfig();
-        config.AutoComboBuildConfig.Provider = "fishrelief";
+        config.SmartTaskConfig.Provider = "fishrelief";
+        config.SmartTaskConfig.Endpoint = "http://127.0.0.1:8080/v1";
+        config.SmartTaskConfig.ModelName = "fish-model";
         Assert.Contains("发鱼站", LlmCharacterBuildPlanner.ValidateConfiguration(config, null));
 
-        config.AutoComboBuildConfig.Provider = "openai";
-        config.AutoComboBuildConfig.PlanningLlmEndpoint = "https://api.example.com/v1";
-        config.AutoComboBuildConfig.ModelName = "";
+        config.SmartTaskConfig.Provider = "openai";
+        config.SmartTaskConfig.Endpoint = "https://api.example.com/v1";
+        config.SmartTaskConfig.ModelName = "";
         Assert.Contains("模型名", LlmCharacterBuildPlanner.ValidateConfiguration(config, null));
 
-        config.AutoComboBuildConfig.ModelName = "test-model";
+        config.SmartTaskConfig.ModelName = "test-model";
         Assert.Contains("密钥", LlmCharacterBuildPlanner.ValidateConfiguration(config, null));
 
-        config.AutoComboBuildConfig.ApiKey = "key";
+        config.SmartTaskConfig.ApiKey = "key";
         Assert.Null(LlmCharacterBuildPlanner.ValidateConfiguration(config, null));
 
         // 本机回环地址不要求密钥
         var local = new AllConfig();
-        local.AutoComboBuildConfig.PlanningLlmEndpoint = "http://127.0.0.1:1234";
-        local.AutoComboBuildConfig.ModelName = "local-model";
+        local.SmartTaskConfig.Endpoint = "http://127.0.0.1:1234";
+        local.SmartTaskConfig.ModelName = "local-model";
         Assert.Null(LlmCharacterBuildPlanner.ValidateConfiguration(local, null));
         // 模型名可由弹窗输入覆盖
-        local.AutoComboBuildConfig.ModelName = "";
+        local.SmartTaskConfig.ModelName = "";
         Assert.Null(LlmCharacterBuildPlanner.ValidateConfiguration(local, "override-model"));
     }
 

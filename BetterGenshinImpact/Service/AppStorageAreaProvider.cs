@@ -56,7 +56,7 @@ public sealed class AppStorageAreaProvider : IStorageAreaProvider
 
         yield return new StorageArea("user:agent-sessions", "AI 助手的对话", StorageGroup.UserData, [AgentConversationStore.DefaultDirectory])
         {
-            Description = "与 AI 助手的历史对话",
+            Description = "与 AI 助手的历史对话，包括其中的图片",
             CleanupEffect = "删除后无法找回",
             RequiresConfirmation = true,
             IncludedInQuickCleanup = false,

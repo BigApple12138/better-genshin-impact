@@ -1,4 +1,5 @@
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Llm;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -173,29 +174,22 @@ public static class LlmPartySelector
         AllConfig config, LlmPartySelectConfig selectConfig, IReadOnlyList<PartyCandidate> candidates,
         string taskDescription, ILogger logger, CancellationToken ct)
     {
-        var llm = config.AutoComboBuildConfig;
-        var provider = AutoComboLlmProvider.Normalize(llm.Provider);
-        var modelName = string.IsNullOrWhiteSpace(selectConfig.ModelName) ? llm.ModelName : selectConfig.ModelName;
-        if (string.IsNullOrWhiteSpace(modelName))
-        {
-            throw new InvalidOperationException("未配置 LLM 模型名（请在“自动连招”卡片或 LLM 选队配置里填写）");
-        }
-
-        var endpoint = AutoComboLlmEndpoint.Resolve(llm.PlanningLlmEndpoint, provider, out var isLoopback);
-        if (string.IsNullOrWhiteSpace(llm.ApiKey) && AutoComboLlmEndpoint.RequiresApiKey(provider, isLoopback))
-        {
-            throw new InvalidOperationException("未配置 LLM 密钥");
-        }
+        var modelOverride = string.IsNullOrWhiteSpace(selectConfig.ModelName) ? null : selectConfig.ModelName.Trim();
+        var connection = AutoComboBuildTask.TryResolveConnection(config, modelOverride, allowsFishRelief: false)
+            ?? throw new InvalidOperationException("未配置 LLM 模型或服务地址（请在统一模型管理或 LLM 选队配置中填写）");
 
         // 发鱼站走网关重建提示词与工具，不适用于这里的纯文本问答
-        if (provider == AutoComboLlmProvider.FishRelief)
+        if (connection.Api == LlmApi.FishRelief)
         {
             throw new InvalidOperationException("发鱼站服务商不支持 LLM 选队，请改用 OpenAI 兼容端点或 Anthropic");
         }
 
-        using var client = provider == AutoComboLlmProvider.Anthropic
-            ? AutoComboBuildTask.CreateAnthropicChatClient(llm, endpoint, modelName)
-            : AutoComboBuildTask.CreateOpenAiCompatibleChatClient(llm, endpoint!, modelName);
+        if (string.IsNullOrWhiteSpace(connection.Model))
+        {
+            throw new InvalidOperationException("未配置 LLM 模型名（请在统一模型管理或 LLM 选队配置里填写）");
+        }
+
+        using var client = connection.CreateClient();
 
         var timeout = TimeSpan.FromSeconds(Math.Clamp(selectConfig.TimeoutSeconds, 5, 300));
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);

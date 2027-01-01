@@ -144,9 +144,9 @@ public sealed class LlmPartySelectorTests
         var config = new AllConfig();
         config.LlmPartySelectConfig.Enabled = true;
         config.LlmPartySelectConfig.Candidates = "日常队\n雷国";
-        config.AutoComboBuildConfig.PlanningLlmEndpoint = "https://127.0.0.1:1/v1";
-        config.AutoComboBuildConfig.ModelName = "test";
-        config.AutoComboBuildConfig.ApiKey = "test";
+        config.SmartTaskConfig.Endpoint = "https://127.0.0.1:1/v1";
+        config.SmartTaskConfig.ModelName = "test";
+        config.SmartTaskConfig.ApiKey = "test";
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
 

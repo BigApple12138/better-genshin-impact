@@ -237,7 +237,7 @@ public sealed class OneDragonSettingsAndCombatFixTests
     public Task DedicatedSettingsViews_InstantiateAndBindOnStaThread() => RunSta(() =>
     {
         var config = new AllConfig();
-        config.AutoComboBuildConfig.ModelName = "test-model";
+        config.SmartTaskConfig.ModelName = "test-model";
 
         var crystalVm = new AutoCrystalFlySettingsViewModel(new JObject(), config);
         var crystalView = new AutoCrystalFlySettingsView { DataContext = crystalVm };
