@@ -455,6 +455,19 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
                     {
                         session.StuckCommissionNames.Add(key);
                     }
+                },
+                onCommissionOutcome: async (name, succeeded, token) =>
+                {
+                    SmartAgentMemoryStore.RecordCommissionOutcome(name, succeeded, session.LlmAssessedTaskType);
+                    await SmartAgentMemoryReflector.TryReflectAndSaveAsync(
+                        _config,
+                        modelName,
+                        name,
+                        succeeded,
+                        [.. session.RecentActions],
+                        session.LlmAssessedTaskType,
+                        TaskControl.Logger,
+                        token).ConfigureAwait(false);
                 }).ConfigureAwait(false);
             finalSummary = result.Message;
             TaskControl.Logger.LogInformation("智能每日委托结束：{Message}", result.Message);

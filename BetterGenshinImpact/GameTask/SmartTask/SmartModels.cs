@@ -194,6 +194,16 @@ public class GameObservation
     /// 当前委托由 LLM 结合截图动态判定的精细任务类型（如 combat_high_ground、timed_challenge_trigger 等）。
     /// </summary>
     public string? LlmAssessedTaskType { get; set; }
+
+    /// <summary>
+    /// 当前委托的本地历史经验与避坑提示（来自 User\SmartTask\memory.json）。
+    /// </summary>
+    public string? LocalMemoryHint { get; set; }
+
+    /// <summary>
+    /// 当前实际追踪的委托页条目名（不受查攻略或知识库别名覆盖，供回退切换准确排除自身）。
+    /// </summary>
+    public string? ActiveCommissionEntryName { get; set; }
 }
 
 /// <summary>

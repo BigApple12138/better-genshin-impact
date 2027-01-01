@@ -137,7 +137,8 @@ public sealed class SmartAgentLoop
         Func<TimeSpan>? elapsed = null,
         string? logDirectory = null,
         Action<string>? onSystemStep = null,
-        Action<string>? onCommissionStuck = null)
+        Action<string>? onCommissionStuck = null,
+        Func<string, bool, CancellationToken, Task>? onCommissionOutcome = null)
     {
         ArgumentNullException.ThrowIfNull(observe);
         ArgumentNullException.ThrowIfNull(decide);
@@ -396,7 +397,7 @@ public sealed class SmartAgentLoop
                 }
             }
 
-            List<CommissionEntry> GetAvailableEntries(string? excludeTitle)
+            List<CommissionEntry> GetAvailableEntries(params string?[] excludeTitles)
             {
                 if (observation.Commissions is not { Entries.Count: > 0 })
                 {
@@ -420,11 +421,14 @@ public sealed class SmartAgentLoop
                             return false;
                         }
 
-                        if (!string.IsNullOrWhiteSpace(excludeTitle)
-                            && (e.Name.Contains(excludeTitle, StringComparison.Ordinal)
-                                || excludeTitle.Contains(e.Name, StringComparison.Ordinal)))
+                        foreach (var excludeTitle in excludeTitles)
                         {
-                            return false;
+                            if (!string.IsNullOrWhiteSpace(excludeTitle)
+                                && (e.Name.Contains(excludeTitle, StringComparison.Ordinal)
+                                    || excludeTitle.Contains(e.Name, StringComparison.Ordinal)))
+                            {
+                                return false;
+                            }
                         }
 
                         return true;
@@ -445,8 +449,10 @@ public sealed class SmartAgentLoop
             string? tag = null;
             if (forceSwitchCommission && observation.Commissions is { Entries.Count: > 0 })
             {
-                var currentTitle = prevBuiltinTitle ?? observation.ActiveCommission?.Title;
-                var pool = GetAvailableEntries(currentTitle);
+                var pool = GetAvailableEntries(
+                    observation.ActiveCommissionEntryName,
+                    prevBuiltinTitle,
+                    observation.ActiveCommission?.Title);
                 if (pool.Count == 0)
                 {
                     return AllStuckResult();
@@ -506,8 +512,13 @@ public sealed class SmartAgentLoop
                 var requestedNorm = SmartSkillSession.NormalizeCommissionName(requestedEntry?.Name);
                 if (!string.IsNullOrEmpty(requestedNorm) && stuckCommissions.Contains(requestedNorm))
                 {
-                    var currentTitle = prevBuiltinTitle ?? observation.ActiveCommission?.Title;
-                    var otherPool = GetAvailableEntries(currentTitle);
+                    var currentTitle = observation.ActiveCommissionEntryName
+                                       ?? prevBuiltinTitle
+                                       ?? observation.ActiveCommission?.Title;
+                    var otherPool = GetAvailableEntries(
+                        observation.ActiveCommissionEntryName,
+                        prevBuiltinTitle,
+                        observation.ActiveCommission?.Title);
                     if (otherPool.Count > 0)
                     {
                         var nextEntry = otherPool[forceSwitchCursor++ % otherPool.Count];
@@ -566,18 +577,29 @@ public sealed class SmartAgentLoop
             // 3.2 执行决策并观察；若本步是决策选择的 read_commissions 则按进度判定完成，
             //     并重置自动校验计数，避免下一步立刻重复读取委托页
             var prevDoneCount = doneCount;
+            var prevCommissionEntryName = observation.ActiveCommissionEntryName
+                                          ?? prevBuiltinTitle
+                                          ?? observation.ActiveCommission?.Title;
             observation = await ExecuteStepAsync(decision, rawReply, tag).ConfigureAwait(false);
             if (decision.Tool == ReadCommissionsTool)
             {
                 stepsSinceVerification = 0;
                 if (UpdateDoneCount(observation, ref doneCount))
                 {
+                    if (onCommissionOutcome != null && !string.IsNullOrWhiteSpace(prevCommissionEntryName))
+                    {
+                        await onCommissionOutcome(prevCommissionEntryName, true, ct).ConfigureAwait(false);
+                    }
                     return CompleteResult();
                 }
             }
 
             if (doneCount > prevDoneCount)
             {
+                if (onCommissionOutcome != null && !string.IsNullOrWhiteSpace(prevCommissionEntryName))
+                {
+                    await onCommissionOutcome(prevCommissionEntryName, true, ct).ConfigureAwait(false);
+                }
                 stepsSinceCommissionProgress = 0;
                 stepsOnCurrentCommission = 0;
             }
@@ -651,7 +673,11 @@ public sealed class SmartAgentLoop
             {
                 futileCombatWalk = 0;
             }
-            var candidateStuckName = observation.ActiveCommission?.Title;
+            var candidateStuckName = observation.ActiveCommissionEntryName;
+            if (string.IsNullOrWhiteSpace(candidateStuckName))
+            {
+                candidateStuckName = observation.ActiveCommission?.Title;
+            }
             if (string.IsNullOrWhiteSpace(candidateStuckName))
             {
                 candidateStuckName = prevBuiltinTitle;
@@ -662,27 +688,43 @@ public sealed class SmartAgentLoop
             }
 
             var hasOtherCandidateOrPriorStuck = !string.IsNullOrWhiteSpace(candidateStuckName)
-                                                && (GetAvailableEntries(candidateStuckName).Count > 0 || stuckCommissions.Count > 0);
+                                                && (GetAvailableEntries(
+                                                        observation.ActiveCommissionEntryName,
+                                                        prevBuiltinTitle,
+                                                        observation.ActiveCommission?.Title,
+                                                        candidateStuckName).Count > 0
+                                                    || stuckCommissions.Count > 0);
             if (futileCombatWalk >= 10
                 || (stepsOnCurrentCommission >= MaxStepsPerCommission && hasOtherCandidateOrPriorStuck))
             {
-                var stuckKey = SmartSkillSession.NormalizeCommissionName(candidateStuckName);
-                if (!string.IsNullOrEmpty(stuckKey))
+                foreach (var nameToMark in new[]
+                         {
+                             observation.ActiveCommissionEntryName,
+                             observation.ActiveCommission?.Title,
+                             prevBuiltinTitle,
+                             candidateStuckName
+                         })
                 {
-                    stuckCommissions.Add(stuckKey);
-                    onCommissionStuck?.Invoke(candidateStuckName!);
+                    var markKey = SmartSkillSession.NormalizeCommissionName(nameToMark);
+                    if (!string.IsNullOrEmpty(markKey) && stuckCommissions.Add(markKey))
+                    {
+                        onCommissionStuck?.Invoke(nameToMark!);
+                    }
                 }
                 if (observation.ActiveCommission?.Aliases is { Length: > 0 } aliases)
                 {
                     foreach (var alias in aliases)
                     {
                         var aliasKey = SmartSkillSession.NormalizeCommissionName(alias);
-                        if (!string.IsNullOrEmpty(aliasKey))
+                        if (!string.IsNullOrEmpty(aliasKey) && stuckCommissions.Add(aliasKey))
                         {
-                            stuckCommissions.Add(aliasKey);
                             onCommissionStuck?.Invoke(alias);
                         }
                     }
+                }
+                if (onCommissionOutcome != null && !string.IsNullOrWhiteSpace(candidateStuckName))
+                {
+                    await onCommissionOutcome(candidateStuckName, false, ct).ConfigureAwait(false);
                 }
 
                 forceSwitchCommission = true;
@@ -742,8 +784,13 @@ public sealed class SmartAgentLoop
                     }
                     if (doneCount > verifyPrevDone)
                     {
+                        if (onCommissionOutcome != null && !string.IsNullOrWhiteSpace(prevCommissionEntryName))
+                        {
+                            await onCommissionOutcome(prevCommissionEntryName, true, ct).ConfigureAwait(false);
+                        }
                         consecutiveFallbackStall = 0;
                         stepsSinceCommissionProgress = 0;
+                        stepsOnCurrentCommission = 0;
                     }
                 }
                 else

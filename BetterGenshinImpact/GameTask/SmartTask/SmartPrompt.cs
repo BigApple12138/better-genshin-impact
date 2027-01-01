@@ -88,6 +88,12 @@ public static class SmartPrompt
             sb.Append(CommissionKnowledgeBase.FormatForPrompt(obs.ActiveCommission));
         }
 
+        // 3.5 本地历史经验记忆（跨运行沉淀的有效路径、避坑路径与经验提示）
+        if (!string.IsNullOrWhiteSpace(obs.LocalMemoryHint))
+        {
+            sb.Append(obs.LocalMemoryHint);
+        }
+
         // 4. 地图坐标与候选传送点摘要（帮助 LLM 结合小地图地形决定绕路或切换候选传送点）
         if (obs.PlayerPosition != null || obs.ObjectivePosition != null || obs.NearbyTeleports is { Count: > 0 })
         {

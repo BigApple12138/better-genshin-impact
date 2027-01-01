@@ -253,7 +253,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 if (usePathing && session.UseCommissionPathMatcher && candidateIndex < 0
                     && string.Equals(resolvedMapName, nameof(MapTypes.Teyvat), StringComparison.OrdinalIgnoreCase))
                 {
-                    var pathRes = await TryRunMatchedPathAsync(runtime, config, session, initialTrackerText, objPos, ct)
+                    var pathRes = await TryRunMatchedPathAsync(runtime, config, session, initialTrackerText, objPos, ct, initialDistance)
                         .ConfigureAwait(false);
                     if (pathRes != null)
                     {
@@ -328,7 +328,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 {
                     TaskControl.Logger.LogInformation("智能委托：未从大地图读到目标坐标，改用近似坐标 ({X:0.#}, {Y:0.#}) 兜底匹配本地路径",
                         fallbackPos.X, fallbackPos.Y);
-                    var fallbackPathRes = await TryRunMatchedPathAsync(runtime, config, session, initialTrackerText, fallbackPos, ct)
+                    var fallbackPathRes = await TryRunMatchedPathAsync(runtime, config, session, initialTrackerText, fallbackPos, ct, initialDistance)
                         .ConfigureAwait(false);
                     if (fallbackPathRes != null)
                     {
@@ -886,13 +886,35 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         return Math.Sqrt(dx * dx + dy * dy) > maxWalkStartMeters;
     }
 
+    /// <summary>
+    /// 判断路径走完后的追踪距离是否说明该路径带偏或指向了错误阶段
+    /// （仍 &gt;150m，或出发时已 ≤150m 却越走越远且仍 &gt;35m）。
+    /// </summary>
+    internal static bool IsPathResultDetourOrWrongTarget(double? initialDistance, double? postDistance)
+    {
+        if (postDistance is not { } post)
+        {
+            return false;
+        }
+
+        if (post > 150.0)
+        {
+            return true;
+        }
+
+        return initialDistance is > 0 and <= 150.0
+               && post > 35.0
+               && post > initialDistance.Value + 8.0;
+    }
+
     private static async Task<SmartToolResult?> TryRunMatchedPathAsync(
         GameRuntime runtime,
         AllConfig config,
         SmartSkillSession session,
         string? initialTrackerText,
         Point2f matchPos,
-        CancellationToken ct)
+        CancellationToken ct,
+        double? initialDistance = null)
     {
         // 按优先级依次尝试活跃标题、知识库别名反推标题与今日候选委托名；
         // 全为空时保留纯坐标（35 单位容差）精确匹配兜底
@@ -908,11 +930,13 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         var titles = BuildPathMatchTitles(session.ActiveCommissionTitle, initialTrackerText, session.LastCommissions);
         foreach (var candidateTitle in titles)
         {
+            var titleExcluded = new HashSet<string>(excludedPaths, StringComparer.OrdinalIgnoreCase);
+            titleExcluded.UnionWith(SmartAgentMemoryStore.GetBadPathsForStage(candidateTitle, initialTrackerText));
             matchedPath = CommissionPathMatcher.FindMatchingTask(
                 candidateTitle,
                 matchPos,
                 nameof(MapTypes.Teyvat),
-                excludeFilePaths: excludedPaths,
+                excludeFilePaths: titleExcluded,
                 playerX: playerPos?.X,
                 playerY: playerPos?.Y);
             if (matchedPath != null)
@@ -979,11 +1003,16 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                 }
 
                 var postDist = postTracker?.DistanceMeters;
-                if (postDist == null || postDist <= 150)
+                var pathKey = string.IsNullOrWhiteSpace(matchedPath.FullPath) ? matchedPath.FileName : matchedPath.FullPath;
+                var pathDisplayName = matchedPath.Info?.Name ?? matchedPath.FileName;
+                var memoryTitle = !string.IsNullOrWhiteSpace(session.ActiveCommissionTitle)
+                    ? session.ActiveCommissionTitle
+                    : matchedByTitle;
+                if (!IsPathResultDetourOrWrongTarget(initialDistance, postDist))
                 {
-                    var completedKey = string.IsNullOrWhiteSpace(matchedPath.FullPath) ? matchedPath.FileName : matchedPath.FullPath;
-                    session.CompletedPathFiles.Add(completedKey);
+                    session.CompletedPathFiles.Add(pathKey);
                     session.MarkTeleportSucceeded(DateTimeOffset.UtcNow);
+                    SmartAgentMemoryStore.RecordEffectivePath(memoryTitle, initialTrackerText, pathKey, session.LlmAssessedTaskType);
                     if (session.ObjectiveWorldPosition == null)
                     {
                         var endWp = matchedPath.Positions.LastOrDefault(p =>
@@ -996,11 +1025,15 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                     }
 
                     return new SmartToolResult(true, "ok",
-                        $"已命中本地委托路径「{matchedPath.Info?.Name ?? matchedPath.FileName}」并沿路抵达目标点 ({matchPos.X:0.#}, {matchPos.Y:0.#})");
+                        $"已命中本地委托路径「{pathDisplayName}」并沿路抵达目标点 ({matchPos.X:0.#}, {matchPos.Y:0.#})");
                 }
 
-                session.FailedPathFiles.Add(string.IsNullOrWhiteSpace(matchedPath.FullPath) ? matchedPath.FileName : matchedPath.FullPath);
-                TaskControl.Logger.LogWarning("智能委托：路径走完但距目标仍 {Dist:0.#}m，降级候选传送", postDist);
+                session.FailedPathFiles.Add(pathKey);
+                var pitfallTip = initialDistance.HasValue && postDist.HasValue
+                    ? $"路径「{pathDisplayName}」走完后距离由 {initialDistance:0}m 变为 {postDist:0}m，疑似指向其他阶段"
+                    : $"路径「{pathDisplayName}」走完后距目标仍 {postDist:0}m";
+                SmartAgentMemoryStore.RecordBadPath(memoryTitle, initialTrackerText, pathKey, pitfallTip);
+                TaskControl.Logger.LogWarning("智能委托：{Tip}，已拉入本阶段避坑记忆并降级候选传送（不覆盖目标坐标）", pitfallTip);
             }
             else
             {

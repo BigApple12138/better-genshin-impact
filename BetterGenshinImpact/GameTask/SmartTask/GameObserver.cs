@@ -178,6 +178,14 @@ public sealed class GameObserver
             observation.StuckCommissions = [.. session.StuckCommissionNames];
         }
         observation.LlmAssessedTaskType = session.LlmAssessedTaskType;
+        observation.ActiveCommissionEntryName = string.IsNullOrWhiteSpace(session.ActiveCommissionTitle)
+            ? null
+            : session.ActiveCommissionTitle;
+        observation.LocalMemoryHint = SmartAgentMemoryStore.FormatForPrompt(
+            !string.IsNullOrWhiteSpace(session.ActiveCommissionTitle)
+                ? session.ActiveCommissionTitle
+                : observation.ActiveCommission?.Title,
+            observation.Tracker?.Text);
         if (session.CandidateTeleports.Count > 0)
         {
             observation.NearbyTeleports = [.. session.CandidateTeleports];
