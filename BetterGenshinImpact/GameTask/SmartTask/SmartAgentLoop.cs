@@ -586,7 +586,7 @@ public sealed class SmartAgentLoop
                 stepsSinceVerification = 0;
                 if (UpdateDoneCount(observation, ref doneCount))
                 {
-                    if (onCommissionOutcome != null && !string.IsNullOrWhiteSpace(prevCommissionEntryName))
+                    if (doneCount > prevDoneCount && onCommissionOutcome != null && !string.IsNullOrWhiteSpace(prevCommissionEntryName))
                     {
                         await onCommissionOutcome(prevCommissionEntryName, true, ct).ConfigureAwait(false);
                     }
@@ -780,6 +780,10 @@ public sealed class SmartAgentLoop
                     stepsSinceVerification = 0;
                     if (UpdateDoneCount(observation, ref doneCount))
                     {
+                        if (doneCount > verifyPrevDone && onCommissionOutcome != null && !string.IsNullOrWhiteSpace(prevCommissionEntryName))
+                        {
+                            await onCommissionOutcome(prevCommissionEntryName, true, ct).ConfigureAwait(false);
+                        }
                         return CompleteResult();
                     }
                     if (doneCount > verifyPrevDone)

@@ -1226,7 +1226,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
                 await cts.CancelAsync();
                 throw;
             }
-            catch (OperationCanceledException)
+            catch (Exception e) when (e is OperationCanceledException or NormalEndException)
             {
                 // 对局结束取消战斗，正常流程
             }

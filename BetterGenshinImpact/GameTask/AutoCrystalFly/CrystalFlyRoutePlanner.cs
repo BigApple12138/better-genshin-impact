@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using BetterGenshinImpact.Core.Config;
 using Newtonsoft.Json.Linq;
@@ -242,7 +243,13 @@ public static class CrystalFlyRoutePlanner
 
         try
         {
-            var root = JObject.Parse(File.ReadAllText(filePath));
+            if (new FileInfo(filePath).Length > 512 * 1024)
+            {
+                // 异常超大 JSON 直接跳过长度解析，避免拖慢候选扫描
+                return 0;
+            }
+
+            var root = JObject.Parse(File.ReadAllText(filePath, Encoding.UTF8));
             if (root["positions"] is not JArray positions || positions.Count == 0)
             {
                 return 0;

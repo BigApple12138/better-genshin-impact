@@ -74,7 +74,7 @@ public static class SmartAgentMemoryReflector
             var (tip, parsedType) = ParseReflectionReply(res.Reply);
             if (!string.IsNullOrWhiteSpace(tip))
             {
-                SmartAgentMemoryStore.RecordCommissionOutcome(
+                SmartAgentMemoryStore.RecordReflectionTip(
                     commissionName,
                     succeeded,
                     string.IsNullOrWhiteSpace(parsedType) ? currentTaskType : parsedType,

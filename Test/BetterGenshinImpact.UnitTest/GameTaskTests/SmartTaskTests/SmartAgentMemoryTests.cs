@@ -69,6 +69,8 @@ public sealed class SmartAgentMemoryTests
             var filePath = Path.Combine(tempDir, "memory.json");
             File.WriteAllText(filePath, "{ broken json");
 
+            // 先 Load 再写入也不得覆盖损坏文件
+            _ = SmartAgentMemoryStore.Load(tempDir);
             SmartAgentMemoryStore.RecordCommissionOutcome("新的风暴尚未出现", true, "combat_high_ground", "测试", tempDir);
             Assert.Equal("{ broken json", File.ReadAllText(filePath));
         }
@@ -79,6 +81,95 @@ public sealed class SmartAgentMemoryTests
                 Directory.Delete(tempDir, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public void SmartAgentMemoryStore_ReturnsDefensiveCopy_ReflectsWithoutDoubleCount_AndRemovesEffectiveOnBadPath()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"bgi_smart_memory_copy_{Guid.NewGuid():N}");
+        try
+        {
+            SmartAgentMemoryStore.RecordEffectivePath(
+                "向冬日回归", "将礼物转交给莉莉 66m", @"C:\paths\蒙德城__向冬日回归-5.json", "dialogue_npc", tempDir);
+            SmartAgentMemoryStore.RecordBadPath(
+                "向冬日回归", "将礼物转交给莉莉 66m", @"C:\paths\蒙德城__向冬日回归-5.json", "带偏至教堂门口", tempDir);
+
+            // 仅记录一次战绩 + 一次反思经验，成功次数应保持为 1
+            SmartAgentMemoryStore.RecordCommissionOutcome("向冬日回归", succeeded: true, "dialogue_npc", null, tempDir);
+            SmartAgentMemoryStore.RecordReflectionTip("向冬日回归", succeeded: true, "dialogue_npc", "先出教堂大门再寻路", tempDir);
+
+            var snapshot = SmartAgentMemoryStore.Load(tempDir);
+            var key = SmartSkillSession.NormalizeCommissionName("向冬日回归");
+            Assert.True(snapshot.Commissions.TryGetValue(key, out var entry));
+            Assert.Equal(1, entry!.SuccessCount);
+            Assert.Contains("先出教堂大门再寻路", entry.SuccessTips);
+            Assert.DoesNotContain(
+                "蒙德城__向冬日回归-5.json",
+                entry.EffectivePathsByStage.Values.SelectMany(x => x));
+            Assert.Contains("蒙德城__向冬日回归-5.json", SmartAgentMemoryStore.GetBadPathsForStage("向冬日回归", "将礼物转交给莉莉 70m", tempDir));
+
+            // 修改外部返回的副本不应污染下次读取
+            snapshot.GlobalLessons.Clear();
+            entry.SuccessTips.Clear();
+            var fresh = SmartAgentMemoryStore.Load(tempDir);
+            Assert.NotEmpty(fresh.GlobalLessons);
+            Assert.Contains("先出教堂大门再寻路", fresh.Commissions[key].SuccessTips);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task SmartAgentLoop_RecordsOutcome_WhenAutoVerificationReachesFourOfFour()
+    {
+        var recorded = new List<(string Name, bool Succeeded)>();
+        var readCalls = 0;
+        var loop = new SmartAgentLoop(new SmartAgentLimits(80, 10, 10, false), NullLogger.Instance);
+
+        var result = await loop.RunAsync(
+            observe: req =>
+            {
+                var done = readCalls >= 2 ? 4 : 3;
+                return new GameObservation
+                {
+                    UiState = SmartUiState.MainUi,
+                    Commissions = new CommissionList(true, done, 4,
+                    [
+                        new CommissionEntry(0, "圆滚滚的易爆品", "圆滚滚的易爆品")
+                    ], "test"),
+                    ActiveCommissionEntryName = "圆滚滚的易爆品",
+                    Tracker = new TrackerObservation("消灭所有魔物 1/10", 5, null, null),
+                    StepsUsed = req.Steps,
+                    LlmCallsUsed = req.LlmCalls
+                };
+            },
+            decide: _ => Task.FromResult<(SmartDecision?, string?)>(
+                (new SmartDecision("auto_fight", new JObject { ["seconds"] = 30 }, "清怪"), "fight")),
+            execute: (decision, _) =>
+            {
+                if (decision.Tool == "read_commissions")
+                {
+                    readCalls++;
+                }
+
+                return Task.FromResult(new SmartToolResult(true, "ok", "ok"));
+            },
+            log: null,
+            ct: CancellationToken.None,
+            elapsed: () => TimeSpan.FromSeconds(5),
+            onCommissionOutcome: (name, succeeded, _) =>
+            {
+                recorded.Add((name, succeeded));
+                return Task.CompletedTask;
+            });
+
+        Assert.True(result.Success);
+        Assert.Equal([("圆滚滚的易爆品", true)], recorded);
     }
 
     [Fact]

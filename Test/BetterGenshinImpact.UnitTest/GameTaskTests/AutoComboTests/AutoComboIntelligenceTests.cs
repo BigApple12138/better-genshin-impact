@@ -200,6 +200,28 @@ public sealed class AutoComboIntelligenceTests
         }
     }
 
+    [Fact]
+    public void AutoComboTreeCritic_IgnoresInvalidCallsBeforeResetTreeAcrossAllRules()
+    {
+        var team = new[] { "钟离", "班尼特" };
+        var calls = new List<AutoComboCacheStore.RecordedToolCall>
+        {
+            // ResetTree 之前的错误调用（钟离点按 E、班尼特长按 E）不得误报
+            Call("UseSkill", new { name = "钟离错点按", avatarName = "钟离", hold = false }),
+            Call("UseSkill", new { name = "班尼特错长按", avatarName = "班尼特", hold = true }),
+            Call("ResetTree", new { }),
+            Call("Selector", new { name = "根" }),
+            Call("Sequence", new { name = "保命" }),
+            Call("IsLowHp", new { name = "低血" }),
+            Call("UseSkillIfReady", new { name = "钟离长E开盾", avatarName = "钟离", hold = true }),
+            Call("End", new { }),
+            Call("UseSkillIfReady", new { name = "班尼特点E产球", avatarName = "班尼特", hold = false }),
+            Call("End", new { })
+        };
+
+        Assert.Empty(AutoComboTreeCritic.Inspect(team, calls));
+    }
+
     private static AutoComboCacheStore.RecordedToolCall Call(string name, object args) =>
         new() { Name = name, Arguments = JObject.FromObject(args) };
 

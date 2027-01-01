@@ -1190,7 +1190,7 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
                 // 战斗结束由 RunDomainEndDetectionAsync 取消 cts 控制，结果不参与判断
                 await jsonTask.RunAsync(jsonParam, cts.Token);
             }
-            catch (OperationCanceledException)
+            catch (Exception e) when (e is OperationCanceledException or NormalEndException)
             {
                 // 对局结束取消战斗，正常流程
             }

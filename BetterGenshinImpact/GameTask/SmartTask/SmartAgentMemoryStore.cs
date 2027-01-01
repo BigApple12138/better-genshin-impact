@@ -112,25 +112,14 @@ public static class SmartAgentMemoryStore
     public static string DefaultDirectory => Global.Absolute(@"User\SmartTask");
 
     /// <summary>
-    /// 加载本地经验记忆文档（默认目录命中进程内缓存；自定义目录直读不污染缓存）。
+    /// 加载本地经验记忆文档的深拷贝快照（默认目录命中进程内缓存且同步记录损坏保护标记；自定义目录直读不污染缓存）。
     /// </summary>
     public static SmartAgentMemoryDocument Load(string? directory = null)
     {
         lock (FileLock)
         {
-            var isDefault = string.IsNullOrWhiteSpace(directory);
-            if (isDefault && _defaultCache != null)
-            {
-                return _defaultCache;
-            }
-
-            var (doc, _) = LoadFromDiskInternal(directory);
-            if (isDefault)
-            {
-                _defaultCache = doc;
-            }
-
-            return doc;
+            var (doc, _) = LoadSnapshotUnderLock(directory);
+            return CloneDocument(doc);
         }
     }
 
@@ -224,6 +213,12 @@ public static class SmartAgentMemoryStore
             var stageKey = NormalizeStageKey(stageText);
             AddUniqueCapped(GetOrCreateList(entry.BadPathsByStage, stageKey), fileName, MaxBadPathsPerStage);
 
+            // 曾记为有效路径但此次验证带偏时，对称移出同阶段有效路径，避免同时出现有效与避坑记录
+            if (entry.EffectivePathsByStage.TryGetValue(stageKey, out var effectiveList))
+            {
+                effectiveList.RemoveAll(p => string.Equals(p, fileName, StringComparison.OrdinalIgnoreCase));
+            }
+
             if (!string.IsNullOrWhiteSpace(pitfallTip))
             {
                 AddUniqueCapped(entry.PitfallTips, pitfallTip.Trim(), MaxTipsPerList);
@@ -279,6 +274,39 @@ public static class SmartAgentMemoryStore
     }
 
     /// <summary>
+    /// 仅补充 LLM 反思提炼的经验提示与任务类型，不递增成功/卡滞战绩计数（避免与 <see cref="RecordCommissionOutcome"/> 重复计数）。
+    /// </summary>
+    public static void RecordReflectionTip(
+        string? commissionName,
+        bool succeeded,
+        string? verifiedTaskType = null,
+        string? tip = null,
+        string? directory = null)
+    {
+        var key = SmartSkillSession.NormalizeCommissionName(commissionName);
+        if (string.IsNullOrEmpty(key))
+        {
+            return;
+        }
+
+        UpdateDocument(directory, doc =>
+        {
+            var entry = GetOrCreateEntry(doc, key, commissionName!);
+            if (succeeded && !string.IsNullOrWhiteSpace(verifiedTaskType))
+            {
+                entry.VerifiedTaskType = verifiedTaskType.Trim().ToLowerInvariant();
+            }
+
+            if (!string.IsNullOrWhiteSpace(tip))
+            {
+                AddUniqueCapped(succeeded ? entry.SuccessTips : entry.PitfallTips, tip.Trim(), MaxTipsPerList);
+            }
+
+            entry.LastUpdatedUtc = DateTimeOffset.UtcNow;
+        });
+    }
+
+    /// <summary>
     /// 获取指定委托与当前阶段的历史避坑路径文件名集合（合并当前阶段键与 "*" 通配键）。
     /// </summary>
     public static HashSet<string> GetBadPathsForStage(
@@ -293,31 +321,17 @@ public static class SmartAgentMemoryStore
             return result;
         }
 
-        var doc = Load(directory);
-        if (!doc.Commissions.TryGetValue(key, out var entry))
+        lock (FileLock)
         {
+            var (doc, _) = LoadSnapshotUnderLock(directory);
+            if (!doc.Commissions.TryGetValue(key, out var entry))
+            {
+                return result;
+            }
+
+            CollectBadPathsUnderLock(entry, stageText, result);
             return result;
         }
-
-        var stageKey = NormalizeStageKey(stageText);
-        if (entry.BadPathsByStage.TryGetValue(stageKey, out var stageBad))
-        {
-            foreach (var p in stageBad)
-            {
-                result.Add(p);
-            }
-        }
-
-        if (!string.Equals(stageKey, "*", StringComparison.Ordinal)
-            && entry.BadPathsByStage.TryGetValue("*", out var wildcardBad))
-        {
-            foreach (var p in wildcardBad)
-            {
-                result.Add(p);
-            }
-        }
-
-        return result;
     }
 
     /// <summary>
@@ -329,55 +343,59 @@ public static class SmartAgentMemoryStore
         string? directory = null,
         int maxChars = 600)
     {
-        var doc = Load(directory);
-        var key = SmartSkillSession.NormalizeCommissionName(commissionName);
-        CommissionMemoryEntry? entry = null;
-        if (!string.IsNullOrEmpty(key))
-        {
-            doc.Commissions.TryGetValue(key, out entry);
-        }
-
         var sb = new StringBuilder();
         sb.AppendLine("【本地历史经验记忆】");
 
-        if (entry != null)
+        lock (FileLock)
         {
-            sb.Append($"- 「{entry.DisplayName}」历史战绩：成功 {entry.SuccessCount} 次，卡滞 {entry.StuckCount} 次");
-            if (!string.IsNullOrWhiteSpace(entry.VerifiedTaskType))
+            var (doc, _) = LoadSnapshotUnderLock(directory);
+            var key = SmartSkillSession.NormalizeCommissionName(commissionName);
+            CommissionMemoryEntry? entry = null;
+            if (!string.IsNullOrEmpty(key))
             {
-                sb.Append($"；已验证类型={entry.VerifiedTaskType}");
+                doc.Commissions.TryGetValue(key, out entry);
             }
 
-            sb.AppendLine();
-
-            var stageKey = NormalizeStageKey(stageText);
-            if (entry.EffectivePathsByStage.TryGetValue(stageKey, out var goodPaths) && goodPaths.Count > 0)
+            if (entry != null)
             {
-                sb.AppendLine($"- 当前阶段有效路径：{string.Join("、", goodPaths)}");
+                sb.Append($"- 「{entry.DisplayName}」历史战绩：成功 {entry.SuccessCount} 次，卡滞 {entry.StuckCount} 次");
+                if (!string.IsNullOrWhiteSpace(entry.VerifiedTaskType))
+                {
+                    sb.Append($"；已验证类型={entry.VerifiedTaskType}");
+                }
+
+                sb.AppendLine();
+
+                var stageKey = NormalizeStageKey(stageText);
+                if (entry.EffectivePathsByStage.TryGetValue(stageKey, out var goodPaths) && goodPaths.Count > 0)
+                {
+                    sb.AppendLine($"- 当前阶段有效路径：{string.Join("、", goodPaths)}");
+                }
+
+                var badPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                CollectBadPathsUnderLock(entry, stageText, badPaths);
+                if (badPaths.Count > 0)
+                {
+                    sb.AppendLine($"- 避坑路径（已自动排除）：{string.Join("、", badPaths)}");
+                }
+
+                foreach (var tip in entry.SuccessTips.TakeLast(3))
+                {
+                    sb.AppendLine($"- 成功经验：{tip}");
+                }
+
+                foreach (var pitfall in entry.PitfallTips.TakeLast(3))
+                {
+                    sb.AppendLine($"- 踩坑警告：{pitfall}");
+                }
             }
 
-            var badPaths = GetBadPathsForStage(commissionName, stageText, directory);
-            if (badPaths.Count > 0)
+            if (doc.GlobalLessons.Count > 0)
             {
-                sb.AppendLine($"- 避坑路径（已自动排除）：{string.Join("、", badPaths)}");
-            }
-
-            foreach (var tip in entry.SuccessTips.TakeLast(3))
-            {
-                sb.AppendLine($"- 成功经验：{tip}");
-            }
-
-            foreach (var pitfall in entry.PitfallTips.TakeLast(3))
-            {
-                sb.AppendLine($"- 踩坑警告：{pitfall}");
-            }
-        }
-
-        if (doc.GlobalLessons.Count > 0)
-        {
-            foreach (var lesson in doc.GlobalLessons.TakeLast(3))
-            {
-                sb.AppendLine($"- 通用常识：{lesson}");
+                foreach (var lesson in doc.GlobalLessons.TakeLast(3))
+                {
+                    sb.AppendLine($"- 通用常识：{lesson}");
+                }
             }
         }
 
@@ -406,28 +424,90 @@ public static class SmartAgentMemoryStore
         });
     }
 
+    private static (SmartAgentMemoryDocument Doc, bool Corrupted) LoadSnapshotUnderLock(string? directory)
+    {
+        var isDefault = string.IsNullOrWhiteSpace(directory);
+        if (isDefault && _defaultCache != null)
+        {
+            return (_defaultCache, _defaultCorrupted);
+        }
+
+        var (doc, corrupted) = LoadFromDiskInternal(directory);
+        if (isDefault)
+        {
+            _defaultCache = doc;
+            _defaultCorrupted = corrupted;
+        }
+
+        return (doc, corrupted);
+    }
+
+    private static void CollectBadPathsUnderLock(CommissionMemoryEntry entry, string? stageText, HashSet<string> result)
+    {
+        var stageKey = NormalizeStageKey(stageText);
+        if (entry.BadPathsByStage.TryGetValue(stageKey, out var stageBad))
+        {
+            foreach (var p in stageBad)
+            {
+                result.Add(p);
+            }
+        }
+
+        if (!string.Equals(stageKey, "*", StringComparison.Ordinal)
+            && entry.BadPathsByStage.TryGetValue("*", out var wildcardBad))
+        {
+            foreach (var p in wildcardBad)
+            {
+                result.Add(p);
+            }
+        }
+    }
+
+    private static SmartAgentMemoryDocument CloneDocument(SmartAgentMemoryDocument source)
+    {
+        var cloned = new SmartAgentMemoryDocument
+        {
+            SchemaVersion = source.SchemaVersion,
+            GlobalLessons = [.. source.GlobalLessons],
+            Commissions = new Dictionary<string, CommissionMemoryEntry>(StringComparer.Ordinal)
+        };
+
+        foreach (var (key, entry) in source.Commissions)
+        {
+            var entryClone = new CommissionMemoryEntry
+            {
+                DisplayName = entry.DisplayName,
+                VerifiedTaskType = entry.VerifiedTaskType,
+                SuccessCount = entry.SuccessCount,
+                StuckCount = entry.StuckCount,
+                LastUpdatedUtc = entry.LastUpdatedUtc,
+                EffectivePathsByStage = new Dictionary<string, List<string>>(StringComparer.Ordinal),
+                BadPathsByStage = new Dictionary<string, List<string>>(StringComparer.Ordinal),
+                SuccessTips = [.. entry.SuccessTips],
+                PitfallTips = [.. entry.PitfallTips]
+            };
+
+            foreach (var (stage, list) in entry.EffectivePathsByStage)
+            {
+                entryClone.EffectivePathsByStage[stage] = [.. list];
+            }
+
+            foreach (var (stage, list) in entry.BadPathsByStage)
+            {
+                entryClone.BadPathsByStage[stage] = [.. list];
+            }
+
+            cloned.Commissions[key] = entryClone;
+        }
+
+        return cloned;
+    }
+
     private static void UpdateDocument(string? directory, Action<SmartAgentMemoryDocument> mutate)
     {
         lock (FileLock)
         {
-            var isDefault = string.IsNullOrWhiteSpace(directory);
-            SmartAgentMemoryDocument doc;
-            bool corrupted;
-            if (isDefault && _defaultCache != null)
-            {
-                doc = _defaultCache;
-                corrupted = _defaultCorrupted;
-            }
-            else
-            {
-                (doc, corrupted) = LoadFromDiskInternal(directory);
-                if (isDefault)
-                {
-                    _defaultCache = doc;
-                    _defaultCorrupted = corrupted;
-                }
-            }
-
+            var (doc, corrupted) = LoadSnapshotUnderLock(directory);
             if (corrupted)
             {
                 // 磁盘上的记忆文件已损坏时，绝不静默覆盖，防止抹掉用户手工维护的历史数据

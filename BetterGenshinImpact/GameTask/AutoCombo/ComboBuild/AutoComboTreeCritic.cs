@@ -38,12 +38,19 @@ internal static class AutoComboTreeCritic
             return issues;
         }
 
+        // 统一只校验最后一个 ResetTree 之后、未被 Undo 撤销的有效调用序列
+        var effectiveCalls = NormalizeEffectiveCalls(mainCalls);
+        if (effectiveCalls.Count == 0)
+        {
+            return issues;
+        }
+
         var team = avatarNames.Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.Ordinal).ToList();
         var teamSet = new HashSet<string>(team, StringComparer.Ordinal);
 
         // 1. 每名队友至少应出现在 1 个技能/爆发/普攻/重击节点中
         var coveredAvatars = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var call in mainCalls)
+        foreach (var call in effectiveCalls)
         {
             if (SkillToolNames.Contains(call.Name)
                 || BurstToolNames.Contains(call.Name)
@@ -69,25 +76,25 @@ internal static class AutoComboTreeCritic
         // 2. 八重神子：必须有 3 段 E 连放（UseSkillTimes(>=3) 或连续 3 次 UseSkill），且 Q 后应补铺 3 段 E
         if (teamSet.Contains("八重神子"))
         {
-            if (!HasMultiChargeSkill(mainCalls, "八重神子", 3))
+            if (!HasMultiChargeSkill(effectiveCalls, "八重神子", 3))
             {
                 issues.Add("八重神子缺少 3 段杀生樱连放：请使用 `UseSkillTimesIfReady(avatarName=\"八重神子\", times=3, hold=false)` 或 `UseSkillTimes(times=3, hold=false)`。");
             }
 
-            if (HasBurstWithoutRefill(mainCalls, "八重神子", 3))
+            if (HasBurstWithoutRefill(effectiveCalls, "八重神子", 3))
             {
                 issues.Add("八重神子 Q 爆发会摧毁所有杀生樱并重置 3 次 E 充能：请在 `UseBurst/UseBurstIfReady(八重神子)` 后紧跟 `UseSkillTimes(avatarName=\"八重神子\", times=3, hold=false)` 重新铺场。");
             }
         }
 
         // 3. 钟离：所有 E 技能必须 hold=true 长按开盾
-        if (teamSet.Contains("钟离") && HasWrongHoldFlag(mainCalls, "钟离", expectedHold: true))
+        if (teamSet.Contains("钟离") && HasWrongHoldFlag(effectiveCalls, "钟离", expectedHold: true))
         {
             issues.Add("钟离存在未长按的 E 技能调用：钟离所有 `UseSkill*` 必须传 `hold=true` 长按生成护盾并减抗。");
         }
 
         // 4. 班尼特：所有 E 技能必须 hold=false 点按产球
-        if (teamSet.Contains("班尼特") && HasWrongHoldFlag(mainCalls, "班尼特", expectedHold: false))
+        if (teamSet.Contains("班尼特") && HasWrongHoldFlag(effectiveCalls, "班尼特", expectedHold: false))
         {
             issues.Add("班尼特存在长按 E 技能调用：班尼特所有 `UseSkill*` 必须传 `hold=false` 点按避免击飞自身。");
         }
@@ -95,7 +102,7 @@ internal static class AutoComboTreeCritic
         // 5. E 后必接普攻/下落的特殊角色（复用 TeamSynergyAnalyzer 共享常量）
         foreach (var ch in TeamSynergyAnalyzer.FollowUpAttackAvatars)
         {
-            if (teamSet.Contains(ch) && !HasActionForAvatar(mainCalls, "Attack", ch))
+            if (teamSet.Contains(ch) && !HasActionForAvatar(effectiveCalls, "Attack", ch))
             {
                 issues.Add($"角色「{ch}」施放 E 后必须紧跟 `Attack`（完成下落攻击/减抗/启动衔接），当前行为树缺少对应 `Attack` 节点。");
             }
@@ -104,7 +111,7 @@ internal static class AutoComboTreeCritic
         // 6. 核心输出必须为重击的主 C（复用 TeamSynergyAnalyzer 共享常量）
         foreach (var ch in TeamSynergyAnalyzer.ChargeCoreAvatars)
         {
-            if (teamSet.Contains(ch) && !HasActionForAvatar(mainCalls, "Charge", ch))
+            if (teamSet.Contains(ch) && !HasActionForAvatar(effectiveCalls, "Charge", ch))
             {
                 issues.Add($"角色「{ch}」核心输出依赖 `Charge` 重击（切勿只用普攻），当前行为树缺少对应 `Charge` 节点。");
             }
@@ -112,13 +119,13 @@ internal static class AutoComboTreeCritic
 
         // 7. 队内有治疗/护盾生存位时，主树必须包含 IsLowHp 低血量保命分支
         var hasSustain = team.Any(TeamSynergyAnalyzer.SustainAvatars.Contains);
-        if (hasSustain && !mainCalls.Any(c => string.Equals(c.Name, "IsLowHp", StringComparison.OrdinalIgnoreCase)))
+        if (hasSustain && !effectiveCalls.Any(c => string.Equals(c.Name, "IsLowHp", StringComparison.OrdinalIgnoreCase)))
         {
             issues.Add("队内存在治疗/护盾生存位，请在外层 `Selector` 最顶部增加以 `IsLowHp` 为首节点的低血量保命 `Sequence`。");
         }
 
         // 8. 严禁单个连招 Sequence 前置 4 个及以上 IsSkillReady / IsBurstReady 条件（实战几乎无法同时满足）
-        foreach (var count in FindOverGatedSequenceCounts(mainCalls))
+        foreach (var count in FindOverGatedSequenceCounts(effectiveCalls))
         {
             issues.Add($"存在门槛过高的连招 Sequence（要求 {count} 个技能同时就绪），实战中几乎无法触发：请拆分为 2~3 个技能的短连招，或将其拆入单放 Use*IfReady 分支。");
         }
@@ -127,11 +134,11 @@ internal static class AutoComboTreeCritic
     }
 
     /// <summary>
-    /// 统计最后一个有效 <c>ResetTree</c> 之后、未被 <c>Undo</c> 撤销的作用域内，前置 <c>IsSkillReady/IsBurstReady</c> 达到 4 个及以上的 Sequence 条件数量。
+    /// 裁剪出最后一个 <c>ResetTree</c> 之后且未被 <c>Undo</c> 撤销的有效工具调用序列，供全部质检规则复用。
     /// </summary>
-    private static List<int> FindOverGatedSequenceCounts(IReadOnlyList<AutoComboCacheStore.RecordedToolCall> calls)
+    private static List<AutoComboCacheStore.RecordedToolCall> NormalizeEffectiveCalls(
+        IReadOnlyList<AutoComboCacheStore.RecordedToolCall> calls)
     {
-        // 只保留最后一次 ResetTree 之后的调用，并丢弃被 Undo 撤销的最近一次非 End/结构操作
         var startIndex = 0;
         for (var i = 0; i < calls.Count; i++)
         {
@@ -157,6 +164,14 @@ internal static class AutoComboTreeCritic
             effectiveCalls.Add(call);
         }
 
+        return effectiveCalls;
+    }
+
+    /// <summary>
+    /// 统计有效调用序列内前置 <c>IsSkillReady/IsBurstReady</c> 达到 4 个及以上的 Sequence 条件数量。
+    /// </summary>
+    private static List<int> FindOverGatedSequenceCounts(IReadOnlyList<AutoComboCacheStore.RecordedToolCall> effectiveCalls)
+    {
         var results = new List<int>();
         var scopeStack = new Stack<(bool IsSequence, int GateCount)>();
         foreach (var call in effectiveCalls)
