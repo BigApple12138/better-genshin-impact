@@ -1304,17 +1304,69 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
 
         logger.LogInformation("智能奇域挑战：点击「返回提瓦特」离开奇域，等待回到主界面");
         await _runtime.Delay(800, ct).ConfigureAwait(false);
-        TryClickConfirmTemplate();
-        await _runtime.Delay(1000, ct).ConfigureAwait(false);
 
-        var backInMain = await NewRetry.WaitForElementAppear(
-            _runtime,
-            ElementRecognition.Get("PaimonMenu", _runtime.SystemInfo),
-            TryClickConfirmTemplate,
-            ct,
-            90,
-            1000).ConfigureAwait(false);
-        if (!backInMain)
+        // 逐秒轮询：处理确认弹窗（黑/白两种确认模板 + OCR 文字兜底）、菜单仍开着时重点返回，并在关键时刻输出 OCR 便于定位
+        var leftWonderland = false;
+        for (var i = 0; i < 90; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var menuStillOpen = false;
+            var confirmedByTemplate = false;
+            using (var ra = _runtime.CaptureToRectArea())
+            {
+                var paimonVisible = !ra.Find(ElementRecognition.Get("PaimonMenu", ra)).IsEmpty();
+                menuStillOpen = !ra.Find(ElementRecognition.Get("BtnBackTeyvat", ra)).IsEmpty();
+                if (paimonVisible && !menuStillOpen)
+                {
+                    leftWonderland = true;
+                }
+                else
+                {
+                    confirmedByTemplate = Bv.FindAndClick(ra, ElementRecognition.Get("BtnBlackConfirm", ra))
+                                          || Bv.FindAndClick(ra, ElementRecognition.Get("BtnWhiteConfirm", ra));
+                }
+            }
+
+            if (leftWonderland)
+            {
+                break;
+            }
+
+            if (confirmedByTemplate)
+            {
+                logger.LogInformation("智能奇域挑战：已点击离开确认弹窗（模板），继续等待加载");
+                await _runtime.Delay(1500, ct).ConfigureAwait(false);
+                continue;
+            }
+
+            if (i is 2 or 6 or 15 or 40)
+            {
+                var diagItems = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+                logger.LogInformation("智能奇域挑战：等待回到主界面第 {N}s，菜单仍开着={Open}，OCR：{Summary}",
+                    i + 1, menuStillOpen, SummarizeItems(diagItems));
+
+                // OCR 兜底点击确认/退出类按钮（已排除退出游戏/退出登录等危险文案）
+                var confirmBtn = WonderlandEventParser.FindButton(diagItems, WonderlandButtonKind.ConfirmOrContinue)
+                                 ?? WonderlandEventParser.FindButton(diagItems, WonderlandButtonKind.ExitStage);
+                if (confirmBtn != null)
+                {
+                    logger.LogInformation("智能奇域挑战：OCR 点击离开确认「{Text}」", confirmBtn.Text);
+                    WonderlandVisionHelper.ClickNormalized(_runtime, confirmBtn.CenterX, confirmBtn.CenterY);
+                }
+            }
+
+            // 菜单仍开着说明点击未生效，每 5s 重点一次「返回提瓦特」
+            if (menuStillOpen && i % 5 == 4)
+            {
+                using var raRe = _runtime.CaptureToRectArea();
+                Bv.FindAndClick(raRe, ElementRecognition.Get("BtnBackTeyvat", raRe));
+                logger.LogInformation("智能奇域挑战：菜单仍开着，重新点击「返回提瓦特」");
+            }
+
+            await _runtime.Delay(1000, ct).ConfigureAwait(false);
+        }
+
+        if (!leftWonderland)
         {
             logger.LogWarning("智能奇域挑战：点击返回提瓦特后 90s 内未检测到主界面");
         }
