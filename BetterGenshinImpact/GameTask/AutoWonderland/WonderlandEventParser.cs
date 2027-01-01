@@ -57,6 +57,8 @@ public enum WonderlandButtonKind
     GoToLobby,
     /// <summary>创建房间按钮。</summary>
     CreateRoom,
+    /// <summary>返回房间按钮（详情页存在既有房间时出现）。</summary>
+    ReturnToRoom,
     /// <summary>单人游玩按钮。</summary>
     SoloPlay,
     /// <summary>开始游戏/开始挑战/开始匹配按钮。</summary>
@@ -226,12 +228,15 @@ public static class WonderlandEventParser
             return false;
         }
 
-        // 显式排除奇域详情页与房间准备页，避免把二级弹窗误认成活动主页
-        if (items.Any(i => i.Text.Contains("前往大厅", StringComparison.Ordinal)
-                           || i.Text.Contains("进入大厅", StringComparison.Ordinal)
-                           || i.Text.Contains("创建房间", StringComparison.Ordinal)
-                           || i.Text.Contains("单人游玩", StringComparison.Ordinal)
-                           || i.Text.Contains("开始游戏", StringComparison.Ordinal)))
+        // 显式排除房间界面、奇域详情页与房间准备页，避免把二级弹窗误认成活动主页
+        if (IsRoomScreen(items)
+            || items.Any(i => i.Text.Contains("前往大厅", StringComparison.Ordinal)
+                              || i.Text.Contains("进入大厅", StringComparison.Ordinal)
+                              || i.Text.Contains("创建房间", StringComparison.Ordinal)
+                              || i.Text.Contains("返回房间", StringComparison.Ordinal)
+                              || i.Text.Contains("组队招募", StringComparison.Ordinal)
+                              || i.Text.Contains("单人游玩", StringComparison.Ordinal)
+                              || i.Text.Contains("开始游戏", StringComparison.Ordinal)))
         {
             return false;
         }
@@ -269,6 +274,138 @@ public static class WonderlandEventParser
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// 判断当前画面是否处于千星奇域房间界面（准备区/等候区/更换关卡/允许加入房间等）。
+    /// </summary>
+    public static bool IsRoomScreen(IReadOnlyList<WonderlandOcrItem> items)
+    {
+        if (items == null || items.Count == 0)
+        {
+            return false;
+        }
+
+        string[] roomKeywords =
+        [
+            "准备区", "等候区", "允许加入房间", "复制邀请码", "更换关卡", "请先加入准备区", "加入准备区"
+        ];
+
+        return items.Any(i => roomKeywords.Any(kw => i.Text.Contains(kw, StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// 判断当前画面是否处于奇域详情二级页（不含房间界面）。
+    /// </summary>
+    public static bool IsStageDetailPage(IReadOnlyList<WonderlandOcrItem> items)
+    {
+        if (items == null || items.Count == 0 || IsRoomScreen(items))
+        {
+            return false;
+        }
+
+        string[] detailKeywords =
+        [
+            "前往大厅", "进入大厅", "前往奇域大厅", "创建房间", "组队招募", "返回房间", "单人游玩"
+        ];
+
+        return items.Any(i => detailKeywords.Any(kw => i.Text.Contains(kw, StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// 判断房间界面中是否仍需点击准备区空槽位加入准备区。
+    /// </summary>
+    public static bool NeedsJoinReadySlot(IReadOnlyList<WonderlandOcrItem> items)
+    {
+        if (items == null || items.Count == 0)
+        {
+            return false;
+        }
+
+        if (items.Any(i => i.Text.Contains("请先加入准备区", StringComparison.Ordinal)
+                           || i.Text.Contains("加入准备区", StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        var readyItem = items
+            .Where(i => i.Text.Contains("准备区", StringComparison.Ordinal))
+            .OrderBy(i => i.CenterY)
+            .FirstOrDefault();
+        if (readyItem == null)
+        {
+            return false;
+        }
+
+        var selfRatio = TryParseCountRatio(readyItem.Text, minTarget: 1, maxTarget: 16);
+        if (selfRatio != null)
+        {
+            return selfRatio.Value.Current == 0;
+        }
+
+        var nearby = items
+            .Where(i => !ReferenceEquals(i, readyItem)
+                        && Math.Abs(i.CenterY - readyItem.CenterY) <= 0.03
+                        && i.CenterX >= readyItem.CenterX - 0.02
+                        && i.CenterX <= readyItem.CenterX + 0.18)
+            .OrderBy(i => Math.Abs(i.CenterX - readyItem.CenterX) + Math.Abs(i.CenterY - readyItem.CenterY));
+
+        foreach (var candidate in nearby)
+        {
+            var ratio = TryParseCountRatio(candidate.Text, minTarget: 1, maxTarget: 16);
+            if (ratio != null)
+            {
+                return ratio.Value.Current == 0;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 计算房间界面「准备区」第 1 个开放槽位的归一化点击坐标。
+    /// </summary>
+    public static (double X, double Y) GetReadySlotClickPoint(IReadOnlyList<WonderlandOcrItem> items)
+    {
+        var readyItem = items?
+            .Where(i => i.CenterY <= 0.35 && i.CenterX >= 0.25 && i.CenterX <= 0.55
+                        && i.Text.Contains("准备区", StringComparison.Ordinal))
+            .OrderBy(i => i.CenterY)
+            .FirstOrDefault()
+            ?? items?
+                .Where(i => i.Text.Contains("准备区", StringComparison.Ordinal))
+                .OrderBy(i => i.CenterY)
+                .FirstOrDefault();
+
+        if (readyItem != null)
+        {
+            return (
+                Math.Clamp(readyItem.CenterX + 0.045, 0.35, 0.46),
+                Math.Clamp(readyItem.CenterY + 0.135, 0.24, 0.35));
+        }
+
+        // 基于 1920x1080 实机房间界面第 1 开放槽位中心兜底
+        return (0.40, 0.29);
+    }
+
+    /// <summary>
+    /// 计算房间界面右上角门型退出房间图标的归一化点击坐标。
+    /// </summary>
+    public static (double X, double Y) GetExitRoomClickPoint(IReadOnlyList<WonderlandOcrItem> items)
+    {
+        var collapseItem = items?.FirstOrDefault(i =>
+            i.CenterX >= 0.78 && i.CenterY <= 0.15
+            && string.Equals(i.Text.Replace(" ", string.Empty), "收起", StringComparison.Ordinal));
+
+        if (collapseItem != null)
+        {
+            return (
+                Math.Clamp(collapseItem.CenterX + 0.075, 0.92, 0.97),
+                Math.Clamp(collapseItem.CenterY, 0.04, 0.12));
+        }
+
+        // 基于 1920x1080 实机房间界面右上角门型退出图标中心兜底
+        return (0.960, 0.075);
     }
 
     /// <summary>
@@ -712,6 +849,7 @@ public static class WonderlandEventParser
         WonderlandButtonKind.SearchStage => ["搜索奇域"],
         WonderlandButtonKind.GoToLobby => ["前往大厅", "进入大厅", "前往奇域大厅"],
         WonderlandButtonKind.CreateRoom => ["创建房间", "建房"],
+        WonderlandButtonKind.ReturnToRoom => ["返回房间"],
         WonderlandButtonKind.SoloPlay => ["单人游玩", "单人挑战", "单人开始", "开始游玩"],
         WonderlandButtonKind.StartMatch => ["开始游戏", "开始挑战", "开始匹配", "立即开始", "准备就绪", "准备"],
         WonderlandButtonKind.ExitStage => ["返回大厅", "离开奇域", "退出游玩", "退出关卡", "退出挑战", "放弃挑战", "返回奇域", "离开房间", "退出房间", "退出"],

@@ -226,6 +226,82 @@ public sealed class AutoWonderlandTests
     }
 
     [Fact]
+    public void RoomScreen_DetectsReadySlotNeeded_ComputesSlotAndExitPoints_AndClearsWhenReady()
+    {
+        var roomItems = new List<WonderlandOcrItem>
+        {
+            new("房间", 0.09, 0.075),
+            new("收起", 0.885, 0.075),
+            new("保卫鸽们", 0.06, 0.45),
+            new("更换关卡", 0.09, 0.51),
+            new("允许加入房间", 0.10, 0.57),
+            new("准备区0/1", 0.355, 0.155),
+            new("请先加入准备区", 0.50, 0.515),
+            new("等候区", 0.34, 0.70),
+            new("复制邀请码", 0.09, 0.85),
+            new("邀请", 0.73, 0.95),
+            new("开始游戏", 0.90, 0.95)
+        };
+
+        Assert.True(WonderlandEventParser.IsRoomScreen(roomItems));
+        Assert.False(WonderlandEventParser.IsActivityPage(roomItems));
+        Assert.False(WonderlandEventParser.IsStageDetailPage(roomItems));
+        Assert.True(WonderlandEventParser.NeedsJoinReadySlot(roomItems));
+
+        var (rx, ry) = WonderlandEventParser.GetReadySlotClickPoint(roomItems);
+        Assert.InRange(rx, 0.35, 0.46);
+        Assert.InRange(ry, 0.24, 0.35);
+
+        var (ex, ey) = WonderlandEventParser.GetExitRoomClickPoint(roomItems);
+        Assert.InRange(ex, 0.92, 0.97);
+        Assert.InRange(ey, 0.04, 0.12);
+
+        // 拆分 OCR（「准备区」与「0/1」分两条）同样识别为空准备区
+        var splitRoomItems = new List<WonderlandOcrItem>
+        {
+            new("房间", 0.09, 0.075),
+            new("准备区", 0.34, 0.155),
+            new("0/1", 0.39, 0.155),
+            new("等候区", 0.34, 0.70),
+            new("开始游戏", 0.90, 0.95)
+        };
+        Assert.True(WonderlandEventParser.NeedsJoinReadySlot(splitRoomItems));
+
+        // 准备区变为 1/1 且无弹窗提示后不再需要加入准备区
+        var readyItems = new List<WonderlandOcrItem>
+        {
+            new("房间", 0.09, 0.075),
+            new("准备区1/1", 0.355, 0.155),
+            new("等候区", 0.34, 0.70),
+            new("开始游戏", 0.90, 0.95)
+        };
+        Assert.False(WonderlandEventParser.NeedsJoinReadySlot(readyItems));
+    }
+
+    [Fact]
+    public void StageDetailPage_IsDistinguishedFromActivityAndRoom_AndMatchesReturnToRoom()
+    {
+        var detailItems = new List<WonderlandOcrItem>
+        {
+            new("厨房闹剧3", 0.25, 0.20),
+            new("组队招募", 0.72, 0.85),
+            new("创建房间", 0.86, 0.85)
+        };
+        Assert.True(WonderlandEventParser.IsStageDetailPage(detailItems));
+        Assert.False(WonderlandEventParser.IsRoomScreen(detailItems));
+        Assert.False(WonderlandEventParser.IsActivityPage(detailItems));
+
+        var returnRoomItems = new List<WonderlandOcrItem>
+        {
+            new("保卫鸽们", 0.25, 0.20),
+            new("返回房间", 0.82, 0.12)
+        };
+        Assert.True(WonderlandEventParser.IsStageDetailPage(returnRoomItems));
+        Assert.False(WonderlandEventParser.IsActivityPage(returnRoomItems));
+        Assert.Equal("返回房间", WonderlandEventParser.FindButton(returnRoomItems, WonderlandButtonKind.ReturnToRoom)?.Text);
+    }
+
+    [Fact]
     public void WonderlandMemoryStore_ProtectsCorruptFile_ClonesSnapshot_AndAutoBlocksAfterTwoFailures()
     {
         var corruptDir = Path.Combine(Path.GetTempPath(), $"bgi_wonderland_corrupt_{Guid.NewGuid():N}");

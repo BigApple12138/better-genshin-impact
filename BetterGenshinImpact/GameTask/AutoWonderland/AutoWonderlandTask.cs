@@ -297,8 +297,22 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
         ILogger logger,
         CancellationToken ct)
     {
-        // 先检查是否已经在活动页
+        // 先检查是否已经在活动页；若停留在房间或详情二级页，先彻底退回顶层
         var current = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+        if (WonderlandEventParser.IsRoomScreen(current))
+        {
+            await TryLeaveRoomScreenAsync(current, logger, ct).ConfigureAwait(false);
+            current = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+        }
+
+        for (var back = 0; back < 2 && WonderlandEventParser.IsStageDetailPage(current); back++)
+        {
+            logger.LogDebug("智能奇域：检测到处于奇域详情页，先按 ESC 退回顶栏页签");
+            WonderlandVisionHelper.PressAllowedKey("ESC");
+            await _runtime.Delay(700, ct).ConfigureAwait(false);
+            current = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+        }
+
         if (WonderlandEventParser.IsActivityPage(current))
         {
             return true;
@@ -330,17 +344,45 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
         }
 
         // 在奇域面板内循环按 E 切换顶栏页签直到命中活动页（最多 6 次）
+        string? prevSummary = null;
         for (var i = 0; i < 6; i++)
         {
             ct.ThrowIfCancellationRequested();
             var items = WonderlandVisionHelper.CaptureOcrItems(_runtime);
-            logger.LogDebug("智能奇域：顶栏翻页第 {Index} 页 OCR 摘要：{Summary}",
-                i + 1, string.Join(" | ", items.Take(10).Select(x => x.Text)));
+            var summary = string.Join(" | ", items.Take(10).Select(x => x.Text));
+            logger.LogDebug("智能奇域：顶栏翻页第 {Index} 页 OCR 摘要：{Summary}", i + 1, summary);
             if (WonderlandEventParser.IsActivityPage(items))
             {
                 return true;
             }
 
+            if (WonderlandEventParser.IsRoomScreen(items))
+            {
+                await TryLeaveRoomScreenAsync(items, logger, ct).ConfigureAwait(false);
+                prevSummary = null;
+                continue;
+            }
+
+            if (WonderlandEventParser.IsStageDetailPage(items))
+            {
+                logger.LogDebug("智能奇域：翻页过程中检测到详情二级页，按 ESC 退出而非按 E");
+                WonderlandVisionHelper.PressAllowedKey("ESC");
+                await _runtime.Delay(800, ct).ConfigureAwait(false);
+                prevSummary = null;
+                continue;
+            }
+
+            // 若按 E 后页面摘要完全不变，尝试按一次 ESC 脱离未知子浮层
+            if (prevSummary != null && string.Equals(prevSummary, summary, StringComparison.Ordinal))
+            {
+                logger.LogDebug("智能奇域：按 E 翻页未变化，尝试按 ESC 脱离当前子浮层");
+                WonderlandVisionHelper.PressAllowedKey("ESC");
+                await _runtime.Delay(800, ct).ConfigureAwait(false);
+                prevSummary = null;
+                continue;
+            }
+
+            prevSummary = summary;
             InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_E);
             await _runtime.Delay(1000, ct).ConfigureAwait(false);
         }
@@ -377,13 +419,30 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
         var triggeredStart = false;
         var awayFromLobbyFrames = 0;
         var noButtonStreak = 0;
+        DateTime? lobbyTransitUntil = null;
+        var lobbyF6Retried = false;
+        var joinReadyAttempts = 0;
+        var startClickStreak = 0;
+        var roomStuckLlmTried = false;
+        var lastItems = new List<WonderlandOcrItem>();
         (double X, double Y)? lastLlmClick = null;
-        var deadline = DateTime.UtcNow.AddSeconds(75);
+        var deadline = DateTime.UtcNow.AddSeconds(90);
+
+        async Task<(bool Entered, bool UsedRoom, bool Blocked)> AbortWithRoomCleanupAsync(bool blocked)
+        {
+            if (WonderlandEventParser.IsRoomScreen(lastItems))
+            {
+                await TryLeaveRoomScreenAsync(lastItems, logger, ct).ConfigureAwait(false);
+            }
+
+            return (false, false, blocked);
+        }
 
         while (DateTime.UtcNow < deadline)
         {
             ct.ThrowIfCancellationRequested();
             var items = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+            lastItems = items;
 
             if (WonderlandEventParser.IsMultiplayerRequiredNotice(items))
             {
@@ -393,6 +452,8 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                     tryRoom = false;
                     triggeredStart = false;
                     awayFromLobbyFrames = 0;
+                    startClickStreak = 0;
+                    joinReadyAttempts = 0;
                     var confirmBtn = WonderlandEventParser.FindButton(items, WonderlandButtonKind.ConfirmOrContinue);
                     if (confirmBtn != null)
                     {
@@ -403,9 +464,46 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 }
 
                 logger.LogWarning("智能奇域挑战：「{Stage}」必须多人游玩，已直接拉黑跳过", stageName);
-                WonderlandVisionHelper.PressAllowedKey("ESC");
-                await _runtime.Delay(700, ct).ConfigureAwait(false);
+                if (WonderlandEventParser.IsRoomScreen(items))
+                {
+                    await TryLeaveRoomScreenAsync(items, logger, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    WonderlandVisionHelper.PressAllowedKey("ESC");
+                    await _runtime.Delay(700, ct).ConfigureAwait(false);
+                }
+
                 return (false, false, true);
+            }
+
+            var isRoomScreen = WonderlandEventParser.IsRoomScreen(items);
+            if (isRoomScreen)
+            {
+                lobbyTransitUntil = null;
+                usedRoom = true;
+
+                // 房间界面先加入准备区空槽位，避免在等候区盲点「开始游戏」被弹窗拦截
+                if (WonderlandEventParser.NeedsJoinReadySlot(items))
+                {
+                    if (joinReadyAttempts < 4)
+                    {
+                        var (rx, ry) = WonderlandEventParser.GetReadySlotClickPoint(items);
+                        joinReadyAttempts++;
+                        logger.LogInformation(
+                            "智能奇域挑战：检测到房间准备区为空，点击准备区第 1 槽位 ({X:0.00}, {Y:0.00})（第 {Attempt}/4 次）",
+                            rx, ry, joinReadyAttempts);
+                        WonderlandVisionHelper.ClickNormalized(_runtime, rx, ry);
+                        startClickStreak = 0;
+                        noButtonStreak = 0;
+                        triggeredStart = false;
+                        awayFromLobbyFrames = 0;
+                        await _runtime.Delay(900, ct).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    logger.LogWarning("智能奇域挑战：「{Stage}」连续 4 次点击准备区槽位仍未就绪，交由 LLM 诊断或退出", stageName);
+                }
             }
 
             // 优先识别详情页「前往大厅」、房间与开局按钮，避免二级页被误判为已进局
@@ -420,7 +518,11 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 awayFromLobbyFrames = 0;
                 noButtonStreak = 0;
                 lastLlmClick = null;
-                await _runtime.Delay(2500, ct).ConfigureAwait(false);
+                lobbyTransitUntil = DateTime.UtcNow.AddSeconds(22);
+                lobbyF6Retried = false;
+                startClickStreak = 0;
+                joinReadyAttempts = 0;
+                await _runtime.Delay(3000, ct).ConfigureAwait(false);
                 continue;
             }
 
@@ -430,9 +532,29 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 logger.LogInformation("智能奇域挑战：点击「{Text}」进入房间", roomBtn.Text);
                 WonderlandVisionHelper.ClickNormalized(_runtime, roomBtn.CenterX, roomBtn.CenterY);
                 usedRoom = true;
+                lobbyTransitUntil = null;
                 triggeredStart = false;
                 awayFromLobbyFrames = 0;
                 noButtonStreak = 0;
+                startClickStreak = 0;
+                joinReadyAttempts = 0;
+                lastLlmClick = null;
+                await _runtime.Delay(1200, ct).ConfigureAwait(false);
+                continue;
+            }
+
+            var returnRoomBtn = tryRoom ? WonderlandEventParser.FindButton(items, WonderlandButtonKind.ReturnToRoom) : null;
+            if (returnRoomBtn != null)
+            {
+                logger.LogInformation("智能奇域挑战：点击「{Text}」回到既有房间", returnRoomBtn.Text);
+                WonderlandVisionHelper.ClickNormalized(_runtime, returnRoomBtn.CenterX, returnRoomBtn.CenterY);
+                usedRoom = true;
+                lobbyTransitUntil = null;
+                triggeredStart = false;
+                awayFromLobbyFrames = 0;
+                noButtonStreak = 0;
+                startClickStreak = 0;
+                joinReadyAttempts = 0;
                 lastLlmClick = null;
                 await _runtime.Delay(1200, ct).ConfigureAwait(false);
                 continue;
@@ -441,14 +563,45 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
             var startBtn = WonderlandEventParser.FindButton(items, WonderlandButtonKind.StartMatch);
             if (startBtn != null)
             {
-                logger.LogInformation("智能奇域挑战：点击「{Text}」开始游玩", startBtn.Text);
-                WonderlandVisionHelper.ClickNormalized(_runtime, startBtn.CenterX, startBtn.CenterY);
-                triggeredStart = true;
-                awayFromLobbyFrames = 0;
-                noButtonStreak = 0;
-                lastLlmClick = null;
-                await _runtime.Delay(1500, ct).ConfigureAwait(false);
-                continue;
+                lobbyTransitUntil = null;
+                if (startClickStreak < 3)
+                {
+                    logger.LogInformation("智能奇域挑战：点击「{Text}」开始游玩", startBtn.Text);
+                    WonderlandVisionHelper.ClickNormalized(_runtime, startBtn.CenterX, startBtn.CenterY);
+                    startClickStreak++;
+                    triggeredStart = true;
+                    awayFromLobbyFrames = 0;
+                    noButtonStreak = 0;
+                    lastLlmClick = null;
+                    await _runtime.Delay(1500, ct).ConfigureAwait(false);
+                    continue;
+                }
+
+                // 连续点击开局按钮 ≥ 3 次无进展时熔断，先尝试一次 LLM 诊断，仍无进展则退房换图
+                if (!roomStuckLlmTried && useLlmFallback && canCallLlm())
+                {
+                    roomStuckLlmTried = true;
+                    onLlmCall();
+                    var stuckGoal = $"已多次点击「{startBtn.Text}」但仍留在房间/准备页（{stageName}），请检查是否需要点击准备区空位、关闭阻挡弹窗或选择阵营；若确实无法开始请返回 abort。";
+                    var llmAction = await WonderlandVisionHelper.TryAskLlmVisionAsync(
+                        _runtime, _config, stuckGoal, items, logger, ct).ConfigureAwait(false);
+                    if (llmAction != null)
+                    {
+                        if (string.Equals(llmAction.Action, "abort", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return await AbortWithRoomCleanupAsync(blocked: false).ConfigureAwait(false);
+                        }
+
+                        await ExecuteLlmActionAsync(llmAction, ct).ConfigureAwait(false);
+                        startClickStreak = 1;
+                        noButtonStreak = 0;
+                        await _runtime.Delay(900, ct).ConfigureAwait(false);
+                        continue;
+                    }
+                }
+
+                logger.LogWarning("智能奇域挑战：连续点击开局按钮无进展，放弃「{Stage}」并退出房间", stageName);
+                return await AbortWithRoomCleanupAsync(blocked: false).ConfigureAwait(false);
             }
 
             var soloBtn = WonderlandEventParser.FindButton(items, WonderlandButtonKind.SoloPlay);
@@ -457,16 +610,22 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 logger.LogInformation("智能奇域挑战：点击「{Text}」", soloBtn.Text);
                 WonderlandVisionHelper.ClickNormalized(_runtime, soloBtn.CenterX, soloBtn.CenterY);
                 usedRoom = false;
+                lobbyTransitUntil = null;
                 triggeredStart = true;
                 awayFromLobbyFrames = 0;
                 noButtonStreak = 0;
+                startClickStreak = 0;
                 lastLlmClick = null;
                 await _runtime.Delay(1400, ct).ConfigureAwait(false);
                 continue;
             }
 
             // 仅在已经触发过开局且无详情/大厅/房间按钮、连续 3 帧脱离奇域面板时才确认进入局内
-            if (triggeredStart && !IsWonderlandPanelOpen() && !WonderlandEventParser.IsActivityPage(items))
+            if (triggeredStart
+                && !IsWonderlandPanelOpen()
+                && !WonderlandEventParser.IsActivityPage(items)
+                && !isRoomScreen
+                && !WonderlandEventParser.IsStageDetailPage(items))
             {
                 awayFromLobbyFrames++;
                 if (awayFromLobbyFrames >= 3)
@@ -480,20 +639,36 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
             }
 
             awayFromLobbyFrames = 0;
+
+            // 「前往大厅」传送加载期间静默等待，避免落地瞬间误调用 LLM 或误判 abort
+            if (lobbyTransitUntil is { } until && DateTime.UtcNow < until)
+            {
+                if ((until - DateTime.UtcNow).TotalSeconds < 8 && !lobbyF6Retried && IsMainUiVisible())
+                {
+                    logger.LogDebug("智能奇域：前往大厅等待窗口将结束，尝试按 F6 拉起面板");
+                    InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_F6);
+                    lobbyF6Retried = true;
+                }
+
+                await _runtime.Delay(1200, ct).ConfigureAwait(false);
+                continue;
+            }
+
             noButtonStreak++;
             if (noButtonStreak >= 2 && useLlmFallback && canCallLlm())
             {
                 onLlmCall();
                 var goal = tryRoom
-                    ? $"进入奇域「{stageName}」：若看到「前往大厅」请先点前往大厅；若已在大厅/房间请优先点创建房间、准备或开始游戏；若无上述按钮则点单人游玩。若仍停留在活动主页且无开局/房间按钮请返回 abort，严禁点击右上角搜索奇域。"
-                    : $"进入奇域「{stageName}」：若看到「前往大厅」请先点前往大厅；否则点击单人游玩、准备或开始游戏。若仍停留在活动主页且无开局按钮请返回 abort，严禁点击右上角搜索奇域。";
+                    ? $"进入奇域「{stageName}」：若看到「前往大厅」请先点前往大厅；若已在大厅/房间请优先点创建房间、返回房间、加入准备区空槽位或开始游戏；若无上述按钮则点单人游玩。若仍停留在活动主页且无开局/房间按钮请返回 abort，严禁点击右上角搜索奇域。"
+                    : $"进入奇域「{stageName}」：若看到「前往大厅」请先点前往大厅；否则点击单人游玩、加入准备区或开始游戏。若仍停留在活动主页且无开局按钮请返回 abort，严禁点击右上角搜索奇域。";
                 var llmAction = await WonderlandVisionHelper.TryAskLlmVisionAsync(
                     _runtime, _config, goal, items, logger, ct).ConfigureAwait(false);
                 if (llmAction != null)
                 {
                     if (string.Equals(llmAction.Action, "abort", StringComparison.OrdinalIgnoreCase))
                     {
-                        return (false, false, true);
+                        // 瞬时过渡画面可能导致 LLM 误报 abort，不直接一击永久拉黑，交由失败计数处理
+                        return await AbortWithRoomCleanupAsync(blocked: false).ConfigureAwait(false);
                     }
 
                     // 防止 LLM 在无效按钮或搜索框上原地重复点击消耗预算
@@ -507,7 +682,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                             {
                                 logger.LogWarning("智能奇域挑战：LLM 在 ({X:0.00},{Y:0.00}) 重复点击无进展，提前中止「{Stage}」",
                                     llmAction.X, llmAction.Y, stageName);
-                                return (false, false, false);
+                                return await AbortWithRoomCleanupAsync(blocked: false).ConfigureAwait(false);
                             }
                         }
 
@@ -519,7 +694,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                                      || (string.Equals(llmAction.Action, "press_key", StringComparison.OrdinalIgnoreCase)
                                          && !string.Equals(llmAction.Key, "ESC", StringComparison.OrdinalIgnoreCase))))
                     {
-                        if (!IsWonderlandPanelOpen())
+                        if (!IsWonderlandPanelOpen() && !WonderlandEventParser.IsRoomScreen(lastItems))
                         {
                             triggeredStart = true;
                         }
@@ -532,7 +707,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
             await _runtime.Delay(1000, ct).ConfigureAwait(false);
         }
 
-        return (false, false, false);
+        return await AbortWithRoomCleanupAsync(blocked: false).ConfigureAwait(false);
     }
 
     private async Task StayAndExitStageAsync(
@@ -677,6 +852,12 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 return true;
             }
 
+            if (WonderlandEventParser.IsRoomScreen(items))
+            {
+                await TryLeaveRoomScreenAsync(items, logger, ct).ConfigureAwait(false);
+                continue;
+            }
+
             if (IsWonderlandPanelOpen())
             {
                 return await EnsureActivityPageAsync(useLlmFallback, canCallLlm, onLlmCall, logger, ct).ConfigureAwait(false);
@@ -781,6 +962,12 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 }
 
                 var items = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+                if (WonderlandEventParser.IsRoomScreen(items))
+                {
+                    await TryLeaveRoomScreenAsync(items, logger, ct).ConfigureAwait(false);
+                    continue;
+                }
+
                 var exitStageBtn = WonderlandEventParser.FindButton(items, WonderlandButtonKind.ExitStage);
                 if (exitStageBtn != null)
                 {
@@ -880,6 +1067,41 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
             default:
                 return false;
         }
+    }
+
+    private async Task<bool> TryLeaveRoomScreenAsync(
+        IReadOnlyList<WonderlandOcrItem>? initialItems,
+        ILogger logger,
+        CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var items = attempt == 0 && initialItems is { Count: > 0 }
+                ? initialItems.ToList()
+                : WonderlandVisionHelper.CaptureOcrItems(_runtime);
+            if (!WonderlandEventParser.IsRoomScreen(items))
+            {
+                return true;
+            }
+
+            var (ex, ey) = WonderlandEventParser.GetExitRoomClickPoint(items);
+            logger.LogInformation("智能奇域挑战：点击右上角退出房间 ({X:0.00}, {Y:0.00})", ex, ey);
+            WonderlandVisionHelper.ClickNormalized(_runtime, ex, ey);
+            await _runtime.Delay(700, ct).ConfigureAwait(false);
+            TryClickConfirmTemplate();
+
+            var confirmItems = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+            var confirmBtn = WonderlandEventParser.FindButton(confirmItems, WonderlandButtonKind.ConfirmOrContinue);
+            if (confirmBtn != null)
+            {
+                WonderlandVisionHelper.ClickNormalized(_runtime, confirmBtn.CenterX, confirmBtn.CenterY);
+            }
+
+            await _runtime.Delay(1000, ct).ConfigureAwait(false);
+        }
+
+        return !WonderlandEventParser.IsRoomScreen(WonderlandVisionHelper.CaptureOcrItems(_runtime));
     }
 
     private bool IsWonderlandPanelOpen()
