@@ -197,6 +197,35 @@ public sealed class AutoWonderlandTests
     }
 
     [Fact]
+    public void IsActivityPage_RejectsDefaultHomePageAndStageDetailPage_AndMatchesGoToLobby()
+    {
+        // 默认精选首页（含奇域收藏 + 多张卡片，但无专题/查看奖励）
+        var homeItems = new List<WonderlandOcrItem>
+        {
+            new("拼了个豆", 0.22, 0.18),
+            new("提瓦特名片", 0.65, 0.88),
+            new("保卫鸽们", 0.42, 0.88),
+            new("奇域收藏", 0.06, 0.96)
+        };
+        Assert.False(WonderlandEventParser.IsActivityPage(homeItems));
+
+        // 奇域详情页（含前往大厅、好评率与评论长句）
+        var detailItems = new List<WonderlandOcrItem>
+        {
+            new("85.32 %", 0.55, 0.18),
+            new("查看奖励", 0.85, 0.20),
+            new("细，名片类型和贴纸也很多，还是很OK的", 0.40, 0.82),
+            new("前往大厅", 0.82, 0.84),
+            new("奇域收藏", 0.06, 0.96)
+        };
+        Assert.False(WonderlandEventParser.IsActivityPage(detailItems));
+        var parsedDetail = WonderlandEventParser.ParseActivityPage(detailItems);
+        Assert.NotEqual("85.32 %", parsedDetail.ActivityTitle);
+        Assert.DoesNotContain(parsedDetail.VisibleCards, c => c.Name.Contains("贴纸"));
+        Assert.Equal("前往大厅", WonderlandEventParser.FindButton(detailItems, WonderlandButtonKind.GoToLobby)?.Text);
+    }
+
+    [Fact]
     public void WonderlandMemoryStore_ProtectsCorruptFile_ClonesSnapshot_AndAutoBlocksAfterTwoFailures()
     {
         var corruptDir = Path.Combine(Path.GetTempPath(), $"bgi_wonderland_corrupt_{Guid.NewGuid():N}");

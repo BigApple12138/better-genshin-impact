@@ -53,6 +53,8 @@ public enum WonderlandButtonKind
     Favorites,
     /// <summary>搜索奇域按钮。</summary>
     SearchStage,
+    /// <summary>前往大厅按钮（奇域详情页进入大厅/房间准备页）。</summary>
+    GoToLobby,
     /// <summary>创建房间按钮。</summary>
     CreateRoom,
     /// <summary>单人游玩按钮。</summary>
@@ -101,7 +103,8 @@ public static class WonderlandEventParser
         "前往奇域专题", "奇域收藏", "搜索奇域", "查看奖励", "进行中", "已完成", "领取奖励",
         "UID", "暖冬欢趣", "完成以下", "活动奇域", "第一人称射击", "模拟经营", "休闲益智",
         "情景观赏", "玩法剩余时间", "切换下一阶段", "最终奖励", "千星奇域", "返回提瓦特",
-        "珍赏见闻", "绮衣珍赏", "见闻", "换装", "装扮"
+        "珍赏见闻", "绮衣珍赏", "见闻", "换装", "装扮",
+        "前往大厅", "进入大厅", "好评", "推荐", "单人游玩", "创建房间", "开始游戏", "准备"
     ];
 
     private static readonly HashSet<string> IgnoredCategoryTags = new(StringComparer.OrdinalIgnoreCase)
@@ -214,7 +217,7 @@ public static class WonderlandEventParser
     }
 
     /// <summary>
-    /// 判断当前画面是否处于千星奇域活动奇域挑战页（显式排除「绮衣珍赏」等换装页，要求有底栏专题/收藏或横向多张卡片）。
+    /// 判断当前画面是否处于千星奇域活动奇域挑战页（显式排除精选首页、换装页与详情/准备页）。
     /// </summary>
     public static bool IsActivityPage(IReadOnlyList<WonderlandOcrItem> items)
     {
@@ -223,30 +226,46 @@ public static class WonderlandEventParser
             return false;
         }
 
-        var hasTopic = items.Any(i => i.Text.Contains("前往奇域专题", StringComparison.Ordinal));
-        var hasFavorites = items.Any(i => i.Text.Contains("奇域收藏", StringComparison.Ordinal));
-        var hasViewRewards = items.Any(i => i.Text.Contains("查看奖励", StringComparison.Ordinal));
-        var hasEventKeyword = items.Any(i => i.Text.Contains("活动奇域", StringComparison.Ordinal));
-        var isCosmeticPage = items.Any(i => i.Text.Contains("绮衣珍赏", StringComparison.Ordinal));
-
-        if (isCosmeticPage && !hasTopic && !hasFavorites)
+        // 显式排除奇域详情页与房间准备页，避免把二级弹窗误认成活动主页
+        if (items.Any(i => i.Text.Contains("前往大厅", StringComparison.Ordinal)
+                           || i.Text.Contains("进入大厅", StringComparison.Ordinal)
+                           || i.Text.Contains("创建房间", StringComparison.Ordinal)
+                           || i.Text.Contains("单人游玩", StringComparison.Ordinal)
+                           || i.Text.Contains("开始游戏", StringComparison.Ordinal)))
         {
             return false;
         }
 
-        var parsed = ParseActivityPage(items);
-        var hasAnyTask = parsed.DailyTarget.HasValue || parsed.RoomTarget.HasValue || parsed.DistinctTarget.HasValue;
+        var hasTopic = items.Any(i => i.Text.Contains("前往奇域专题", StringComparison.Ordinal));
+        var hasViewRewards = items.Any(i => i.Text.Contains("查看奖励", StringComparison.Ordinal));
+        var hasEventKeyword = items.Any(i => i.Text.Contains("活动奇域", StringComparison.Ordinal));
+        var isCosmeticPage = items.Any(i => i.Text.Contains("绮衣珍赏", StringComparison.Ordinal));
 
-        if ((hasTopic || hasFavorites) && (hasViewRewards || hasEventKeyword || hasAnyTask || parsed.VisibleCards.Count >= 2))
+        if (isCosmeticPage && !hasTopic)
+        {
+            return false;
+        }
+
+        if (hasTopic)
         {
             return true;
         }
 
-        if (hasAnyTask && parsed.VisibleCards.Count >= 2)
+        if (hasViewRewards && hasEventKeyword)
         {
-            var minX = parsed.VisibleCards.Min(c => c.CenterX);
-            var maxX = parsed.VisibleCards.Max(c => c.CenterX);
-            return maxX - minX >= 0.15;
+            return true;
+        }
+
+        if (hasViewRewards)
+        {
+            var parsed = ParseActivityPage(items);
+            var hasAnyTask = parsed.DailyTarget.HasValue || parsed.RoomTarget.HasValue || parsed.DistinctTarget.HasValue;
+            if (hasAnyTask && parsed.VisibleCards.Count >= 2)
+            {
+                var minX = parsed.VisibleCards.Min(c => c.CenterX);
+                var maxX = parsed.VisibleCards.Max(c => c.CenterX);
+                return maxX - minX >= 0.20;
+            }
         }
 
         return false;
@@ -527,9 +546,21 @@ public static class WonderlandEventParser
 
     private static string ExtractActivityTitle(IReadOnlyList<WonderlandOcrItem> items)
     {
+        static bool IsValidTitle(string text)
+        {
+            var t = text.Trim();
+            return t.Length is >= 4 and <= 16
+                   && !StatsLikeRegex.IsMatch(t)
+                   && !t.Contains('%')
+                   && !t.EndsWith("万", StringComparison.Ordinal)
+                   && !t.Contains("剩余时间", StringComparison.Ordinal)
+                   && !t.Contains("搜索奇域", StringComparison.Ordinal)
+                   && !t.Contains("/", StringComparison.Ordinal);
+        }
+
         var rightTitle = items
             .Where(i => i.CenterX >= 0.44 && i.CenterX <= 0.78 && i.CenterY >= 0.10 && i.CenterY <= 0.25)
-            .Where(i => i.Text.Trim().Length >= 4 && !i.Text.Contains("剩余时间", StringComparison.Ordinal) && !i.Text.Contains("/", StringComparison.Ordinal))
+            .Where(i => IsValidTitle(i.Text))
             .OrderBy(i => i.CenterY)
             .Select(i => i.Text.Trim())
             .FirstOrDefault();
@@ -540,7 +571,7 @@ public static class WonderlandEventParser
 
         return items
             .Where(i => i.CenterX <= 0.35 && i.CenterY <= 0.12)
-            .Where(i => i.Text.Trim().Length >= 4 && !i.Text.Contains("搜索奇域", StringComparison.Ordinal))
+            .Where(i => IsValidTitle(i.Text))
             .Select(i => i.Text.Trim())
             .FirstOrDefault() ?? "默认奇域活动";
     }
@@ -640,6 +671,12 @@ public static class WonderlandEventParser
                 continue;
             }
 
+            // 剔除详情页玩家评论长句（如 "细，名片类型和贴纸也很多，还是很OK的"）
+            if (name.Length > 12 && (name.Contains('，') || name.Contains('。') || name.Contains('！') || name.Contains(',')))
+            {
+                continue;
+            }
+
             var norm = NormalizeName(name);
             if (string.IsNullOrEmpty(norm) || !seen.Add(norm))
             {
@@ -673,6 +710,7 @@ public static class WonderlandEventParser
         WonderlandButtonKind.GoToTopic => ["前往奇域专题"],
         WonderlandButtonKind.Favorites => ["奇域收藏"],
         WonderlandButtonKind.SearchStage => ["搜索奇域"],
+        WonderlandButtonKind.GoToLobby => ["前往大厅", "进入大厅", "前往奇域大厅"],
         WonderlandButtonKind.CreateRoom => ["创建房间", "建房"],
         WonderlandButtonKind.SoloPlay => ["单人游玩", "单人挑战", "单人开始", "开始游玩"],
         WonderlandButtonKind.StartMatch => ["开始游戏", "开始挑战", "开始匹配", "立即开始", "准备就绪", "准备"],

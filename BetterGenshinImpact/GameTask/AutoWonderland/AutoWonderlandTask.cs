@@ -334,13 +334,15 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
         {
             ct.ThrowIfCancellationRequested();
             var items = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+            logger.LogDebug("智能奇域：顶栏翻页第 {Index} 页 OCR 摘要：{Summary}",
+                i + 1, string.Join(" | ", items.Take(10).Select(x => x.Text)));
             if (WonderlandEventParser.IsActivityPage(items))
             {
                 return true;
             }
 
             InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_E);
-            await _runtime.Delay(900, ct).ConfigureAwait(false);
+            await _runtime.Delay(1000, ct).ConfigureAwait(false);
         }
 
         // 稀疏 LLM 兜底：点击顶栏活动页签（如雪花/活动图标）
@@ -353,7 +355,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 .ConfigureAwait(false);
             if (action != null && await ExecuteLlmActionAsync(action, ct).ConfigureAwait(false))
             {
-                await _runtime.Delay(1200, ct).ConfigureAwait(false);
+                await _runtime.Delay(1500, ct).ConfigureAwait(false);
                 return WonderlandEventParser.IsActivityPage(WonderlandVisionHelper.CaptureOcrItems(_runtime));
             }
         }
@@ -376,7 +378,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
         var awayFromLobbyFrames = 0;
         var noButtonStreak = 0;
         (double X, double Y)? lastLlmClick = null;
-        var deadline = DateTime.UtcNow.AddSeconds(40);
+        var deadline = DateTime.UtcNow.AddSeconds(75);
 
         while (DateTime.UtcNow < deadline)
         {
@@ -406,7 +408,22 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 return (false, false, true);
             }
 
-            // 优先识别详情页与房间等候页按钮，避免无 WonderlandClose 模板的二级页被误判为已进局
+            // 优先识别详情页「前往大厅」、房间与开局按钮，避免二级页被误判为已进局
+            var lobbyBtn = WonderlandEventParser.FindButton(items, WonderlandButtonKind.GoToLobby);
+            if (lobbyBtn != null)
+            {
+                logger.LogInformation("智能奇域挑战：点击「{Text}」进入奇域大厅/准备页", lobbyBtn.Text);
+                WonderlandVisionHelper.ClickNormalized(_runtime, lobbyBtn.CenterX, lobbyBtn.CenterY);
+                await _runtime.Delay(900, ct).ConfigureAwait(false);
+                TryClickConfirmTemplate();
+                triggeredStart = false;
+                awayFromLobbyFrames = 0;
+                noButtonStreak = 0;
+                lastLlmClick = null;
+                await _runtime.Delay(2500, ct).ConfigureAwait(false);
+                continue;
+            }
+
             var roomBtn = tryRoom ? WonderlandEventParser.FindButton(items, WonderlandButtonKind.CreateRoom) : null;
             if (roomBtn != null)
             {
@@ -416,6 +433,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 triggeredStart = false;
                 awayFromLobbyFrames = 0;
                 noButtonStreak = 0;
+                lastLlmClick = null;
                 await _runtime.Delay(1200, ct).ConfigureAwait(false);
                 continue;
             }
@@ -428,6 +446,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 triggeredStart = true;
                 awayFromLobbyFrames = 0;
                 noButtonStreak = 0;
+                lastLlmClick = null;
                 await _runtime.Delay(1500, ct).ConfigureAwait(false);
                 continue;
             }
@@ -441,21 +460,22 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 triggeredStart = true;
                 awayFromLobbyFrames = 0;
                 noButtonStreak = 0;
+                lastLlmClick = null;
                 await _runtime.Delay(1400, ct).ConfigureAwait(false);
                 continue;
             }
 
-            // 仅在已经触发过开局且无详情/房间按钮、连续 2 帧脱离奇域面板时才确认进入局内
+            // 仅在已经触发过开局且无详情/大厅/房间按钮、连续 3 帧脱离奇域面板时才确认进入局内
             if (triggeredStart && !IsWonderlandPanelOpen() && !WonderlandEventParser.IsActivityPage(items))
             {
                 awayFromLobbyFrames++;
-                if (awayFromLobbyFrames >= 2)
+                if (awayFromLobbyFrames >= 3)
                 {
                     logger.LogInformation("智能奇域挑战：已确认进入「{Stage}」（房间模式={UsedRoom}）", stageName, usedRoom);
                     return (true, usedRoom, false);
                 }
 
-                await _runtime.Delay(900, ct).ConfigureAwait(false);
+                await _runtime.Delay(1000, ct).ConfigureAwait(false);
                 continue;
             }
 
@@ -465,8 +485,8 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
             {
                 onLlmCall();
                 var goal = tryRoom
-                    ? $"进入奇域「{stageName}」：优先点击创建房间或开始游戏；若无房间按钮则点击单人游玩。若仍停留在活动主页且无开局/房间按钮请返回 abort，严禁点击右上角搜索奇域。"
-                    : $"进入奇域「{stageName}」：点击单人游玩或开始游戏按钮。若仍停留在活动主页且无开局按钮请返回 abort，严禁点击右上角搜索奇域。";
+                    ? $"进入奇域「{stageName}」：若看到「前往大厅」请先点前往大厅；若已在大厅/房间请优先点创建房间、准备或开始游戏；若无上述按钮则点单人游玩。若仍停留在活动主页且无开局/房间按钮请返回 abort，严禁点击右上角搜索奇域。"
+                    : $"进入奇域「{stageName}」：若看到「前往大厅」请先点前往大厅；否则点击单人游玩、准备或开始游戏。若仍停留在活动主页且无开局按钮请返回 abort，严禁点击右上角搜索奇域。";
                 var llmAction = await WonderlandVisionHelper.TryAskLlmVisionAsync(
                     _runtime, _config, goal, items, logger, ct).ConfigureAwait(false);
                 if (llmAction != null)
@@ -537,14 +557,9 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
         {
             ct.ThrowIfCancellationRequested();
 
-            // 若已经自动回到奇域面板，直接结束等待
-            if (IsWonderlandPanelOpen())
-            {
-                return;
-            }
-
             var items = WonderlandVisionHelper.CaptureOcrItems(_runtime);
-            if (WonderlandEventParser.IsActivityPage(items))
+            // 仅在经过 8s 进局缓冲后，确认真正回到活动页才提前结束（避免被局内右上角关闭图标误判秒退）
+            if (sw.Elapsed.TotalSeconds >= 8 && WonderlandEventParser.IsActivityPage(items))
             {
                 return;
             }
