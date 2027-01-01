@@ -181,6 +181,22 @@ public sealed class AutoWonderlandTests
     }
 
     [Fact]
+    public void IsActivityPage_RejectsCosmeticPageQiyiZhenshang_AndFiltersZhenshangJianwenCard()
+    {
+        var cosmeticItems = new List<WonderlandOcrItem>
+        {
+            new("绮衣珍赏·英飒", 0.55, 0.18),
+            new("查看奖励", 0.87, 0.29),
+            new("游玩2个不同的活动奇域", 0.62, 0.60),
+            new("0/2", 0.52, 0.64),
+            new("珍赏见闻", 0.25, 0.80)
+        };
+
+        Assert.False(WonderlandEventParser.IsActivityPage(cosmeticItems));
+        Assert.Empty(WonderlandEventParser.ParseActivityPage(cosmeticItems).VisibleCards);
+    }
+
+    [Fact]
     public void WonderlandMemoryStore_ProtectsCorruptFile_ClonesSnapshot_AndAutoBlocksAfterTwoFailures()
     {
         var corruptDir = Path.Combine(Path.GetTempPath(), $"bgi_wonderland_corrupt_{Guid.NewGuid():N}");

@@ -26,7 +26,8 @@ internal static class WonderlandVisionHelper
         "请根据当前截图和 OCR 摘要，返回下一步最安全的单个动作，严格只输出 JSON：" +
         "{\"action\":\"click|press_key|wait|done|abort\",\"x\":0.5,\"y\":0.5,\"key\":\"ESC\",\"reason\":\"简短中文原因\"}。" +
         "注意：x/y 为 [0,1] 归一化画面坐标；press_key 仅允许 ESC|SPACE|ENTER|F|E|Q|W|A|S|D。" +
-        "切勿点击充值、商城、举报、删除或好友私聊按钮。";
+        "切勿点击充值、商城、举报、删除、好友私聊按钮，也切勿点击右上角「搜索奇域」或搜索输入框（无法打字）。" +
+        "若当前页面根本没有进入奇域/创建房间/开始游戏按钮，请直接返回 {\"action\":\"abort\",\"reason\":\"无可用开局入口\"}。";
 
     /// <summary>
     /// 捕获当前游戏画面并执行 OCR，返回归一化坐标列表（所有图像与区域对象均在返回前释放）。

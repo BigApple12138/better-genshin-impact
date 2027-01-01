@@ -100,7 +100,8 @@ public static class WonderlandEventParser
     [
         "前往奇域专题", "奇域收藏", "搜索奇域", "查看奖励", "进行中", "已完成", "领取奖励",
         "UID", "暖冬欢趣", "完成以下", "活动奇域", "第一人称射击", "模拟经营", "休闲益智",
-        "情景观赏", "玩法剩余时间", "切换下一阶段", "最终奖励", "千星奇域", "返回提瓦特"
+        "情景观赏", "玩法剩余时间", "切换下一阶段", "最终奖励", "千星奇域", "返回提瓦特",
+        "珍赏见闻", "绮衣珍赏", "见闻", "换装", "装扮"
     ];
 
     private static readonly HashSet<string> IgnoredCategoryTags = new(StringComparer.OrdinalIgnoreCase)
@@ -213,7 +214,7 @@ public static class WonderlandEventParser
     }
 
     /// <summary>
-    /// 判断当前画面是否处于千星奇域活动页。
+    /// 判断当前画面是否处于千星奇域活动奇域挑战页（显式排除「绮衣珍赏」等换装页，要求有底栏专题/收藏或横向多张卡片）。
     /// </summary>
     public static bool IsActivityPage(IReadOnlyList<WonderlandOcrItem> items)
     {
@@ -222,19 +223,33 @@ public static class WonderlandEventParser
             return false;
         }
 
-        var markers = 0;
-        if (items.Any(i => i.Text.Contains("查看奖励", StringComparison.Ordinal))) markers++;
-        if (items.Any(i => i.Text.Contains("前往奇域专题", StringComparison.Ordinal))) markers++;
-        if (items.Any(i => i.Text.Contains("活动奇域", StringComparison.Ordinal))) markers++;
-        if (items.Any(i => i.Text.Contains("奇域收藏", StringComparison.Ordinal))) markers++;
-        if (markers >= 2)
+        var hasTopic = items.Any(i => i.Text.Contains("前往奇域专题", StringComparison.Ordinal));
+        var hasFavorites = items.Any(i => i.Text.Contains("奇域收藏", StringComparison.Ordinal));
+        var hasViewRewards = items.Any(i => i.Text.Contains("查看奖励", StringComparison.Ordinal));
+        var hasEventKeyword = items.Any(i => i.Text.Contains("活动奇域", StringComparison.Ordinal));
+        var isCosmeticPage = items.Any(i => i.Text.Contains("绮衣珍赏", StringComparison.Ordinal));
+
+        if (isCosmeticPage && !hasTopic && !hasFavorites)
         {
-            return true;
+            return false;
         }
 
         var parsed = ParseActivityPage(items);
         var hasAnyTask = parsed.DailyTarget.HasValue || parsed.RoomTarget.HasValue || parsed.DistinctTarget.HasValue;
-        return hasAnyTask && parsed.VisibleCards.Count > 0;
+
+        if ((hasTopic || hasFavorites) && (hasViewRewards || hasEventKeyword || hasAnyTask || parsed.VisibleCards.Count >= 2))
+        {
+            return true;
+        }
+
+        if (hasAnyTask && parsed.VisibleCards.Count >= 2)
+        {
+            var minX = parsed.VisibleCards.Min(c => c.CenterX);
+            var maxX = parsed.VisibleCards.Max(c => c.CenterX);
+            return maxX - minX >= 0.15;
+        }
+
+        return false;
     }
 
     /// <summary>

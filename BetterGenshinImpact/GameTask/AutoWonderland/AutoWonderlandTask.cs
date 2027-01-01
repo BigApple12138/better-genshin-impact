@@ -375,6 +375,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
         var triggeredStart = false;
         var awayFromLobbyFrames = 0;
         var noButtonStreak = 0;
+        (double X, double Y)? lastLlmClick = null;
         var deadline = DateTime.UtcNow.AddSeconds(40);
 
         while (DateTime.UtcNow < deadline)
@@ -464,8 +465,8 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
             {
                 onLlmCall();
                 var goal = tryRoom
-                    ? $"进入奇域「{stageName}」：优先点击创建房间或开始游戏；若无房间按钮则点击单人游玩。"
-                    : $"进入奇域「{stageName}」：点击单人游玩或开始游戏按钮。";
+                    ? $"进入奇域「{stageName}」：优先点击创建房间或开始游戏；若无房间按钮则点击单人游玩。若仍停留在活动主页且无开局/房间按钮请返回 abort，严禁点击右上角搜索奇域。"
+                    : $"进入奇域「{stageName}」：点击单人游玩或开始游戏按钮。若仍停留在活动主页且无开局按钮请返回 abort，严禁点击右上角搜索奇域。";
                 var llmAction = await WonderlandVisionHelper.TryAskLlmVisionAsync(
                     _runtime, _config, goal, items, logger, ct).ConfigureAwait(false);
                 if (llmAction != null)
@@ -473,6 +474,24 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                     if (string.Equals(llmAction.Action, "abort", StringComparison.OrdinalIgnoreCase))
                     {
                         return (false, false, true);
+                    }
+
+                    // 防止 LLM 在无效按钮或搜索框上原地重复点击消耗预算
+                    if (string.Equals(llmAction.Action, "click", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (lastLlmClick is { } prev)
+                        {
+                            var dx = llmAction.X - prev.X;
+                            var dy = llmAction.Y - prev.Y;
+                            if (Math.Sqrt(dx * dx + dy * dy) < 0.05)
+                            {
+                                logger.LogWarning("智能奇域挑战：LLM 在 ({X:0.00},{Y:0.00}) 重复点击无进展，提前中止「{Stage}」",
+                                    llmAction.X, llmAction.Y, stageName);
+                                return (false, false, false);
+                            }
+                        }
+
+                        lastLlmClick = (llmAction.X, llmAction.Y);
                     }
 
                     var executed = await ExecuteLlmActionAsync(llmAction, ct).ConfigureAwait(false);
