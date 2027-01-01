@@ -131,6 +131,12 @@ public sealed class AutoCrystalFlyTask : ISoloTask<AutoCrystalFlyParam, NoData>
                     targetCount);
             }
         }
+        else if (checkInventory && targetCount <= 0)
+        {
+            TaskControl.Logger.LogInformation(
+                "自动采晶蝶：已开启库存检查但目标晶核下限为 {Target}，将跳过背包检测并直接执行采集（如需库存充足时自动跳过，请将目标数量设为大于 0）",
+                targetCount);
+        }
 
         // 2. 智能发现与稳定性排序晶蝶路线（优先枫丹水下固定不惊飞路线）；
         //    读取完整候选池以便跳过切换失败/未解锁区域时自动向后回填其它大区路线；

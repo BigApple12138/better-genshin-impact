@@ -196,9 +196,15 @@ public static class AvatarSpecialAction
                     {
                         InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
                     }
-
-                    return true;
                 }
+
+                if (avatar.Ct is not { IsCancellationRequested: true })
+                {
+                    // 等待纳西妲收回相机进入正式冷却，避免 KeyUp 后立刻读到过渡帧空白或 0.x 误读；不占识别独占锁
+                    runtime.Sleep(350, avatar.Ct);
+                }
+
+                return true;
             }
             // 坎蒂丝长按 E：固定等待 3 秒（独占作用域互斥并发识别，接入取消令牌并确保释放按键）
             case "坎蒂丝":

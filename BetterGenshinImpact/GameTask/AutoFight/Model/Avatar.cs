@@ -650,16 +650,20 @@ public class Avatar
             }
         }
 
-        // 0.2 秒内循环检测（分类器优先、确认冷却后才 OCR），直到识别到 CD 或超时
+        // 特化长按动作（如纳西妲长按 E 扫屏）收镜后摇较长，放宽轮询窗口并过滤过短过渡帧误读
+        var pollWindowMs = handledBySpecial && hold ? 450 : 200;
+        var minValidCd = GetMinValidOcrCdAfterUseSkill(handledBySpecial, hold, CombatAvatar.SkillCd, CombatAvatar.SkillHoldCd);
+
+        // 轮询检测（分类器优先、确认冷却后才 OCR），直到识别到 CD 或超时
         var recordedCd = 0d;
-        var deadline = DateTime.UtcNow.AddMilliseconds(200);
+        var deadline = DateTime.UtcNow.AddMilliseconds(pollWindowMs);
         while (recordedCd <= 0 && DateTime.UtcNow < deadline)
         {
             _runtime.Sleep(35, Ct);
 
             using (var region = _runtime.CaptureToRectArea())
             {
-                var cd = AfterUseSkill(region);
+                var cd = AfterUseSkillWithMinCd(region, minValidCd);
                 recordedCd = ESkillCdTracker.Record(Name, cd);
             }
         }
@@ -669,17 +673,24 @@ public class Avatar
         {
             using (var region = _runtime.CaptureToRectArea())
             {
-                var cd = AfterUseSkill(region);
+                var cd = AfterUseSkillWithMinCd(region, minValidCd);
                 recordedCd = ESkillCdTracker.Record(Name, cd);
             }
         }
 
+        var usedFallback = false;
         if (recordedCd <= 0)
         {
-            recordedCd = ESkillCdTracker.ApplyFallback(Name);
+            recordedCd = ESkillCdTracker.ApplyFallback(Name, log: true, hold: hold);
+            if (recordedCd > 0)
+            {
+                // 同步写入当前 Avatar 实例的 OcrSkillCd，确保 AutoCombo 的 GetSkillCdStateFromRecord() 能识别为 Cooldown 而非 Unknown
+                OcrSkillCd = DateTime.UtcNow.AddSeconds(recordedCd);
+                usedFallback = true;
+            }
         }
 
-        if (recordedCd > 0)
+        if (recordedCd > 0 && !usedFallback)
         {
             Logger.LogInformation(hold ? "{Name} 长按元素战技，cd:{Cd} 秒" : "{Name} 点按元素战技，cd:{Cd} 秒", Name,
                 Math.Round(recordedCd, 2));
@@ -687,11 +698,46 @@ public class Avatar
     }
 
     /// <summary>
+    /// 校验 OCR 读取到的 E 技能剩余冷却秒数是否合理（上限取点按与长按冷却的较大值）。
+    /// </summary>
+    /// <param name="cd">OCR 识别到的冷却秒数。</param>
+    /// <param name="skillCd">点按冷却秒数。</param>
+    /// <param name="skillHoldCd">长按冷却秒数。</param>
+    internal static bool IsValidOcrSkillCd(double cd, double skillCd, double skillHoldCd)
+    {
+        var maxCd = Math.Max(skillCd, skillHoldCd);
+        return cd > 0 && maxCd > 0 && cd <= maxCd;
+    }
+
+    /// <summary>
+    /// 计算释放战技后允许采信的最小 OCR 冷却秒数：特化长按高冷却角色刚松手易读到 0.x 过渡噪声，过滤低于 1.5s 的误读。
+    /// </summary>
+    /// <param name="handledBySpecial">是否走了角色特化动作。</param>
+    /// <param name="hold">是否为长按释放。</param>
+    /// <param name="skillCd">点按冷却秒数。</param>
+    /// <param name="skillHoldCd">长按冷却秒数。</param>
+    internal static double GetMinValidOcrCdAfterUseSkill(bool handledBySpecial, bool hold, double skillCd, double skillHoldCd)
+    {
+        if (!handledBySpecial || !hold)
+        {
+            return 0;
+        }
+
+        var expectedCd = skillHoldCd > 0 ? skillHoldCd : skillCd;
+        return expectedCd >= 4.0 ? 1.5 : 0;
+    }
+
+    /// <summary>
     /// 使用完元素战技的回调,注意,不会在这里检测是不是需要跑七天神像 <br/>
     /// UseSkill 方法内会调用，如果没有使用UseSkill但是释放了技能之后记得调用一下这个方法
     /// </summary>
     /// <returns>当前技能CD</returns>
-    public double AfterUseSkill(ImageRegion? givenRegion = null)
+    public double AfterUseSkill(ImageRegion? givenRegion = null) => AfterUseSkillWithMinCd(givenRegion, 0);
+
+    /// <summary>
+    /// 携带最小可信 CD 下限的战技释放回调（用于过滤收镜过渡帧误读）。
+    /// </summary>
+    private double AfterUseSkillWithMinCd(ImageRegion? givenRegion, double minValidCd)
     {
         LastSkillTime = DateTime.UtcNow;
         if (ManualSkillCd > 0)
@@ -703,11 +749,11 @@ public class Avatar
         // 公开契约：0 表示未记录到 CD（就绪或未读到数字），供调用方重试/兜底
         if (givenRegion != null)
         {
-            return ReadSkillCdFromScreenshot(givenRegion).Cd ?? 0;
+            return ReadSkillCdFromScreenshot(givenRegion, minValidCd: minValidCd).Cd ?? 0;
         }
 
         using var region = _runtime.CaptureToRectArea();
-        return ReadSkillCdFromScreenshot(region).Cd ?? 0;
+        return ReadSkillCdFromScreenshot(region, minValidCd: minValidCd).Cd ?? 0;
     }
 
     /// <summary>
@@ -718,12 +764,12 @@ public class Avatar
     /// 未知（置信度不足/角色不匹配）时不 OCR，避免在不确定截图归属时误读并污染记录。
     /// 注意 Cooldown 状态下 OCR 可能读不到数字（<see cref="Cd"/> 为 <c>null</c>），调用方须以 State 为准。
     /// </summary>
-    private (SkillCdState State, double? Cd) ReadSkillCdFromScreenshot(ImageRegion imageRegion, bool onlyCode01Ready = true)
+    private (SkillCdState State, double? Cd) ReadSkillCdFromScreenshot(ImageRegion imageRegion, bool onlyCode01Ready = true, double minValidCd = 0)
     {
         // 未启用分类识别（默认）：不做状态分类，State 恒为 Unknown，仅 OCR 提取 CD 数
         if (!EnableESkillClassify)
         {
-            var ocrCd = ReadSkillCdByOcr(imageRegion);
+            var ocrCd = ReadSkillCdByOcr(imageRegion, minValidCd);
             if (ocrCd > 0)
             {
                 ESkillCdTracker.Record(Name, ocrCd.Value);
@@ -747,7 +793,7 @@ public class Avatar
         // Unknown（置信度不足/角色不匹配）时截图归属存疑，不 OCR 避免误读污染记录
         if (State == SkillCdState.Cooldown)
         {
-            var cd = ReadSkillCdByOcr(imageRegion);
+            var cd = ReadSkillCdByOcr(imageRegion, minValidCd);
             if (cd > 0)
             {
                 ESkillCdTracker.Record(Name, cd.Value);
@@ -764,17 +810,21 @@ public class Avatar
     /// 右下 267x132
     /// 77x77
     /// </summary>
+    /// <param name="imageRegion">当前帧截图区域。</param>
+    /// <param name="minValidCd">最小可信冷却秒数下限（默认 0，不额外过滤）。</param>
     /// <returns>识别到的剩余 CD 秒数；未读到数字时为 <c>null</c>（读到有效 CD 时会记入 <see cref="OcrSkillCd"/>）</returns>
-    private double? ReadSkillCdByOcr(ImageRegion imageRegion)
+    private double? ReadSkillCdByOcr(ImageRegion imageRegion, double minValidCd = 0)
     {
         using var eRa = imageRegion.DeriveCrop(AutoFightAssets.Get(imageRegion).ECooldownRect);
         using var eRaWhite = OpenCvCommonHelper.InRangeHsv(eRa.SrcMat, new Scalar(0, 0, 235), new Scalar(0, 25, 255));
         var text = OcrFactory.Paddle.OcrWithoutDetector(eRaWhite);
         var cd = StringUtils.TryParseDouble(text);
-        if (cd is > 0 && cd <= CombatAvatar.SkillCd)
+        if (cd is { } value
+            && IsValidOcrSkillCd(value, CombatAvatar.SkillCd, CombatAvatar.SkillHoldCd)
+            && value >= minValidCd)
         {
-            OcrSkillCd = DateTime.UtcNow.AddSeconds(cd);
-            return cd;
+            OcrSkillCd = DateTime.UtcNow.AddSeconds(value);
+            return value;
         }
 
         return null;

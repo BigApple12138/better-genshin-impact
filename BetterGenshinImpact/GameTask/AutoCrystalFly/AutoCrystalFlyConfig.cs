@@ -21,10 +21,10 @@ public partial class AutoCrystalFlyConfig : ObservableObject
     private int _targetCrystalCoreCount = 60;
 
     /// <summary>
-    /// 单次运行最多执行的晶蝶路线数。
+    /// 单次运行最多执行的晶蝶路线数（默认 8 条高密度/极速短线，实测约 2 分 20 秒）。
     /// </summary>
     [ObservableProperty]
-    private int _maxRoutesPerRun = 3;
+    private int _maxRoutesPerRun = 8;
 
     /// <summary>
     /// 可选指定采集队伍名（建议包含早柚或瑶瑶防惊飞）；留空且启用 LLM 选队时自动挑选。

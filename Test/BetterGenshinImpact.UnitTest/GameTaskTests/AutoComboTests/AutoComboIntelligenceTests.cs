@@ -1,7 +1,9 @@
 using System.Runtime.CompilerServices;
 using BetterGenshinImpact.GameTask.AutoCombo;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
+using BetterGenshinImpact.GameTask.AutoFight.Config;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
+using BetterGenshinImpact.GameTask.AutoFight.Script;
 using CsTrees.Blackboard;
 using CsTrees.Display;
 using Newtonsoft.Json.Linq;
@@ -113,6 +115,89 @@ public sealed class AutoComboIntelligenceTests
         Assert.Contains("低血量", ascii);
         Assert.Contains("八重EEE", ascii);
         Assert.Contains("补EEE", ascii);
+    }
+
+    [Fact]
+    public void AutoComboTreeCritic_DetectsOverGatedSequenceAndRespectsResetAndUndo()
+    {
+        var team = new[] { "白术", "夜兰", "纳西妲", "八重神子" };
+
+        var overGated = new List<AutoComboCacheStore.RecordedToolCall>
+        {
+            Call("Selector", new { name = "根" }),
+            Call("Sequence", new { name = "保命" }),
+            Call("IsLowHp", new { name = "低血" }),
+            Call("UseSkillIfReady", new { name = "白术E", avatarName = "白术", hold = false }),
+            Call("End", new { }),
+            Call("Sequence", new { name = "四技能死锁连招" }),
+            Call("IsSkillReady", new { name = "夜兰E", avatarName = "夜兰" }),
+            Call("IsBurstReady", new { name = "夜兰Q", avatarName = "夜兰" }),
+            Call("IsSkillReady", new { name = "纳西妲E", avatarName = "纳西妲" }),
+            Call("IsSkillReady", new { name = "八重E", avatarName = "八重神子" }),
+            Call("UseSkill", new { name = "夜兰E", avatarName = "夜兰", hold = false }),
+            Call("UseBurst", new { name = "夜兰Q", avatarName = "夜兰" }),
+            Call("UseSkill", new { name = "纳西妲E", avatarName = "纳西妲", hold = true }),
+            Call("UseSkillTimes", new { name = "八重EEE", avatarName = "八重神子", times = 3, hold = false }),
+            Call("End", new { }),
+            Call("End", new { })
+        };
+        Assert.Contains(AutoComboTreeCritic.Inspect(team, overGated), i => i.Contains("门槛过高的连招 Sequence") && i.Contains("4"));
+
+        // ResetTree 之前的旧序列 + Undo 撤销的第 4 个条件不应误报
+        var repaired = new List<AutoComboCacheStore.RecordedToolCall>
+        {
+            Call("Sequence", new { name = "旧四技能" }),
+            Call("IsSkillReady", new { name = "a", avatarName = "夜兰" }),
+            Call("IsSkillReady", new { name = "b", avatarName = "纳西妲" }),
+            Call("IsSkillReady", new { name = "c", avatarName = "八重神子" }),
+            Call("IsSkillReady", new { name = "d", avatarName = "白术" }),
+            Call("End", new { }),
+            Call("ResetTree", new { }),
+            Call("Selector", new { name = "根" }),
+            Call("Sequence", new { name = "保命" }),
+            Call("IsLowHp", new { name = "低血" }),
+            Call("UseSkillIfReady", new { name = "白术E", avatarName = "白术", hold = false }),
+            Call("End", new { }),
+            Call("Sequence", new { name = "三技能合理连招" }),
+            Call("IsSkillReady", new { name = "夜兰E", avatarName = "夜兰" }),
+            Call("IsBurstReady", new { name = "夜兰Q", avatarName = "夜兰" }),
+            Call("IsSkillReady", new { name = "纳西妲E", avatarName = "纳西妲" }),
+            Call("IsSkillReady", new { name = "误加第4个", avatarName = "八重神子" }),
+            Call("Undo", new { }),
+            Call("UseSkill", new { name = "夜兰E", avatarName = "夜兰", hold = false }),
+            Call("UseBurst", new { name = "夜兰Q", avatarName = "夜兰" }),
+            Call("UseSkill", new { name = "纳西妲E", avatarName = "纳西妲", hold = true }),
+            Call("End", new { }),
+            Call("UseSkillTimesIfReady", new { name = "八重EEE", avatarName = "八重神子", times = 3, hold = false }),
+            Call("End", new { })
+        };
+        Assert.Empty(AutoComboTreeCritic.Inspect(team, repaired));
+    }
+
+    [Fact]
+    public void Avatar_HoldSkillCdValidationAndMinFilter_HandleLongHoldCooldowns()
+    {
+        // 纳西妲点按 5s、长按 6s：允许 <= max(5, 6)
+        Assert.True(Avatar.IsValidOcrSkillCd(5.8, 5, 6));
+        Assert.True(Avatar.IsValidOcrSkillCd(6.0, 5, 6));
+        Assert.False(Avatar.IsValidOcrSkillCd(6.5, 5, 6));
+        Assert.False(Avatar.IsValidOcrSkillCd(0, 5, 6));
+        Assert.False(Avatar.IsValidOcrSkillCd(3.0, 0, 0));
+
+        // 特化长按高冷却角色过滤收镜 0.x 误读
+        Assert.Equal(1.5, Avatar.GetMinValidOcrCdAfterUseSkill(true, true, 5, 6));
+        Assert.Equal(0, Avatar.GetMinValidOcrCdAfterUseSkill(false, true, 5, 6));
+        Assert.Equal(0, Avatar.GetMinValidOcrCdAfterUseSkill(true, false, 5, 6));
+        Assert.Equal(0, Avatar.GetMinValidOcrCdAfterUseSkill(true, true, 3, 3.5));
+
+        // 兜底映射收录纳西妲，且在 CombatAvatarMap 可用时按 hold 区分 6s / 5s
+        Assert.True(ESkillCdTracker.CdFallbackMap.TryGetValue("纳西妲", out var fallback));
+        Assert.Equal(ESkillCdTracker.FallbackType.SetFull, fallback);
+        if (DefaultAutoFightConfig.CombatAvatarMap.ContainsKey("纳西妲"))
+        {
+            Assert.Equal(6, ESkillCdTracker.ApplyFallback("纳西妲", log: false, hold: true));
+            Assert.Equal(5, ESkillCdTracker.ApplyFallback("纳西妲", log: false, hold: false));
+        }
     }
 
     private static AutoComboCacheStore.RecordedToolCall Call(string name, object args) =>

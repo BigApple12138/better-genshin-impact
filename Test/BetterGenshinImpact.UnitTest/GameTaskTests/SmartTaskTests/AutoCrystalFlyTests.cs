@@ -87,25 +87,75 @@ public sealed class AutoCrystalFlyTests
     [Fact]
     public void ScoreRoute_PrefersUnderwaterFontaineCaveClassicOverNewRegions()
     {
+        var highDensity = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-枫丹-秋分山东东侧.json", true);
+        var highDensityRuins = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-枫丹-卡布狄斯堡遗迹上方.json", true);
+        var highDensityAaru = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-须弥-阿如村.json", true);
+        var highDensityGuyun = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-璃月-孤云阁.json", true);
         var underwater = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-枫丹-塔拉塔海谷屏.json", true);
-        var fontaine = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-枫丹-佩特莉可镇.json", true);
-        var sumeru = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-须弥-护世森.json", true);
+        var fastSingle = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-须弥-道成林.json", true);
+        var fontaine = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-枫丹-新枫丹科学院上方.json", true);
+        var sumeru = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-须弥-上风蚀地.json", true);
         var liyueCave = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-璃月-层岩巨渊.json", true);
+        var lowYield = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-枫丹-佩特莉可镇.json", true);
         var mondstadt = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-蒙德-晨曦酒庄旁.json", true);
-        var liyue = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-璃月-孤云阁.json", true);
         var inazuma = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-稻妻-平海砦.json", true);
         var natlan = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-纳塔-奥奇卡纳塔下方.json", true);
         var nodKrai = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-挪德卡莱-叮铃哐啷蛋卷工厂-01.json", true);
+        var longRoute = CrystalFlyRoutePlanner.ScoreRoute("晶蝶-稻妻-踏鞴砂-12个.json", true);
 
+        Assert.Equal(130, highDensity);
+        Assert.Equal(130, highDensityRuins);
+        Assert.Equal(130, highDensityAaru);
+        Assert.Equal(130, highDensityGuyun);
         Assert.Equal(120, underwater);
+        Assert.Equal(110, fastSingle);
         Assert.Equal(100, fontaine);
         Assert.Equal(40, sumeru);
         Assert.Equal(40, liyueCave);
+        Assert.Equal(30, lowYield);
         Assert.Equal(20, mondstadt);
-        Assert.Equal(20, liyue);
         Assert.Equal(20, inazuma);
         Assert.Equal(0, natlan);
         Assert.Equal(0, nodKrai);
+        Assert.Equal(-20, longRoute);
+        Assert.Equal(0, CrystalFlyRoutePlanner.ScoreRoute("晶蝶-枫丹-秋分山东东侧.json", false));
+    }
+
+    [Fact]
+    public void ScoreRoute_PenalizesRealLongJsonByPointCountOrWalkDistance()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"bgi_crystalfly_len_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var shortFile = Path.Combine(tempDir, "晶蝶-枫丹-测试短线.json");
+            File.WriteAllText(shortFile, """
+                {
+                  "positions": [
+                    { "type": "teleport", "x": 0, "y": 0 },
+                    { "type": "path", "x": 30, "y": 40 }
+                  ]
+                }
+                """);
+
+            var longWalkFile = Path.Combine(tempDir, "晶蝶-枫丹-测试长步行.json");
+            File.WriteAllText(longWalkFile, """
+                {
+                  "positions": [
+                    { "type": "teleport", "x": 0, "y": 0 },
+                    { "type": "path", "x": 200, "y": 0 },
+                    { "type": "path", "x": 200, "y": 100 }
+                  ]
+                }
+                """);
+
+            Assert.Equal(100, CrystalFlyRoutePlanner.ScoreRoute(shortFile, true));
+            Assert.Equal(70, CrystalFlyRoutePlanner.ScoreRoute(longWalkFile, true));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
     }
 
     [Theory]

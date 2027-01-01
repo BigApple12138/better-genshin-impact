@@ -39,6 +39,7 @@ public static class ESkillCdTracker
         ["玛薇卡"] = FallbackType.MinRemaining,
         ["法尔伽"] = FallbackType.MinRemaining,
         ["安娜丝塔夏"] = FallbackType.SetFull,
+        ["纳西妲"] = FallbackType.SetFull,
     };
 
     /// <summary>角色名 → E 技能就绪的时间戳（UTC）</summary>
@@ -177,20 +178,26 @@ public static class ESkillCdTracker
     /// 根据 <see cref="CdFallbackMap"/> 兜底设置 CD。
     /// 返回实际记录的 CD 值，无兜底或兜底失败时返回 0。
     /// </summary>
-    internal static double ApplyFallback(string characterName, bool log = true)
+    /// <param name="characterName">角色名。</param>
+    /// <param name="log">是否输出兜底日志。</param>
+    /// <param name="hold">是否为长按战技（优先取 <c>SkillHoldCd</c>）。</param>
+    internal static double ApplyFallback(string characterName, bool log = true, bool hold = false)
     {
         if (!CdFallbackMap.TryGetValue(characterName, out var fallbackType)) return 0;
 
         if (!DefaultAutoFightConfig.CombatAvatarMap.TryGetValue(characterName, out var cfg)) return 0;
 
-        var cfgCd = cfg.SkillCd > 0 ? cfg.SkillCd : cfg.SkillHoldCd;
+        var cfgCd = hold && cfg.SkillHoldCd > 0
+            ? cfg.SkillHoldCd
+            : (cfg.SkillCd > 0 ? cfg.SkillCd : cfg.SkillHoldCd);
         if (cfgCd <= 0) return 0;
 
+        var actionLabel = hold ? "长按元素战技" : "点按元素战技";
         if (fallbackType == FallbackType.SetFull)
         {
             Record(characterName, cfgCd);
             if (log)
-                Logger.LogInformation("{Name} 点按元素战技，cd:{Cd}秒（兜底设置）", characterName, Math.Round(cfgCd, 2));
+                Logger.LogInformation("{Name} {Action}，cd:{Cd}秒（兜底设置）", characterName, actionLabel, Math.Round(cfgCd, 2));
             return cfgCd;
         }
         else if (fallbackType == FallbackType.MinRemaining)
@@ -199,7 +206,7 @@ public static class ESkillCdTracker
             var actual = remaining > 0 ? Math.Min(remaining, cfgCd) : cfgCd;
             EReadyAt[characterName] = DateTime.UtcNow.AddSeconds(actual);
             if (log)
-                Logger.LogInformation("{Name} 点按元素战技，cd:{Cd}秒（兜底设置）", characterName, Math.Round(actual, 2));
+                Logger.LogInformation("{Name} {Action}，cd:{Cd}秒（兜底设置）", characterName, actionLabel, Math.Round(actual, 2));
             return actual;
         }
 

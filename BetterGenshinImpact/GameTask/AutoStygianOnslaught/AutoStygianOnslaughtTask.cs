@@ -1246,7 +1246,7 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
                     Logger.LogWarning("自动连招战斗任务失败：{Msg}", result.Message);
                 }
             }
-            catch (OperationCanceledException)
+            catch (Exception e) when (e is OperationCanceledException or NormalEndException)
             {
                 // 对局结束取消战斗，正常流程
             }

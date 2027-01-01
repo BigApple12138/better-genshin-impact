@@ -4,6 +4,7 @@ using BetterGenshinImpact.Core.Recognition.ONNX;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoFight.Script;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
 using Microsoft.Extensions.Logging;
@@ -712,6 +713,14 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
                 {
                     result = await AutoFightSeek.SeekAndFightAsync(runtime, Logger, detectDelayTime, delayTime, ct,
                         rotaryFactor: finishDetectConfig.RotaryFactor);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (NormalEndException)
+                {
+                    throw;
                 }
                 catch (Exception ex)
                 {

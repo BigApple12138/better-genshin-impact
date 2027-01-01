@@ -117,7 +117,90 @@ internal static class AutoComboTreeCritic
             issues.Add("队内存在治疗/护盾生存位，请在外层 `Selector` 最顶部增加以 `IsLowHp` 为首节点的低血量保命 `Sequence`。");
         }
 
+        // 8. 严禁单个连招 Sequence 前置 4 个及以上 IsSkillReady / IsBurstReady 条件（实战几乎无法同时满足）
+        foreach (var count in FindOverGatedSequenceCounts(mainCalls))
+        {
+            issues.Add($"存在门槛过高的连招 Sequence（要求 {count} 个技能同时就绪），实战中几乎无法触发：请拆分为 2~3 个技能的短连招，或将其拆入单放 Use*IfReady 分支。");
+        }
+
         return issues;
+    }
+
+    /// <summary>
+    /// 统计最后一个有效 <c>ResetTree</c> 之后、未被 <c>Undo</c> 撤销的作用域内，前置 <c>IsSkillReady/IsBurstReady</c> 达到 4 个及以上的 Sequence 条件数量。
+    /// </summary>
+    private static List<int> FindOverGatedSequenceCounts(IReadOnlyList<AutoComboCacheStore.RecordedToolCall> calls)
+    {
+        // 只保留最后一次 ResetTree 之后的调用，并丢弃被 Undo 撤销的最近一次非 End/结构操作
+        var startIndex = 0;
+        for (var i = 0; i < calls.Count; i++)
+        {
+            if (string.Equals(calls[i].Name, "ResetTree", StringComparison.OrdinalIgnoreCase))
+            {
+                startIndex = i + 1;
+            }
+        }
+
+        var effectiveCalls = new List<AutoComboCacheStore.RecordedToolCall>();
+        for (var i = startIndex; i < calls.Count; i++)
+        {
+            var call = calls[i];
+            if (string.Equals(call.Name, "Undo", StringComparison.OrdinalIgnoreCase))
+            {
+                if (effectiveCalls.Count > 0)
+                {
+                    effectiveCalls.RemoveAt(effectiveCalls.Count - 1);
+                }
+                continue;
+            }
+
+            effectiveCalls.Add(call);
+        }
+
+        var results = new List<int>();
+        var scopeStack = new Stack<(bool IsSequence, int GateCount)>();
+        foreach (var call in effectiveCalls)
+        {
+            if (string.Equals(call.Name, "Sequence", StringComparison.OrdinalIgnoreCase))
+            {
+                scopeStack.Push((true, 0));
+            }
+            else if (string.Equals(call.Name, "Selector", StringComparison.OrdinalIgnoreCase))
+            {
+                scopeStack.Push((false, 0));
+            }
+            else if (string.Equals(call.Name, "End", StringComparison.OrdinalIgnoreCase))
+            {
+                if (scopeStack.Count > 0)
+                {
+                    var closed = scopeStack.Pop();
+                    if (closed.IsSequence && closed.GateCount >= 4)
+                    {
+                        results.Add(closed.GateCount);
+                    }
+                }
+            }
+            else if (string.Equals(call.Name, "IsSkillReady", StringComparison.OrdinalIgnoreCase)
+                     || string.Equals(call.Name, "IsBurstReady", StringComparison.OrdinalIgnoreCase))
+            {
+                if (scopeStack.Count > 0)
+                {
+                    var top = scopeStack.Pop();
+                    scopeStack.Push(top.IsSequence ? (true, top.GateCount + 1) : top);
+                }
+            }
+        }
+
+        while (scopeStack.Count > 0)
+        {
+            var remaining = scopeStack.Pop();
+            if (remaining.IsSequence && remaining.GateCount >= 4)
+            {
+                results.Add(remaining.GateCount);
+            }
+        }
+
+        return results;
     }
 
     /// <summary>

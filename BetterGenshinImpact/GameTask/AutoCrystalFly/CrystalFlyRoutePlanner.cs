@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using BetterGenshinImpact.Core.Config;
+using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.GameTask.AutoCrystalFly;
 
@@ -30,11 +31,43 @@ public static class CrystalFlyRoutePlanner
         Global.Absolute(Path.Combine("User", "AutoPathing"));
 
     /// <summary>
-    /// 明确水下不惊飞晶蝶路线关键词（最高优先级 120 分，优先于枫丹陆地路线）。
+    /// 实测 15～25 秒稳定采集 2～3 只晶蝶的高密度极速短线关键词（最高优先级 130 分）。
+    /// </summary>
+    private static readonly string[] HighDensityShortKeywords =
+    [
+        "秋分山东东侧", "卡布狄斯堡遗迹上方", "阿如村", "孤云阁"
+    ];
+
+    /// <summary>
+    /// 明确水下不惊飞晶蝶路线关键词（次高优先级 120 分，优先于一般极速单只与枫丹陆地路线）。
     /// </summary>
     private static readonly string[] StrictUnderwaterKeywords =
     [
         "水下", "海底", "水底", "塔拉塔"
+    ];
+
+    /// <summary>
+    /// 实测 10～16 秒极速稳收 1 只晶蝶的超短线关键词（110 分）。
+    /// </summary>
+    private static readonly string[] FastSingleRouteKeywords =
+    [
+        "新枫丹科学院左上方", "道成林", "护世森", "秋分山东侧", "新枫丹科学院左侧"
+    ];
+
+    /// <summary>
+    /// 实测稀疏或易惊飞空跑的低收益路线关键词（30 分，优先于经典大区但低于一般枫丹与须弥路线）。
+    /// </summary>
+    private static readonly string[] LowYieldRouteKeywords =
+    [
+        "佩特莉可镇"
+    ];
+
+    /// <summary>
+    /// 单条耗时极长、易挤占日常短线补采名额的超长路线关键词（扣 40 分）。
+    /// </summary>
+    private static readonly string[] LongRouteKeywords =
+    [
+        "踏鞴砂"
     ];
 
     /// <summary>
@@ -140,10 +173,12 @@ public static class CrystalFlyRoutePlanner
     }
 
     /// <summary>
-    /// 为候选路线计算稳定性优先级分数（明确水下 120 &gt; 枫丹区域 100 &gt; 洞穴/须弥 40 &gt; 经典大区 20 &gt; 其余/新区域 0）。
+    /// 为候选路线计算稳定性与效率综合优先级分数：
+    /// 高密度短线 130 &gt; 明确水下 120 &gt; 极速单只 110 &gt; 枫丹常规 100 &gt; 洞穴/须弥 40 &gt; 低收益 30 &gt; 经典大区 20 &gt; 新区域 0；
+    /// 超长路线按关键词扣 40 分，或按本地 JSON 点数（&gt;15）/步行总距（&gt;250m）扣 30 分。
     /// </summary>
     /// <param name="filePath">路线完整路径。</param>
-    /// <param name="preferUnderwater">是否开启水下路线优先。</param>
+    /// <param name="preferUnderwater">是否开启水下及高效率路线优先排序。</param>
     /// <returns>优先级分数。</returns>
     public static int ScoreRoute(string filePath, bool preferUnderwater)
     {
@@ -152,27 +187,104 @@ public static class CrystalFlyRoutePlanner
             return 0;
         }
 
-        if (StrictUnderwaterKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
+        int baseScore;
+        if (HighDensityShortKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
         {
-            return 120;
+            baseScore = 130;
+        }
+        else if (StrictUnderwaterKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
+        {
+            baseScore = 120;
+        }
+        else if (FastSingleRouteKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
+        {
+            baseScore = 110;
+        }
+        else if (LowYieldRouteKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
+        {
+            // 必须在 FontaineKeywords 之前判断，避免「枫丹-佩特莉可镇」按大区拿到 100 分
+            baseScore = 30;
+        }
+        else if (FontaineKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
+        {
+            baseScore = 100;
+        }
+        else if (CaveKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
+        {
+            baseScore = 40;
+        }
+        else if (ClassicLandKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
+        {
+            baseScore = 20;
+        }
+        else
+        {
+            baseScore = 0;
         }
 
-        if (FontaineKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
+        if (LongRouteKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
         {
-            return 100;
+            return baseScore - 40;
         }
 
-        if (CaveKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
+        return baseScore - EstimateLongRoutePenalty(filePath);
+    }
+
+    /// <summary>
+    /// 解析本地真实存在的路线 JSON，对点数 &gt; 15 或非传送累计步行距离 &gt; 250m 的超长路线扣 30 分。
+    /// </summary>
+    private static int EstimateLongRoutePenalty(string filePath)
+    {
+        if (!File.Exists(filePath))
         {
-            return 40;
+            return 0;
         }
 
-        if (ClassicLandKeywords.Any(k => filePath.Contains(k, StringComparison.OrdinalIgnoreCase)))
+        try
         {
-            return 20;
-        }
+            var root = JObject.Parse(File.ReadAllText(filePath));
+            if (root["positions"] is not JArray positions || positions.Count == 0)
+            {
+                return 0;
+            }
 
-        return 0;
+            if (positions.Count > 15)
+            {
+                return 30;
+            }
+
+            var walkDistance = 0d;
+            for (var i = 1; i < positions.Count; i++)
+            {
+                if (positions[i] is not JObject curr || positions[i - 1] is not JObject prev)
+                {
+                    continue;
+                }
+
+                var moveType = curr["type"]?.ToString();
+                if (string.Equals(moveType, "teleport", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (prev["x"]?.Value<double>() is { } x0
+                    && prev["y"]?.Value<double>() is { } y0
+                    && curr["x"]?.Value<double>() is { } x1
+                    && curr["y"]?.Value<double>() is { } y1)
+                {
+                    var dx = x1 - x0;
+                    var dy = y1 - y0;
+                    walkDistance += Math.Sqrt(dx * dx + dy * dy);
+                }
+            }
+
+            return walkDistance > 250 ? 30 : 0;
+        }
+        catch (Exception)
+        {
+            // 文件不可读或结构异常时忽略长度惩罚，保持基础优先级可用
+            return 0;
+        }
     }
 
     /// <summary>
