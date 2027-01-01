@@ -116,7 +116,6 @@ public class SmartTavernChallengeTask : ISoloTask<NoParam, NoData>
             .ToList();
         var allowedTools = allowedToolsList.ToHashSet(StringComparer.Ordinal);
         var skillSession = new SmartSkillSession();
-        var finalSummary = "智能酒馆挑战已结束。";
 
         // 独立日志目录 log/SmartTavern，避免与智能每日委托日志混写
         SmartRunLogger? runLogger = null;
@@ -237,7 +236,6 @@ public class SmartTavernChallengeTask : ISoloTask<NoParam, NoData>
             var summaryWithLog = runLogger == null
                 ? loopResult.Summary
                 : $"{loopResult.Summary}（日志：{runLogger.RunDirectory}）";
-            finalSummary = summaryWithLog;
             TaskControl.Logger.LogInformation("智能酒馆挑战结束：{Summary}", summaryWithLog);
 
             return MapLoopResult(loopResult, summaryWithLog);

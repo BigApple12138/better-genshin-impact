@@ -175,24 +175,20 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
         var smart = allConfig.SmartTaskConfig;
         LlmConnection? FromSmart()
         {
-            var hasSmart = !string.IsNullOrWhiteSpace(smart.Endpoint)
-                           || !string.IsNullOrWhiteSpace(smart.ApiKey)
-                           || !string.IsNullOrWhiteSpace(smart.ModelName);
-            if (!hasSmart)
+            var api = ParseLlmApi(smart.Provider);
+            // 仅当旧配置本身具备独立端点（或 Anthropic 显式填了密钥可走官方端点）时才视为独立连接，
+            // 避免只填了旧 ModelName 覆盖值时截断回退到统一 LlmConfig。
+            var hasIndependentEndpoint = !string.IsNullOrWhiteSpace(smart.Endpoint)
+                                         || (api == LlmApi.Anthropic && !string.IsNullOrWhiteSpace(smart.ApiKey));
+            if (!hasIndependentEndpoint)
             {
                 return null;
             }
 
-            var api = ParseLlmApi(smart.Provider);
             var endpoint = !string.IsNullOrWhiteSpace(smart.Endpoint)
                 ? smart.Endpoint.Trim()
-                : (api == LlmApi.Anthropic ? LlmEndpoint.AnthropicDefaultBaseUrl : string.Empty);
+                : LlmEndpoint.AnthropicDefaultBaseUrl;
             var model = !string.IsNullOrWhiteSpace(modelNameOverride) ? modelNameOverride.Trim() : (smart.ModelName?.Trim() ?? string.Empty);
-            if (string.IsNullOrWhiteSpace(endpoint) && string.IsNullOrWhiteSpace(model))
-            {
-                return null;
-            }
-
             return new LlmConnection(api, endpoint, smart.ApiKey ?? string.Empty, model);
         }
 
@@ -205,8 +201,11 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
             }
 
             var conn = selected.Connect();
-            return !string.IsNullOrWhiteSpace(modelNameOverride)
-                ? conn with { Model = modelNameOverride.Trim() }
+            var overrideModel = !string.IsNullOrWhiteSpace(modelNameOverride)
+                ? modelNameOverride.Trim()
+                : (preferSmartConfig && !string.IsNullOrWhiteSpace(smart.ModelName) ? smart.ModelName.Trim() : null);
+            return overrideModel != null
+                ? conn with { Model = overrideModel }
                 : conn;
         }
 
@@ -329,9 +328,9 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
 
             var mainCalls = AutoComboCacheStore.ExtractExecutedCalls(response);
 
-            // 自动质检 + 最多 1 轮自动修正：按角色硬性机制规则检查生成树，发现缺陷时用全新 builder 重建一轮
+            // 自动质检 + 最多 1 轮自动修正（发鱼站提示词由网关接管，跳过本地修复重建）
             var criticIssues = AutoComboTreeCritic.Inspect(avatarNames, mainCalls);
-            if (criticIssues.Count > 0)
+            if (connection.Api != LlmApi.FishRelief && criticIssues.Count > 0)
             {
                 logger.LogWarning("自动连招质检发现 {Count} 项角色机制缺陷，开始执行单轮自动修正：{Issues}",
                     criticIssues.Count, string.Join("；", criticIssues));

@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.IO;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Llm;
 using BetterGenshinImpact.GameTask.AutoCombo;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
 using BetterGenshinImpact.GameTask.AutoFight;
@@ -51,6 +52,41 @@ public sealed class SmartAgentPlatformTests
         // 3. 关闭双模型路由时统一回退强模型
         config.SmartTaskConfig.EnableDualModelRouting = false;
         Assert.Equal("claude-opus-4", SmartLlmClient.ResolveModelName(config, SmartModelTier.FastExecutor));
+    }
+
+    [Fact]
+    public void SmartLlmClient_FastVisionModelOnDifferentProvider_RoutesToFastProviderEndpoint()
+    {
+        var config = new AllConfig();
+        config.LlmConfig.Providers.Add(new LlmProvider
+        {
+            Id = "planner_provider",
+            Name = "主规划供应商",
+            Api = LlmApi.OpenAi,
+            Endpoint = "http://127.0.0.1:11434/v1",
+            Models = [new LlmModel { Name = "planner-model" }]
+        });
+        config.LlmConfig.Providers.Add(new LlmProvider
+        {
+            Id = "fast_provider",
+            Name = "快视觉供应商",
+            Api = LlmApi.Anthropic,
+            Endpoint = "http://127.0.0.1:11435",
+            Models = [new LlmModel { Name = "fast-model" }]
+        });
+        config.SmartTaskConfig.SelectedModel = new LlmModelReference("planner_provider", "planner-model");
+        config.SmartTaskConfig.FastVisionModel = new LlmModelReference("fast_provider", "fast-model");
+        config.SmartTaskConfig.EnableDualModelRouting = true;
+
+        var plannerConn = SmartLlmClient.ResolveConnectionForTest(config, SmartLlmClient.ResolveModelName(config, SmartModelTier.Planner));
+        Assert.Equal(LlmApi.OpenAi, plannerConn.Api);
+        Assert.Equal("http://127.0.0.1:11434/v1", plannerConn.Endpoint);
+        Assert.Equal("planner-model", plannerConn.Model);
+
+        var fastConn = SmartLlmClient.ResolveConnectionForTest(config, SmartLlmClient.ResolveModelName(config, SmartModelTier.FastExecutor));
+        Assert.Equal(LlmApi.Anthropic, fastConn.Api);
+        Assert.Equal("http://127.0.0.1:11435", fastConn.Endpoint);
+        Assert.Equal("fast-model", fastConn.Model);
     }
 
     [Fact]

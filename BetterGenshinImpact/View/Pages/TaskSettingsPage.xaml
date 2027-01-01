@@ -4250,7 +4250,7 @@
                     <ui:TextBlock Grid.Row="1"
                                   Grid.Column="0"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                  Text="{i18n:T 读取冒险之证委托页，由 LLM 稀疏决策自动完成今日 4 条每日委托；服务商、地址与密钥复用下方“自动连招”卡片中的 LLM 配置}"
+                                  Text="{i18n:T 读取冒险之证委托页，由 LLM 稀疏决策自动完成今日 4 条每日委托；模型与 AI 助手 / 自动连招共用统一模型管理}"
                                   TextWrapping="Wrap" />
                     <controls:SoloTaskButton Grid.Row="0"
                                              Grid.RowSpan="2"
@@ -4305,7 +4305,7 @@
                     <ui:TextBlock Grid.Row="1"
                                   Grid.Column="0"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                  Text="{i18n:T 留空则使用“自动连招”卡片里配置的模型}"
+                                  Text="{i18n:T 可选手动覆盖模型名；留空则直接使用上方所选统一模型或自动连招模型}"
                                   TextWrapping="Wrap" />
                     <ui:TextBox Grid.Row="0"
                                 Grid.RowSpan="2"

@@ -60,6 +60,32 @@ public sealed class AutoComboEffectiveConfigTests
     }
 
     /// <summary>
+    /// 只填写旧 SmartTaskConfig.ModelName 而未填写 Endpoint 时，不得截断回退到统一 LlmConfig，
+    /// 应复用统一 LlmConfig 的供应商地址并应用 ModelName 覆盖。
+    /// </summary>
+    [Fact]
+    public void TryResolveConnection_WhenSmartConfigOnlySetsModelName_FallsBackToLlmConfigEndpointAndOverridesModel()
+    {
+        var config = new AllConfig();
+        config.LlmConfig.Providers.Add(new LlmProvider
+        {
+            Id = "local_p",
+            Name = "本机兼容服务",
+            Api = LlmApi.OpenAi,
+            Endpoint = "http://127.0.0.1:11434/v1",
+            Models = [new LlmModel { Name = "default-model" }]
+        });
+        config.AutoComboBuildConfig.SelectedModel = new LlmModelReference("local_p", "default-model");
+        config.SmartTaskConfig.ModelName = "override-model";
+
+        var resolved = AutoComboBuildTask.TryResolveConnection(config, allowsFishRelief: false, preferSmartConfig: true);
+        Assert.NotNull(resolved);
+        Assert.Equal(LlmApi.OpenAi, resolved!.Api);
+        Assert.Equal("http://127.0.0.1:11434/v1", resolved.Endpoint);
+        Assert.Equal("override-model", resolved.Model);
+    }
+
+    /// <summary>
     /// 验证八重神子 EEE / Q 后接 EEE 与钟离长按 E 等关键技能特性已写入角色档案与建树提示词。
     /// </summary>
     [Fact]

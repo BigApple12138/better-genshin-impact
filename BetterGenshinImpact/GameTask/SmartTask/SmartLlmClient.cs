@@ -246,8 +246,14 @@ public static class SmartLlmClient
     }
 
     /// <summary>
-    /// 解析统一 LLM 连接：优先使用 <see cref="SmartTaskConfig.SelectedModel"/>，
-    /// 其次向下兼容旧的 <see cref="AllConfig.SmartTaskConfig"/> 字段，最后回退至自动连招所选统一模型。
+    /// 供单元测试校验连接与跨供应商路由解析结果（不发起网络请求）。
+    /// </summary>
+    internal static LlmConnection ResolveConnectionForTest(AllConfig config, string? modelNameOverride = null)
+        => ResolveConnection(config, modelNameOverride);
+
+    /// <summary>
+    /// 解析统一 LLM 连接：跨供应商快模型命中 <see cref="SmartTaskConfig.FastVisionModel"/> 时直走快模型供应商，
+    /// 其次使用 <see cref="SmartTaskConfig.SelectedModel"/>，再兼容旧的 <see cref="AllConfig.SmartTaskConfig"/> 字段，最后回退至自动连招所选统一模型。
     /// </summary>
     private static LlmConnection ResolveConnection(AllConfig config, string? modelNameOverride)
     {
@@ -255,7 +261,18 @@ public static class SmartLlmClient
         var modelName = ResolveModelName(config, SmartModelTier.Planner, modelNameOverride);
 
         LlmConnection? connection = null;
-        if (smart.SelectedModel != null)
+        if (smart.EnableDualModelRouting && smart.FastVisionModel != null && !string.IsNullOrWhiteSpace(modelNameOverride))
+        {
+            var fastUnified = config.LlmConfig.Find(smart.FastVisionModel, allowsFishRelief: false);
+            if (fastUnified != null
+                && fastUnified.Reference == smart.FastVisionModel
+                && string.Equals(fastUnified.Model.Name, modelNameOverride.Trim(), StringComparison.Ordinal))
+            {
+                connection = fastUnified.Connect();
+            }
+        }
+
+        if (connection == null && smart.SelectedModel != null)
         {
             var unified = config.LlmConfig.Find(smart.SelectedModel, allowsFishRelief: false);
             if (unified != null && unified.Reference == smart.SelectedModel)

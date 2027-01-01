@@ -142,7 +142,6 @@ public sealed class SmartAgentRuntime
         var stepsWithoutProgress = 0;
         var stepsSinceLastPlanner = 0;
         var lastToolFailed = false;
-        var justResumedFromHuman = false;
         string? currentPlan = null;
         string? pendingHint = null;
         SmartToolResult? lastResult = null;
@@ -163,7 +162,7 @@ public sealed class SmartAgentRuntime
                     steps,
                     lastToolFailed,
                     !string.IsNullOrEmpty(pendingHint),
-                    justResumedFromHuman,
+                    false,
                     stepsSinceLastPlanner);
                 var tier = SmartModelRoutingPolicy.SelectTier(_profile.EnableDualModelRouting, routingCtx);
                 if (tier == SmartModelTier.Planner)
@@ -178,7 +177,6 @@ public sealed class SmartAgentRuntime
 
                 var prompt = BuildStepPrompt(steps, maxSteps, Elapsed(), currentPlan, lastResult, pendingHint, tier);
                 pendingHint = null;
-                justResumedFromHuman = false;
 
                 llmCalls++;
                 var (decision, rawReply, error) = await decide(steps, prompt, tier, ct).ConfigureAwait(false);
@@ -261,14 +259,7 @@ public sealed class SmartAgentRuntime
                     lastResult = result;
                     lastToolFailed = !result.Success;
 
-                    if (string.Equals(result.Code, "resumed_by_human", StringComparison.Ordinal)
-                        || string.Equals(result.Code, "skipped_by_human", StringComparison.Ordinal))
-                    {
-                        justResumedFromHuman = true;
-                        stepsWithoutProgress = 0;
-                        guard.Reset();
-                    }
-                    else if (CountsAsProgress(decision.Tool, result))
+                    if (CountsAsProgress(decision.Tool, result))
                     {
                         stepsWithoutProgress = 0;
                         // 仅对导航赶路（walk_toward_objective）的 progressed 重置重复拦截，避免削弱战斗/其他工具的死循环保护

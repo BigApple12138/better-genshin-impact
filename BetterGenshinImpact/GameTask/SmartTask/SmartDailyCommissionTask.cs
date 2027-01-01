@@ -148,7 +148,6 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
         IDisposable? autoPickLease = null;
         IDisposable? autoEatLease = null;
         SmartRunLogger? runLogger = null;
-        var finalSummary = "智能每日委托已结束。";
         var stepsSinceLastPlanner = 0;
         var lastObservedDoneCount = 0;
         var lastDecisionTier = SmartModelTier.Planner;
@@ -209,9 +208,9 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
             }
             catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
             {
-                finalSummary = $"LLM 配置不可用：{e.Message}";
+                var errMsg = $"LLM 配置不可用：{e.Message}";
                 TaskControl.Logger.LogWarning(e, "智能每日委托：初始化 LLM 长会话失败");
-                return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, finalSummary);
+                return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, errMsg);
             }
             using var sessionScope = llmSession;
             // 观察回调：按请求中的已运行时间反推开始时刻，供 GameObserver 换算耗时；再用请求耗时覆盖保证与循环一致
@@ -465,7 +464,6 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
                         TaskControl.Logger,
                         token).ConfigureAwait(false);
                 }).ConfigureAwait(false);
-            finalSummary = result.Message;
             TaskControl.Logger.LogInformation("智能每日委托结束：{Message}", result.Message);
 
             // 4. 映射循环结果并推送多渠道结束通知：消息已包含完成数、步数、LLM 次数与日志目录
@@ -483,12 +481,10 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
         }
         catch (OperationCanceledException)
         {
-            finalSummary = "智能每日委托已取消。";
             throw;
         }
         catch (NormalEndException)
         {
-            finalSummary = "运行环境已停止。";
             throw;
         }
         finally

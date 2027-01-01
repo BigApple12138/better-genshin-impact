@@ -119,7 +119,6 @@ public class SmartWeeklyGuestTask : ISoloTask<NoParam, NoData>
             .ToList();
         var allowedTools = allowedToolsList.ToHashSet(StringComparer.Ordinal);
         var skillSession = new SmartSkillSession();
-        var finalSummary = "智能七日历练已结束。";
 
         // 独立日志目录 log/SmartWeeklyGuest
         SmartRunLogger? runLogger = null;
@@ -243,7 +242,6 @@ public class SmartWeeklyGuestTask : ISoloTask<NoParam, NoData>
             var summaryWithLog = runLogger == null
                 ? loopResult.Summary
                 : $"{loopResult.Summary}（日志：{runLogger.RunDirectory}）";
-            finalSummary = summaryWithLog;
             TaskControl.Logger.LogInformation("智能七日历练结束：{Summary}", summaryWithLog);
 
             return SmartTavernChallengeTask.MapLoopResult(loopResult, summaryWithLog);
