@@ -411,6 +411,42 @@ public static class WonderlandEventParser
     }
 
     /// <summary>
+    /// 按位置查找「领取」类按钮（仅精确匹配，排除「已领取」「进行中」）。taskAreaOnly=true 时仅找活动页右侧任务行的领取按钮。
+    /// </summary>
+    public static WonderlandOcrItem? FindClaimButton(IReadOnlyList<WonderlandOcrItem> items, bool taskAreaOnly)
+    {
+        if (items == null || items.Count == 0)
+        {
+            return null;
+        }
+
+        string[] exact = ["领取", "可领取", "一键领取", "全部领取", "领取奖励"];
+        return items
+            .Where(i => !taskAreaOnly || (i.CenterX >= 0.70 && i.CenterY >= 0.30 && i.CenterY <= 0.80))
+            .Where(i => exact.Contains(i.Text.Replace(" ", string.Empty), StringComparer.Ordinal))
+            .OrderBy(i => i.CenterY)
+            .FirstOrDefault();
+    }
+
+    /// <summary>
+    /// 格式化单个进度快照（积分/每日/房间/不同奇域），用于日志核验。
+    /// </summary>
+    public static string FormatProgress(WonderlandProgressSnapshot p)
+        => $"积分 {FormatRatio(p.CurrentScore, p.MaxScore)}，每日 {FormatRatio(p.DailyCurrent, p.DailyTarget)}，房间 {FormatRatio(p.RoomCurrent, p.RoomTarget)}，不同奇域 {FormatRatio(p.DistinctCurrent, p.DistinctTarget)}";
+
+    /// <summary>
+    /// 格式化前后两次进度对比（a→b），用于每局与总核验日志。
+    /// </summary>
+    public static string FormatProgressDiff(WonderlandProgressSnapshot before, WonderlandProgressSnapshot after)
+        => $"积分 {FormatRatio(before.CurrentScore, before.MaxScore)}→{FormatRatio(after.CurrentScore, after.MaxScore)}，"
+           + $"每日 {FormatRatio(before.DailyCurrent, before.DailyTarget)}→{FormatRatio(after.DailyCurrent, after.DailyTarget)}，"
+           + $"房间 {FormatRatio(before.RoomCurrent, before.RoomTarget)}→{FormatRatio(after.RoomCurrent, after.RoomTarget)}，"
+           + $"不同奇域 {FormatRatio(before.DistinctCurrent, before.DistinctTarget)}→{FormatRatio(after.DistinctCurrent, after.DistinctTarget)}";
+
+    private static string FormatRatio(int? current, int? target)
+        => $"{current?.ToString() ?? "?"}/{target?.ToString() ?? "?"}";
+
+    /// <summary>
     /// 判断当前活动进度是否已全部达标（总积分满额，或所有已识别子任务均达标）。
     /// </summary>
     public static bool IsGoalSatisfied(WonderlandProgressSnapshot progress)

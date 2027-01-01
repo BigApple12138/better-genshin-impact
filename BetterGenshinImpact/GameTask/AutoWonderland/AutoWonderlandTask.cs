@@ -78,6 +78,8 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
         var goalSatisfied = false;
         var activityTitle = "默认奇域活动";
         var summary = string.Empty;
+        WonderlandProgressSnapshot? firstProgress = null;
+        var effectiveMinStay = minStaySeconds;
 
         var logger = TaskControl.Logger;
         logger.LogInformation(
@@ -131,6 +133,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 }
 
                 var beforeProgress = WonderlandEventParser.ParseActivityPage(beforeItems);
+                firstProgress ??= beforeProgress;
                 if (!string.IsNullOrWhiteSpace(beforeProgress.ActivityTitle))
                 {
                     activityTitle = beforeProgress.ActivityTitle;
@@ -231,8 +234,10 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 }
 
                 // 4. 局内保活与结算退出
+                // 若上一局停留往返后进度未涨，自动加倍停留（上限为单局上限减 30s），验证是否是挂机时长不足
+                var stayThisRound = Math.Clamp(effectiveMinStay, minStaySeconds, Math.Max(minStaySeconds, maxStageSeconds - 30));
                 await StayAndExitStageAsync(
-                    chosenCard.Name, minStaySeconds, maxStageSeconds,
+                    chosenCard.Name, stayThisRound, maxStageSeconds,
                     useLlmFallback, () => llmCalls < MaxLlmCallsPerRun, () => llmCalls++, logger, ct)
                     .ConfigureAwait(false);
 
@@ -249,6 +254,8 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
 
                 var afterItems = WonderlandVisionHelper.CaptureOcrItems(_runtime);
                 var afterProgress = WonderlandEventParser.ParseActivityPage(afterItems);
+                logger.LogInformation("智能奇域挑战：进度核验「{Stage}」（停留≥{Stay}s）：{Diff}",
+                    chosenCard.Name, stayThisRound, WonderlandEventParser.FormatProgressDiff(beforeProgress, afterProgress));
                 if (WonderlandEventParser.HasProgressAdvanced(beforeProgress, afterProgress))
                 {
                     WonderlandMemoryStore.RecordStageSuccess(activityTitle, chosenCard.Name, usedRoom);
@@ -266,16 +273,38 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                     WonderlandMemoryStore.RecordStageFailure(activityTitle, chosenCard.Name, immediateBlock: false);
                     consecutiveFailures++;
                     logger.LogWarning("智能奇域挑战：「{Stage}」退出后未检测到进度增长，已记入本地避坑统计", chosenCard.Name);
+                    effectiveMinStay = Math.Min(effectiveMinStay * 2, Math.Max(minStaySeconds, maxStageSeconds - 30));
+                    logger.LogWarning("智能奇域挑战：停留 {Stay}s 未涨进度，下一局停留提升到 {Next}s 验证是否时长不足", stayThisRound, effectiveMinStay);
                 }
             }
 
-            // 6. 自动领取奖励
+            // 6. 自动领取奖励（活动页任务行「领取」+「查看奖励」里程碑）并核验积分变化
+            var claimReport = "未执行领奖";
             if (autoClaimRewards && !ct.IsCancellationRequested)
             {
-                await TryClaimActivityRewardsAsync(logger, ct).ConfigureAwait(false);
+                claimReport = await TryClaimActivityRewardsAsync(logger, ct).ConfigureAwait(false);
             }
 
-            summary = $"智能奇域挑战结束：活动「{activityTitle}」，有效推进 {completedRounds}/{targetRounds} 局，调用 LLM {llmCalls} 次，用时 {stopwatch.Elapsed.TotalMinutes:0.0} 分钟。";
+            // 7. 任务总核验：初始进度 → 最终进度
+            var verdict = string.Empty;
+            if (firstProgress != null)
+            {
+                var finalItems = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+                if (WonderlandEventParser.IsActivityPage(finalItems))
+                {
+                    var finalProgress = WonderlandEventParser.ParseActivityPage(finalItems);
+                    goalSatisfied |= WonderlandEventParser.IsGoalSatisfied(finalProgress);
+                    verdict = $"总核验：{WonderlandEventParser.FormatProgressDiff(firstProgress, finalProgress)}；目标{(WonderlandEventParser.IsGoalSatisfied(finalProgress) ? "已全部达标" : "未全部达标")}";
+                }
+                else
+                {
+                    verdict = "总核验：结束时未停在活动页，无法读取最终进度";
+                }
+
+                logger.LogInformation("智能奇域挑战：{Verdict}；领奖：{Claim}", verdict, claimReport);
+            }
+
+            summary = $"智能奇域挑战结束：活动「{activityTitle}」，有效推进 {completedRounds}/{targetRounds} 局，调用 LLM {llmCalls} 次，用时 {stopwatch.Elapsed.TotalMinutes:0.0} 分钟。{verdict}；领奖：{claimReport}";
             logger.LogInformation("{Summary}", summary);
             return goalSatisfied || completedRounds > 0
                 ? SoloTaskResult.Success(summary)
@@ -933,37 +962,130 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
         return false;
     }
 
-    private async Task TryClaimActivityRewardsAsync(ILogger logger, CancellationToken ct)
+    /// <summary>
+    /// 领取活动奖励并核验：先点活动页任务行右侧的「领取」，再打开「查看奖励」领取里程碑，最后对比积分变化。
+    /// </summary>
+    /// <returns>领奖核验文字报告（已写入日志并拼入任务结果）。</returns>
+    private async Task<string> TryClaimActivityRewardsAsync(ILogger logger, CancellationToken ct)
     {
+        var claimClicks = 0;
         try
         {
-            var items = WonderlandVisionHelper.CaptureOcrItems(_runtime);
-            var viewRewardsBtn = WonderlandEventParser.FindButton(items, WonderlandButtonKind.ViewRewards);
-            if (viewRewardsBtn == null)
+            var onPage = await ReturnToActivityPanelSafeAsync(false, () => false, () => { }, logger, ct).ConfigureAwait(false);
+            if (!onPage)
             {
-                return;
+                logger.LogWarning("智能奇域挑战：领奖前未能回到活动页，跳过领奖");
+                return "未回到活动页，未领奖";
             }
 
-            logger.LogInformation("智能奇域挑战：尝试打开「查看奖励」领取已达成奖励");
-            WonderlandVisionHelper.ClickNormalized(_runtime, viewRewardsBtn.CenterX, viewRewardsBtn.CenterY);
-            await _runtime.Delay(1000, ct).ConfigureAwait(false);
+            var startItems = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+            var scoreBefore = WonderlandEventParser.ParseActivityPage(startItems).CurrentScore;
 
-            for (var i = 0; i < 5; i++)
+            // 1. 活动页任务行右侧的「领取」按钮（每点一个关闭奖励弹窗后重新识别）
+            for (var i = 0; i < 8; i++)
             {
                 ct.ThrowIfCancellationRequested();
-                var rewardItems = WonderlandVisionHelper.CaptureOcrItems(_runtime);
-                var claimBtn = WonderlandEventParser.FindButton(rewardItems, WonderlandButtonKind.ClaimRewards);
-                if (claimBtn == null)
+                var items = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+                if (!WonderlandEventParser.IsActivityPage(items))
+                {
+                    if (IsWonderlandPanelOpen())
+                    {
+                        WonderlandVisionHelper.PressAllowedKey("ESC");
+                        await _runtime.Delay(900, ct).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    break;
+                }
+
+                var claim = WonderlandEventParser.FindClaimButton(items, taskAreaOnly: true);
+                if (claim == null)
                 {
                     break;
                 }
 
-                WonderlandVisionHelper.ClickNormalized(_runtime, claimBtn.CenterX, claimBtn.CenterY);
+                logger.LogInformation("智能奇域挑战：点击任务「{Text}」({X:0.00},{Y:0.00}) 领取奖励", claim.Text, claim.CenterX, claim.CenterY);
+                WonderlandVisionHelper.ClickNormalized(_runtime, claim.CenterX, claim.CenterY);
+                claimClicks++;
+                await _runtime.Delay(1500, ct).ConfigureAwait(false);
+
+                // 关闭获得奖励弹窗（先找确认/继续，其次按 ESC）
+                var afterClaim = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+                if (!WonderlandEventParser.IsActivityPage(afterClaim))
+                {
+                    var confirm = WonderlandEventParser.FindButton(afterClaim, WonderlandButtonKind.ConfirmOrContinue);
+                    if (confirm != null)
+                    {
+                        WonderlandVisionHelper.ClickNormalized(_runtime, confirm.CenterX, confirm.CenterY);
+                    }
+                    else
+                    {
+                        WonderlandVisionHelper.PressAllowedKey("ESC");
+                    }
+
+                    await _runtime.Delay(1000, ct).ConfigureAwait(false);
+                }
+            }
+
+            // 2. 「查看奖励」面板里的阶段里程碑奖励
+            var pageItems = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+            var viewRewardsBtn = WonderlandEventParser.FindButton(pageItems, WonderlandButtonKind.ViewRewards);
+            if (viewRewardsBtn != null)
+            {
+                logger.LogInformation("智能奇域挑战：打开「查看奖励」领取里程碑奖励");
+                WonderlandVisionHelper.ClickNormalized(_runtime, viewRewardsBtn.CenterX, viewRewardsBtn.CenterY);
+                await _runtime.Delay(1200, ct).ConfigureAwait(false);
+
+                for (var j = 0; j < 5; j++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var rewardItems = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+                    if (j == 0)
+                    {
+                        logger.LogInformation("智能奇域挑战：奖励面板 OCR：{Summary}", SummarizeItems(rewardItems));
+                    }
+
+                    var claimBtn = WonderlandEventParser.FindClaimButton(rewardItems, taskAreaOnly: false);
+                    if (claimBtn == null)
+                    {
+                        break;
+                    }
+
+                    logger.LogInformation("智能奇域挑战：奖励面板点击「{Text}」", claimBtn.Text);
+                    WonderlandVisionHelper.ClickNormalized(_runtime, claimBtn.CenterX, claimBtn.CenterY);
+                    claimClicks++;
+                    await _runtime.Delay(1300, ct).ConfigureAwait(false);
+                }
+
+                WonderlandVisionHelper.PressAllowedKey("ESC");
                 await _runtime.Delay(800, ct).ConfigureAwait(false);
             }
 
-            WonderlandVisionHelper.PressAllowedKey("ESC");
-            await _runtime.Delay(600, ct).ConfigureAwait(false);
+            // 3. 确保回到活动页后核验积分变化
+            if (!await ReturnToActivityPanelSafeAsync(false, () => false, () => { }, logger, ct).ConfigureAwait(false))
+            {
+                return $"点击领取 {claimClicks} 次，但未能回到活动页核验积分";
+            }
+
+            var scoreAfter = WonderlandEventParser.ParseActivityPage(WonderlandVisionHelper.CaptureOcrItems(_runtime)).CurrentScore;
+            string report;
+            if (claimClicks == 0)
+            {
+                report = "未发现可领取按钮（本轮可能没有已达成任务，或领取文案与预期不符）";
+                logger.LogWarning("智能奇域挑战：领奖核验：{Report}", report);
+            }
+            else if (scoreBefore.HasValue && scoreAfter.HasValue && scoreAfter > scoreBefore)
+            {
+                report = $"点击领取 {claimClicks} 次，积分 {scoreBefore}→{scoreAfter}（已生效）";
+                logger.LogInformation("智能奇域挑战：领奖核验：{Report}", report);
+            }
+            else
+            {
+                report = $"点击领取 {claimClicks} 次，积分 {scoreBefore?.ToString() ?? "?"}→{scoreAfter?.ToString() ?? "?"}（未观察到积分增长，领取可能未生效或积分不随领取增长）";
+                logger.LogWarning("智能奇域挑战：领奖核验：{Report}", report);
+            }
+
+            return report;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -972,6 +1094,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
         catch (Exception ex) when (ex is not NormalEndException)
         {
             logger.LogWarning(ex, "智能奇域挑战：自动领取奖励失败（已忽略）");
+            return $"领取过程异常（已点击 {claimClicks} 次）：{ex.Message}";
         }
     }
 

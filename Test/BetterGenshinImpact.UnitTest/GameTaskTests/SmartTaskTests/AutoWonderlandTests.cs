@@ -316,6 +316,32 @@ public sealed class AutoWonderlandTests
     }
 
     [Fact]
+    public void FindClaimButton_MatchesOnlyClaimableText_AndFormatsProgressDiff()
+    {
+        var items = new List<WonderlandOcrItem>
+        {
+            new("进行中", 0.86, 0.65),
+            new("已领取", 0.86, 0.43),
+            new("领取", 0.86, 0.55),
+            new("查看奖励", 0.87, 0.29),
+            new("领取", 0.10, 0.90)
+        };
+
+        var taskClaim = WonderlandEventParser.FindClaimButton(items, taskAreaOnly: true);
+        Assert.Equal(0.55, taskClaim?.CenterY);
+        Assert.Equal("领取", WonderlandEventParser.FindClaimButton(items, taskAreaOnly: false)?.Text);
+        Assert.Null(WonderlandEventParser.FindClaimButton([new("已领取", 0.86, 0.5), new("进行中", 0.86, 0.6)], taskAreaOnly: true));
+
+        var before = new WonderlandProgressSnapshot("活动", 0, 1200, 0, 3, 0, 3, 0, 6, []);
+        var after = before with { CurrentScore = 200, DailyCurrent = 1, DistinctCurrent = 1 };
+        var diff = WonderlandEventParser.FormatProgressDiff(before, after);
+        Assert.Contains("积分 0/1200→200/1200", diff);
+        Assert.Contains("每日 0/3→1/3", diff);
+        Assert.Contains("不同奇域 0/6→1/6", diff);
+        Assert.Contains("房间 0/3→0/3", diff);
+    }
+
+    [Fact]
     public void WonderlandMemoryStore_ProtectsCorruptFile_ClonesSnapshot_AndAutoBlocksAfterTwoFailures()
     {
         var corruptDir = Path.Combine(Path.GetTempPath(), $"bgi_wonderland_corrupt_{Guid.NewGuid():N}");
