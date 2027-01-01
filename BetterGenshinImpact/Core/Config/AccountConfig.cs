@@ -2,6 +2,7 @@ using BetterGenshinImpact.GameTask.AutoArtifactSalvage;
 using BetterGenshinImpact.GameTask.AutoBoss;
 using BetterGenshinImpact.GameTask.AutoCook;
 using BetterGenshinImpact.GameTask.AutoCrystalFly;
+using BetterGenshinImpact.GameTask.AutoWonderland;
 using BetterGenshinImpact.GameTask.AutoDomain;
 using BetterGenshinImpact.GameTask.AutoEat;
 using BetterGenshinImpact.GameTask.AutoFight;
@@ -60,6 +61,11 @@ public partial class AccountConfig : ObservableObject
     /// 自动采晶蝶配置（库存门控、路线优先排序与安全极速拾取）。
     /// </summary>
     public AutoCrystalFlyConfig AutoCrystalFlyConfig { get; set; } = new();
+
+    /// <summary>
+    /// 智能奇域挑战配置（通用活动页解析、单人建房保活、稀疏 LLM 视觉兜底与避坑记忆）。
+    /// </summary>
+    public AutoWonderlandConfig AutoWonderlandConfig { get; set; } = new();
 
     /// <summary>
     /// 自动开图与探索配置（优先点亮七天神像、解锁锚点、沿途开箱与衔接主线）。

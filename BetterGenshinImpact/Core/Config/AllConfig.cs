@@ -3,6 +3,7 @@ using BetterGenshinImpact.GameTask.AutoBoss;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
 using BetterGenshinImpact.GameTask.AutoCook;
 using BetterGenshinImpact.GameTask.AutoCrystalFly;
+using BetterGenshinImpact.GameTask.AutoWonderland;
 using BetterGenshinImpact.GameTask.AutoDomain;
 using BetterGenshinImpact.GameTask.AutoEat;
 using BetterGenshinImpact.GameTask.AutoMapUnlock;
@@ -481,6 +482,13 @@ public sealed class AllConfig : ObservableObject
     {
         get => Account.AutoCrystalFlyConfig;
         set => Account.AutoCrystalFlyConfig = value;
+    }
+
+    /// <inheritdoc cref="AccountConfig.AutoWonderlandConfig"/>
+    public AutoWonderlandConfig AutoWonderlandConfig
+    {
+        get => Account.AutoWonderlandConfig;
+        set => Account.AutoWonderlandConfig = value;
     }
 
     /// <inheritdoc cref="AccountConfig.AutoMapUnlockConfig"/>

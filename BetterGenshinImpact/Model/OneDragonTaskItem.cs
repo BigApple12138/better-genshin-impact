@@ -10,6 +10,7 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoCrystalFly;
+using BetterGenshinImpact.GameTask.AutoWonderland;
 using BetterGenshinImpact.GameTask.AutoDomain;
 using BetterGenshinImpact.GameTask.AutoBoss;
 using BetterGenshinImpact.GameTask.AutoLeyLineOutcrop;
@@ -51,6 +52,7 @@ public partial class OneDragonTaskItem : ObservableObject
         "自动幽境危战",
         "自动地脉花",
         "自动采晶蝶",
+        "智能奇域挑战",
         "领取每日奖励",
         "领取尘歌壶奖励",
     ];
@@ -341,6 +343,19 @@ public partial class OneDragonTaskItem : ObservableObject
                     catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
                     {
                         TaskControl.Logger.LogError("自动采晶蝶执行异常：" + e.Message);
+                    }
+                };
+                break;
+            case "智能奇域挑战":
+                Action = async (runtime, ct) =>
+                {
+                    try
+                    {
+                        LogIfFailed(Name, await new AutoWonderlandTask(runtime, allConfig).RunAsync(new AutoWonderlandParam(), ct));
+                    }
+                    catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
+                    {
+                        TaskControl.Logger.LogError("智能奇域挑战执行异常：" + e.Message);
                     }
                 };
                 break;
