@@ -150,6 +150,37 @@ public sealed class AutoWonderlandTests
     }
 
     [Fact]
+    public void FindButton_BlocksDangerousButtons_AvoidsAmbiguousWords_AndDetectsSettlementScreen()
+    {
+        var dangerItems = new List<WonderlandOcrItem>
+        {
+            new("退出游戏", 0.50, 0.50),
+            new("退出登录", 0.50, 0.56),
+            new("关闭游戏", 0.50, 0.62),
+            new("解散房间", 0.50, 0.68),
+            new("活动即将开始", 0.30, 0.20),
+            new("返回", 0.10, 0.10)
+        };
+        Assert.Null(WonderlandEventParser.FindButton(dangerItems, WonderlandButtonKind.ExitStage));
+        Assert.Null(WonderlandEventParser.FindButton(dangerItems, WonderlandButtonKind.StartMatch));
+        Assert.Null(WonderlandEventParser.FindButton(dangerItems, WonderlandButtonKind.ConfirmOrContinue));
+
+        var safeItems = new List<WonderlandOcrItem>
+        {
+            new("退出游戏", 0.20, 0.90),
+            new("离开奇域", 0.50, 0.60),
+            new("准备", 0.80, 0.85)
+        };
+        Assert.Equal("离开奇域", WonderlandEventParser.FindButton(safeItems, WonderlandButtonKind.ExitStage)?.Text);
+        Assert.Equal("准备", WonderlandEventParser.FindButton(safeItems, WonderlandButtonKind.StartMatch)?.Text);
+
+        // 结算画面识别
+        Assert.True(WonderlandEventParser.IsSettlementScreen([new("挑战结束", 0.5, 0.3), new("本次得分", 0.5, 0.4)]));
+        Assert.True(WonderlandEventParser.IsSettlementScreen([new("再玩一次", 0.4, 0.8)]));
+        Assert.False(WonderlandEventParser.IsSettlementScreen([new("倒计时 01:20", 0.5, 0.08), new("任务目标", 0.1, 0.3)]));
+    }
+
+    [Fact]
     public void WonderlandMemoryStore_ProtectsCorruptFile_ClonesSnapshot_AndAutoBlocksAfterTwoFailures()
     {
         var corruptDir = Path.Combine(Path.GetTempPath(), $"bgi_wonderland_corrupt_{Guid.NewGuid():N}");

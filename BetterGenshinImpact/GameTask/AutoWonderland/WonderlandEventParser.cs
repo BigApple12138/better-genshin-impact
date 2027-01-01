@@ -127,6 +127,22 @@ public static class WonderlandEventParser
     ];
 
     /// <summary>
+    /// 绝不允许自动点击的危险或破坏性按钮关键词（防止「退出」误点「退出游戏/退出登录」等）。
+    /// </summary>
+    private static readonly string[] DangerousButtonKeywords =
+    [
+        "退出游戏", "退出登录", "关闭游戏", "退出程序", "注销", "删除", "举报", "充值", "商城", "解散房间"
+    ];
+
+    /// <summary>
+    /// 关卡自然结算界面特征关键词（命中后可立即收尾，无需干等最低停留秒数）。
+    /// </summary>
+    private static readonly string[] SettlementKeywords =
+    [
+        "挑战结束", "游戏结束", "挑战成功", "挑战失败", "游玩结束", "结算", "本次得分", "再玩一次", "再来一局", "返回大厅", "离开奇域"
+    ];
+
+    /// <summary>
     /// 从整屏 OCR 条目解析千星奇域活动页的总积分、三条任务进度和底部可见活动奇域卡片。
     /// </summary>
     public static WonderlandProgressSnapshot ParseActivityPage(IReadOnlyList<WonderlandOcrItem> items)
@@ -308,10 +324,22 @@ public static class WonderlandEventParser
         }
 
         var keywords = GetButtonKeywords(kind);
+        var safeItems = items
+            .Where(i =>
+            {
+                var compact = i.Text.Replace(" ", string.Empty);
+                return !DangerousButtonKeywords.Any(d => compact.Contains(d, StringComparison.OrdinalIgnoreCase));
+            })
+            .ToList();
+        if (safeItems.Count == 0)
+        {
+            return null;
+        }
+
         // 1. 优先精确匹配（去除空格后完全相等）
         foreach (var kw in keywords)
         {
-            var exact = items.FirstOrDefault(i =>
+            var exact = safeItems.FirstOrDefault(i =>
                 string.Equals(i.Text.Replace(" ", string.Empty), kw, StringComparison.OrdinalIgnoreCase));
             if (exact != null)
             {
@@ -322,7 +350,7 @@ public static class WonderlandEventParser
         // 2. 次选短文本包含匹配（避免误点长句任务描述）
         foreach (var kw in keywords)
         {
-            var partial = items.FirstOrDefault(i =>
+            var partial = safeItems.FirstOrDefault(i =>
             {
                 var t = i.Text.Replace(" ", string.Empty);
                 return t.Length <= kw.Length + 6 && t.Contains(kw, StringComparison.OrdinalIgnoreCase);
@@ -334,6 +362,23 @@ public static class WonderlandEventParser
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// 判断当前画面是否已进入关卡自然结算界面（速通图提前结算时可立即点击退出，无需干等最低停留秒数）。
+    /// </summary>
+    public static bool IsSettlementScreen(IReadOnlyList<WonderlandOcrItem> items)
+    {
+        if (items == null || items.Count == 0)
+        {
+            return false;
+        }
+
+        return items.Any(i =>
+        {
+            var compact = i.Text.Replace(" ", string.Empty);
+            return SettlementKeywords.Any(kw => compact.Contains(kw, StringComparison.OrdinalIgnoreCase));
+        });
     }
 
     /// <summary>
@@ -615,9 +660,9 @@ public static class WonderlandEventParser
         WonderlandButtonKind.SearchStage => ["搜索奇域"],
         WonderlandButtonKind.CreateRoom => ["创建房间", "建房"],
         WonderlandButtonKind.SoloPlay => ["单人游玩", "单人挑战", "单人开始", "开始游玩"],
-        WonderlandButtonKind.StartMatch => ["开始游戏", "开始挑战", "开始匹配", "准备", "立即开始", "开始"],
-        WonderlandButtonKind.ExitStage => ["返回大厅", "离开奇域", "退出游玩", "退出关卡", "退出挑战", "放弃挑战", "退出"],
-        WonderlandButtonKind.ConfirmOrContinue => ["继续", "确定", "确认", "我知道了", "返回"],
+        WonderlandButtonKind.StartMatch => ["开始游戏", "开始挑战", "开始匹配", "立即开始", "准备就绪", "准备"],
+        WonderlandButtonKind.ExitStage => ["返回大厅", "离开奇域", "退出游玩", "退出关卡", "退出挑战", "放弃挑战", "返回奇域", "离开房间", "退出房间", "退出"],
+        WonderlandButtonKind.ConfirmOrContinue => ["继续", "确定", "确认", "我知道了"],
         WonderlandButtonKind.ClaimRewards => ["一键领取", "全部领取", "领取奖励", "领取"],
         _ => []
     };
