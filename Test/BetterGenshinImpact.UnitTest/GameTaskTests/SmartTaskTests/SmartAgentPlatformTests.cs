@@ -1367,4 +1367,69 @@ public sealed class SmartAgentPlatformTests
         Assert.Equal(2, trackAttempts);
         Assert.True(result.Steps <= 15);
     }
+
+    [Fact]
+    public void CommissionPathMatcher_DiscoverSequentialStages_CoversAllFourFamiliesAndSkipsBackups()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"bgi_all_families_{Guid.NewGuid():N}");
+        try
+        {
+            // 家族 B：固若金汤（编号续段 + 备份文件过滤）
+            var dirB = Path.Combine(tempRoot, "固若金汤");
+            Directory.CreateDirectory(dirB);
+            var bMain = Path.Combine(dirB, "阿陀河谷-1___path.json");
+            var bBackup = Path.Combine(dirB, "阿陀河谷-1___path.backup.json");
+            var b2 = Path.Combine(dirB, "阿陀河谷-1__固若金汤-2.json");
+            var b3 = Path.Combine(dirB, "阿陀河谷-1__固若金汤-3.json");
+            var b4 = Path.Combine(dirB, "阿陀河谷-1__固若金汤-4.json");
+            foreach (var f in new[] { bMain, bBackup, b2, b3, b4 })
+            {
+                File.WriteAllText(f, """{"info":{"name":"t","map_name":"Teyvat"},"positions":[{"x":1,"y":1,"type":"teleport"}]}""");
+            }
+
+            Assert.Equal([b2, b3, b4], CommissionPathMatcher.DiscoverSequentialStages(bMain, includeNumberedCombatStages: true).Select(s => s.FilePath));
+            Assert.Empty(CommissionPathMatcher.DiscoverSequentialStages(bMain, includeNumberedCombatStages: false));
+            Assert.Empty(CommissionPathMatcher.DiscoverSequentialStages(b2, includeNumberedCombatStages: true));
+            Assert.Empty(CommissionPathMatcher.DiscoverSequentialStages(bBackup, includeNumberedCombatStages: true));
+
+            // 家族 C：此路不通（-战斗段1..4）
+            var dirC = Path.Combine(tempRoot, "此路不通");
+            Directory.CreateDirectory(dirC);
+            var c1 = Path.Combine(dirC, "苍风高地__此路不通-1-战斗段1.json");
+            var c2 = Path.Combine(dirC, "苍风高地__此路不通-1-战斗段2.json");
+            var c3 = Path.Combine(dirC, "苍风高地__此路不通-1-战斗段3.json");
+            var c4 = Path.Combine(dirC, "苍风高地__此路不通-1-战斗段4.json");
+            foreach (var f in new[] { c1, c2, c3, c4 }) File.WriteAllText(f, "{}");
+            Assert.Equal([c2, c3, c4], CommissionPathMatcher.DiscoverSequentialStages(c1).Select(s => s.FilePath));
+            Assert.Empty(CommissionPathMatcher.DiscoverSequentialStages(c2));
+
+            // 家族 D：-战斗前 → -战斗后 & __战斗后寻路
+            var dirD = Path.Combine(tempRoot, "趁鲜花气息逗留");
+            Directory.CreateDirectory(dirD);
+            var dBefore = Path.Combine(dirD, "蒙德城__趁鲜花气息逗留-4-战斗前.json");
+            var dAfter = Path.Combine(dirD, "蒙德城__趁鲜花气息逗留-4-战斗后.json");
+            File.WriteAllText(dBefore, "{}");
+            File.WriteAllText(dAfter, "{}");
+            Assert.Equal([dAfter], CommissionPathMatcher.DiscoverSequentialStages(dBefore).Select(s => s.FilePath));
+
+            var dirD2 = Path.Combine(tempRoot, "测试委托");
+            Directory.CreateDirectory(dirD2);
+            var d2Main = Path.Combine(dirD2, "风起地-1___path.json");
+            var d2After = Path.Combine(dirD2, "风起地-1__战斗后寻路.json");
+            File.WriteAllText(d2Main, "{}");
+            File.WriteAllText(d2After, "{}");
+            Assert.Equal([d2After], CommissionPathMatcher.DiscoverSequentialStages(d2Main).Select(s => s.FilePath));
+
+            // FindMatchingTask 跳过 .backup.json
+            File.Delete(bMain);
+            File.Delete(b2);
+            File.Delete(b3);
+            File.Delete(b4);
+            Assert.Null(CommissionPathMatcher.FindMatchingTask("固若金汤", new OpenCvSharp.Point2f(1, 1), "Teyvat", [dirB]));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
 }

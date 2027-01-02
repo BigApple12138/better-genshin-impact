@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -49,6 +50,80 @@ public static class PartyDeadAvatarDetector
 
     /// <summary>切换疑似阵亡槽位后等待游戏弹出复苏弹窗的延时（毫秒）。</summary>
     private const int RevivePromptWaitMs = 350;
+
+    /// <summary>同实例短冷却防重复体检窗口（秒），避免 TaskRunner/Pulonia 与任务自身在开局 3 秒内重复体检。</summary>
+    private const double DedupeCooldownSeconds = 3.0;
+
+    private static readonly object DedupeLock = new();
+    private static readonly Stopwatch DedupeClock = Stopwatch.StartNew();
+    private static TimeSpan? _lastAliveCheckAt;
+
+    /// <summary>
+    /// 判断指定独立任务是否需要在启动前第一时间执行非战斗阵亡检测。
+    /// 作为全入口（新一条龙、独立任务页、快速运行、命令行、AI 助手、传统一条龙）的权威判定。
+    /// </summary>
+    /// <param name="taskId">独立任务标识。</param>
+    /// <returns>属于大世界跑图/战斗类任务返回 true。</returns>
+    public static bool ShouldCheckBeforeSoloTask(string? taskId)
+        => taskId is "smart_daily_commission"
+            or "auto_domain"
+            or "auto_boss"
+            or "auto_ley_line_outcrop"
+            or "auto_stygian_onslaught"
+            or "auto_crystal_fly"
+            or "smart_story_quest"
+            or "auto_map_unlock"
+            or "resin_plan";
+
+    /// <summary>
+    /// 在任意独立任务启动入口统一执行的开局安全阵亡体检（内置 3 秒防重复冷却与异常隔离，绝不阻断任务）。
+    /// </summary>
+    public static async Task<bool> CheckBeforeSoloTaskStartAsync(
+        GameRuntime runtime,
+        AllConfig config,
+        string? taskId,
+        string? displayName,
+        CancellationToken ct)
+    {
+        if (!ShouldCheckBeforeSoloTask(taskId))
+        {
+            return false;
+        }
+
+        lock (DedupeLock)
+        {
+            if (_lastAliveCheckAt is { } lastAt
+                && (DedupeClock.Elapsed - lastAt).TotalSeconds < DedupeCooldownSeconds)
+            {
+                return false;
+            }
+        }
+
+        var label = string.IsNullOrWhiteSpace(displayName) ? $"任务「{taskId}」开局阵亡检测" : $"任务「{displayName}」开局阵亡检测";
+        try
+        {
+            var recovered = await CheckAndRecoverDeadAvatarsAsync(runtime, config, ct, label).ConfigureAwait(false);
+            lock (DedupeLock)
+            {
+                _lastAliveCheckAt = DedupeClock.Elapsed;
+            }
+
+            return recovered;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (NormalEndException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "{Scene}异常，继续执行后续任务", label);
+            return false;
+        }
+    }
 
     /// <summary>各队伍槽位对应的数字键。</summary>
     private static readonly User32.VK[] SlotKeys =

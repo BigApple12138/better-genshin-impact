@@ -19,6 +19,7 @@ using BetterGenshinImpact.GameTask.SoloTask.Execution;
 using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service.Interface;
+using Microsoft.Extensions.DependencyInjection;
 using Wpf.Ui.Violeta.Controls;
 
 namespace BetterGenshinImpact.GameTask;
@@ -161,6 +162,12 @@ public class TaskRunner
         {
             var instance = task.CreateTask(App.ServiceProvider, runtime, config);
             onStarted?.Invoke();
+            await PartyDeadAvatarDetector.CheckBeforeSoloTaskStartAsync(
+                runtime,
+                config ?? App.ServiceProvider.GetRequiredService<AllConfig>(),
+                task.TaskId,
+                task.DisplayName,
+                ct).ConfigureAwait(false);
             return await task.RunAsync(instance, param, ct);
         }, task.WaitForMainUi, task.DisplayName, requestToken));
     }

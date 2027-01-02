@@ -5,6 +5,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SoloTask;
 using Newtonsoft.Json.Linq;
@@ -86,6 +87,9 @@ public sealed class RunSoloTaskSkill : ISmartSkill
         var services = _services ?? App.ServiceProvider;
         try
         {
+            // 启动大世界/战斗类独立任务前统一执行非战斗阵亡体检（内置 3 秒防重复）
+            await PartyDeadAvatarDetector.CheckBeforeSoloTaskStartAsync(
+                runtime, config, descriptor.TaskId, descriptor.DisplayName, ct).ConfigureAwait(false);
             // InvokeAsync 专为已持有运行会话的嵌套调用设计，不会重复抢占全局 TaskSemaphore
             var result = await descriptor.InvokeAsync(services, runtime, param, ct, config).ConfigureAwait(false);
             var ok = result.Kind is SoloTaskResultKind.Succeeded or SoloTaskResultKind.Unverified;

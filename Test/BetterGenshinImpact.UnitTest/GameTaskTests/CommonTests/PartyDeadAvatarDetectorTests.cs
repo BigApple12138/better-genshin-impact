@@ -98,13 +98,22 @@ public sealed class PartyDeadAvatarDetectorTests
     [Fact]
     public void ShouldCheckDeadAvatarsBeforeStart_CoversCombatAndWorldTasksOnly()
     {
-        Assert.True(PuloniaSoloTaskExecutor.ShouldCheckDeadAvatarsBeforeStart("resin_plan"));
-        Assert.True(PuloniaSoloTaskExecutor.ShouldCheckDeadAvatarsBeforeStart("auto_domain"));
-        Assert.True(PuloniaSoloTaskExecutor.ShouldCheckDeadAvatarsBeforeStart("auto_crystal_fly"));
-        Assert.False(PuloniaSoloTaskExecutor.ShouldCheckDeadAvatarsBeforeStart("smart_daily_commission"));
-        Assert.False(PuloniaSoloTaskExecutor.ShouldCheckDeadAvatarsBeforeStart("claim_mail"));
-        Assert.False(PuloniaSoloTaskExecutor.ShouldCheckDeadAvatarsBeforeStart("auto_wonderland"));
-        Assert.False(PuloniaSoloTaskExecutor.ShouldCheckDeadAvatarsBeforeStart("serenitea_pot_rewards"));
+        foreach (var id in new[]
+                 {
+                     "smart_daily_commission", "auto_domain", "auto_boss",
+                     "auto_ley_line_outcrop", "auto_stygian_onslaught",
+                     "auto_crystal_fly", "smart_story_quest", "auto_map_unlock", "resin_plan"
+                 })
+        {
+            Assert.True(PartyDeadAvatarDetector.ShouldCheckBeforeSoloTask(id));
+            Assert.True(PuloniaSoloTaskExecutor.ShouldCheckDeadAvatarsBeforeStart(id));
+        }
+
+        foreach (var excluded in new[] { "claim_mail", "auto_wonderland", "serenitea_pot_rewards", "claim_daily_rewards" })
+        {
+            Assert.False(PartyDeadAvatarDetector.ShouldCheckBeforeSoloTask(excluded));
+            Assert.False(PuloniaSoloTaskExecutor.ShouldCheckDeadAvatarsBeforeStart(excluded));
+        }
     }
 
     private static Mat CreateAliveFrame()

@@ -95,6 +95,12 @@ public static class CommissionPathMatcher
 
             foreach (var file in files)
             {
+                if (file.EndsWith(".backup.json", StringComparison.OrdinalIgnoreCase)
+                    || file.EndsWith(".bak.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 if (excludeFilePaths != null
                     && (excludeFilePaths.Contains(file) || excludeFilePaths.Contains(Path.GetFileName(file))))
                 {
@@ -307,14 +313,39 @@ public static class CommissionPathMatcher
     }
 
     /// <summary>
-    /// 按顺序发现与主路径同目录、同点位前缀的后续多段战斗寻路脚本（如 <c>苍风高地-1__二次战斗寻路.json</c>）。
-    /// 若传入路径本身已是续段（含 <c>__</c> 且不以 <c>___path</c> 结尾），返回空列表。
+    /// 后续串联阶段的执行模式。
+    /// </summary>
+    public enum SequentialStageKind
+    {
+        /// <summary>先速清当前波次怪，再执行本段寻路脚本。</summary>
+        CombatThenMove,
+        /// <summary>直接执行本段寻路脚本（无需先开战）。</summary>
+        MoveOnly
+    }
+
+    /// <summary>
+    /// 单个自动串联的后续阶段描述。
+    /// </summary>
+    public sealed record SequentialStage(string FilePath, SequentialStageKind Kind);
+
+    /// <summary>
+    /// 通用多段路径发现引擎：兼容社区 <c>User\AutoPathing\Commissions</c> 全部 4 大命名家族（160+ 个多段文件）：
+    /// 家族 A：<c>__二次/三次/四次/五次战斗寻路.json</c>；
+    /// 家族 B：<c>__&lt;委托名&gt;-2..5.json</c>（如固若金汤、安全运输法则、内燃奔进，仅在 <paramref name="includeNumberedCombatStages"/> 为 true 时启用，防止对话类误串联）；
+    /// 家族 C：<c>-战斗段1..6.json</c>（如此路不通、语言交流、鸽子习惯一去不回）；
+    /// 家族 D：<c>-战斗前.json → -战斗后.json</c> 以及末尾 <c>__战斗后寻路.json</c>。
+    /// 自动跳过 <c>.backup.json</c> / <c>.bak.json</c> 脏文件，且若传入文件本身已是续段则返回空列表避免递归。
     /// </summary>
     /// <param name="primaryPathFilePath">第 1 段主路径文件完整路径。</param>
-    /// <returns>按阶段顺序排列的后续续段文件完整路径列表。</returns>
-    public static IReadOnlyList<string> DiscoverSequentialCombatStages(string? primaryPathFilePath)
+    /// <param name="includeNumberedCombatStages">是否启用家族 B（编号续段），应仅对战斗/限时类启用。</param>
+    /// <returns>按执行顺序排列的后续阶段列表。</returns>
+    public static IReadOnlyList<SequentialStage> DiscoverSequentialStages(
+        string? primaryPathFilePath,
+        bool includeNumberedCombatStages = true)
     {
-        if (string.IsNullOrWhiteSpace(primaryPathFilePath))
+        if (string.IsNullOrWhiteSpace(primaryPathFilePath)
+            || primaryPathFilePath.EndsWith(".backup.json", StringComparison.OrdinalIgnoreCase)
+            || primaryPathFilePath.EndsWith(".bak.json", StringComparison.OrdinalIgnoreCase))
         {
             return [];
         }
@@ -331,13 +362,55 @@ public static class CommissionPathMatcher
             return [];
         }
 
-        if (stem.Contains("__", StringComparison.Ordinal)
-            && !stem.EndsWith("___path", StringComparison.OrdinalIgnoreCase))
+        var stages = new List<SequentialStage>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddIfExists(string candidate, SequentialStageKind kind)
+        {
+            if (!candidate.EndsWith(".backup.json", StringComparison.OrdinalIgnoreCase)
+                && !candidate.EndsWith(".bak.json", StringComparison.OrdinalIgnoreCase)
+                && File.Exists(candidate)
+                && seen.Add(candidate))
+            {
+                stages.Add(new SequentialStage(candidate, kind));
+            }
+        }
+
+        // 家族 C：*-战斗段1.json → *-战斗段2..6.json
+        const string battleSeg1 = "-战斗段1";
+        if (stem.EndsWith(battleSeg1, StringComparison.Ordinal))
+        {
+            var basePrefix = stem[..^1];
+            for (var n = 2; n <= 6; n++)
+            {
+                AddIfExists(Path.Combine(dir, $"{basePrefix}{n}.json"), SequentialStageKind.CombatThenMove);
+            }
+
+            return stages;
+        }
+
+        // 家族 D1：*-战斗前.json → *-战斗后.json
+        const string beforeBattle = "-战斗前";
+        if (stem.EndsWith(beforeBattle, StringComparison.Ordinal))
+        {
+            var basePrefix = stem[..^beforeBattle.Length];
+            AddIfExists(Path.Combine(dir, $"{basePrefix}-战斗后.json"), SequentialStageKind.CombatThenMove);
+            return stages;
+        }
+
+        var rawParentDir = Path.GetFileName(dir);
+        var parentDir = rawParentDir is "Commissions" or "每日委托" or "委托"
+            ? string.Empty
+            : rawParentDir;
+
+        // 防止对已是续段的文件（如 __二次战斗寻路、__固若金汤-2、-战斗段2）再次递归串联
+        var isRawPathStart = stem.EndsWith("___path", StringComparison.OrdinalIgnoreCase);
+        var isNumberedStart = !string.IsNullOrEmpty(parentDir)
+                              && stem.EndsWith($"__{parentDir}-1", StringComparison.OrdinalIgnoreCase);
+        if (stem.Contains("__", StringComparison.Ordinal) && !isRawPathStart && !isNumberedStart)
         {
             return [];
         }
 
-        var parentDir = Path.GetFileName(dir);
         var prefixes = new List<string>();
         void AddPrefix(string? value)
         {
@@ -348,9 +421,17 @@ public static class CommissionPathMatcher
             }
         }
 
-        if (stem.EndsWith("___path", StringComparison.OrdinalIgnoreCase))
+        if (isRawPathStart)
         {
             AddPrefix(stem[..^"___path".Length]);
+        }
+        else if (isNumberedStart)
+        {
+            var doubleIdx = stem.IndexOf("__", StringComparison.Ordinal);
+            if (doubleIdx > 0)
+            {
+                AddPrefix(stem[..doubleIdx]);
+            }
         }
         else if (!string.IsNullOrEmpty(parentDir)
                  && stem.StartsWith(parentDir + "-", StringComparison.OrdinalIgnoreCase))
@@ -368,24 +449,58 @@ public static class CommissionPathMatcher
 
         AddPrefix(stem);
 
-        string[] suffixes = ["二次战斗寻路", "三次战斗寻路", "四次战斗寻路", "五次战斗寻路"];
-        var stages = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var suffix in suffixes)
+        // 家族 A：__二次/三次/四次/五次战斗寻路.json
+        string[] combatSuffixes = ["二次战斗寻路", "三次战斗寻路", "四次战斗寻路", "五次战斗寻路"];
+        var foundFamilyA = false;
+        foreach (var suffix in combatSuffixes)
         {
             foreach (var prefix in prefixes)
             {
                 var candidate = Path.Combine(dir, $"{prefix}__{suffix}.json");
                 if (File.Exists(candidate) && seen.Add(candidate))
                 {
-                    stages.Add(candidate);
+                    stages.Add(new SequentialStage(candidate, SequentialStageKind.CombatThenMove));
+                    foundFamilyA = true;
                     break;
                 }
             }
         }
 
+        // 家族 B：__<委托名>-2..5.json（仅对战斗/限时类启用，避免误串对话/送餐类任务）
+        if (includeNumberedCombatStages && !foundFamilyA && !string.IsNullOrEmpty(parentDir))
+        {
+            for (var n = 2; n <= 5; n++)
+            {
+                foreach (var prefix in prefixes)
+                {
+                    var candidate = Path.Combine(dir, $"{prefix}__{parentDir}-{n}.json");
+                    if (File.Exists(candidate) && seen.Add(candidate))
+                    {
+                        stages.Add(new SequentialStage(candidate, SequentialStageKind.CombatThenMove));
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 家族 D2：末尾追加 __战斗后寻路.json
+        foreach (var prefix in prefixes)
+        {
+            AddIfExists(Path.Combine(dir, $"{prefix}__战斗后寻路.json"), SequentialStageKind.CombatThenMove);
+        }
+
         return stages;
     }
+
+    /// <summary>
+    /// 按顺序发现与主路径同目录、同点位前缀的后续多段战斗寻路脚本（兼容旧签名）。
+    /// </summary>
+    /// <param name="primaryPathFilePath">第 1 段主路径文件完整路径。</param>
+    /// <returns>按阶段顺序排列的后续续段文件完整路径列表。</returns>
+    public static IReadOnlyList<string> DiscoverSequentialCombatStages(string? primaryPathFilePath)
+        => DiscoverSequentialStages(primaryPathFilePath, includeNumberedCombatStages: true)
+            .Select(s => s.FilePath)
+            .ToList();
 
     private static string Normalize(string? text)
     {

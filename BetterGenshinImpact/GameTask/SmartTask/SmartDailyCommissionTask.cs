@@ -142,18 +142,11 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
             TaskControl.Logger.LogWarning("智能每日委托：等待主界面超时，按当前界面继续尝试");
         }
 
-        // 1.5 开局非战斗态立即体检队伍阵亡状态（无需依赖切队），有人阵亡则先去七天神像满血复活再启动任务
+        // 1.5 开局非战斗态立即体检队伍阵亡状态（统一入口 + 3 秒防重复，避免与 TaskRunner/Pulonia 重复截屏）
         if (!planOnly)
         {
-            try
-            {
-                await PartyDeadAvatarDetector.CheckAndRecoverDeadAvatarsAsync(
-                    _runtime, _config, ct, "智能每日委托开局阵亡检测").ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not NormalEndException and not OperationCanceledException)
-            {
-                TaskControl.Logger.LogWarning(ex, "智能每日委托：开局阵亡检测异常，继续执行");
-            }
+            await PartyDeadAvatarDetector.CheckBeforeSoloTaskStartAsync(
+                _runtime, _config, TaskId, "智能每日委托", ct).ConfigureAwait(false);
         }
 
         // 2. 在 try/finally 内创建并启动会话状态、后台实时感知总线、触发器租约、控制台状态与日志器，

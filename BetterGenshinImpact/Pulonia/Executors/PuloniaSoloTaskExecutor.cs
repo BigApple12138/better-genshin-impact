@@ -146,19 +146,9 @@ public sealed class PuloniaSoloTaskExecutor : IPuloniaTaskExecutor
         var sharedConfig = _services.GetRequiredService<AllConfig>();
         await ApplyLlmPartySelectionAsync(param, sharedConfig, ct).ConfigureAwait(false);
 
-        // 3.5 对大世界/战斗类独立任务在开局第一时间检测阵亡角色（无需依赖切队），有人阵亡立刻先去七天神像恢复
-        if (ShouldCheckDeadAvatarsBeforeStart(ToTaskId(task.TaskType)))
-        {
-            try
-            {
-                await PartyDeadAvatarDetector.CheckAndRecoverDeadAvatarsAsync(
-                    runtime, sharedConfig, ct, $"任务「{task.Name}」开局阵亡检测").ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not NormalEndException and not OperationCanceledException)
-            {
-                TaskControl.Logger.LogWarning(ex, "任务「{Name}」开局阵亡检测异常，继续执行", task.Name);
-            }
-        }
+        // 3.5 对大世界/战斗类独立任务在开局第一时间检测阵亡角色（统一入口 + 3 秒防重复）
+        await PartyDeadAvatarDetector.CheckBeforeSoloTaskStartAsync(
+            runtime, sharedConfig, ToTaskId(task.TaskType), task.Name, ct).ConfigureAwait(false);
         ISoloTaskResult result;
         try
         {
@@ -185,14 +175,7 @@ public sealed class PuloniaSoloTaskExecutor : IPuloniaTaskExecutor
     /// <param name="taskId">独立任务标识。</param>
     /// <returns>需要在任务启动前执行阵亡检测时返回 true。</returns>
     internal static bool ShouldCheckDeadAvatarsBeforeStart(string? taskId)
-        => taskId is "auto_domain"
-            or "auto_boss"
-            or "auto_ley_line_outcrop"
-            or "auto_stygian_onslaught"
-            or "auto_crystal_fly"
-            or "smart_story_quest"
-            or "auto_map_unlock"
-            or "resin_plan";
+        => PartyDeadAvatarDetector.ShouldCheckBeforeSoloTask(taskId);
 
     /// <summary>
     /// 按 LLM 选队配置重写任务参数中的队伍名；任务说明与旧版一条龙执行器保持一致，
