@@ -4,7 +4,6 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using BetterGenshinImpact.Core.Config;
-using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 
@@ -78,6 +77,7 @@ public static class WonderlandMemoryStore
     private const int MaxStagesPerList = 64;
 
     private static readonly object FileLock = new();
+    private static readonly ILogger Logger = App.GetLogger<WonderlandActivityMemory>();
     private static WonderlandMemoryDocument? _defaultCache;
     private static bool _defaultCorrupted;
 
@@ -223,7 +223,7 @@ public static class WonderlandMemoryStore
             var parsed = JsonConvert.DeserializeObject<WonderlandMemoryDocument>(json);
             if (parsed == null)
             {
-                SceneBaseMap.Logger?.LogWarning("智能奇域记忆库：文件反序列化为空，已跳过覆盖：{Path}", filePath);
+                Logger.LogWarning("智能奇域记忆库：文件反序列化为空，已跳过覆盖：{Path}", filePath);
                 return (new WonderlandMemoryDocument(), true);
             }
 
@@ -232,7 +232,7 @@ public static class WonderlandMemoryStore
         }
         catch (Exception ex)
         {
-            SceneBaseMap.Logger?.LogWarning(ex, "智能奇域记忆库：文件损坏无法解析，已保护原文件不予覆盖：{Path}", filePath);
+            Logger.LogWarning(ex, "智能奇域记忆库：文件损坏无法解析，已保护原文件不予覆盖：{Path}", filePath);
             return (new WonderlandMemoryDocument(), true);
         }
     }
@@ -251,7 +251,7 @@ public static class WonderlandMemoryStore
         }
         catch (Exception ex)
         {
-            SceneBaseMap.Logger?.LogWarning(ex, "智能奇域记忆库：原子写入失败 {Path}", filePath);
+            Logger.LogWarning(ex, "智能奇域记忆库：原子写入失败 {Path}", filePath);
             try
             {
                 if (File.Exists(tmpPath))

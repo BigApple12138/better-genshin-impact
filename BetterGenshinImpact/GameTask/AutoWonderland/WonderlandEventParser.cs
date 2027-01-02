@@ -108,7 +108,8 @@ public static class WonderlandEventParser
         "UID", "暖冬欢趣", "完成以下", "活动奇域", "第一人称射击", "模拟经营", "休闲益智",
         "情景观赏", "玩法剩余时间", "切换下一阶段", "最终奖励", "千星奇域", "返回提瓦特",
         "珍赏见闻", "绮衣珍赏", "见闻", "换装", "装扮",
-        "前往大厅", "进入大厅", "好评", "推荐", "单人游玩", "创建房间", "开始游戏", "准备"
+        "前往大厅", "进入大厅", "好评", "推荐", "单人游玩", "创建房间", "开始游戏", "准备",
+        "房间", "返回房间", "组队招募", "更换关卡", "允许加入房间", "复制邀请码"
     ];
 
     private static readonly HashSet<string> IgnoredCategoryTags = new(StringComparer.OrdinalIgnoreCase)
@@ -139,7 +140,7 @@ public static class WonderlandEventParser
     /// </summary>
     private static readonly string[] DangerousButtonKeywords =
     [
-        "退出游戏", "退出登录", "关闭游戏", "退出程序", "注销", "删除", "举报", "充值", "商城", "解散房间"
+        "退出游戏", "退出登录", "关闭游戏", "退出程序", "注销", "删除", "举报", "充值", "商城", "解散房间", "取消"
     ];
 
     /// <summary>
@@ -892,7 +893,7 @@ public static class WonderlandEventParser
         WonderlandButtonKind.SoloPlay => ["单人游玩", "单人挑战", "单人开始", "开始游玩"],
         WonderlandButtonKind.StartMatch => ["开始游戏", "开始挑战", "开始匹配", "立即开始", "准备就绪", "准备"],
         WonderlandButtonKind.ExitStage => ["返回大厅", "离开奇域", "退出游玩", "退出关卡", "退出挑战", "放弃挑战", "返回奇域", "离开房间", "退出房间", "退出"],
-        WonderlandButtonKind.ConfirmOrContinue => ["继续", "确定", "确认", "我知道了"],
+        WonderlandButtonKind.ConfirmOrContinue => ["继续", "确定", "确认", "我知道了", "点击空白区域继续", "点击任意位置继续"],
         WonderlandButtonKind.ClaimRewards => ["一键领取", "全部领取", "领取奖励", "领取"],
         _ => []
     };

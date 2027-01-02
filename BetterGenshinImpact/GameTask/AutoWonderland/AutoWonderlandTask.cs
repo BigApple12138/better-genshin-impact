@@ -79,6 +79,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
         var activityTitle = "默认奇域活动";
         var summary = string.Empty;
         WonderlandProgressSnapshot? firstProgress = null;
+        WonderlandProgressSnapshot? lastKnownProgress = null;
         var effectiveMinStay = minStaySeconds;
 
         var logger = TaskControl.Logger;
@@ -134,6 +135,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
 
                 var beforeProgress = WonderlandEventParser.ParseActivityPage(beforeItems);
                 firstProgress ??= beforeProgress;
+                lastKnownProgress = beforeProgress;
                 if (!string.IsNullOrWhiteSpace(beforeProgress.ActivityTitle))
                 {
                     activityTitle = beforeProgress.ActivityTitle;
@@ -234,10 +236,12 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 }
 
                 // 4. 局内保活与结算退出
-                // 若上一局停留往返后进度未涨，自动加倍停留（上限为单局上限减 30s），验证是否是挂机时长不足
-                var stayThisRound = Math.Clamp(effectiveMinStay, minStaySeconds, Math.Max(minStaySeconds, maxStageSeconds - 30));
+                // 若上一局停留往返后进度未涨，自动加倍停留，并确保单局上限至少保留 60s 完整退出余量
+                var maxStayCap = Math.Max(minStaySeconds, maxStageSeconds - 30);
+                var stayThisRound = Math.Clamp(effectiveMinStay, minStaySeconds, maxStayCap);
+                var roundMaxStageSeconds = Math.Max(maxStageSeconds, stayThisRound + 60);
                 await StayAndExitStageAsync(
-                    chosenCard.Name, stayThisRound, maxStageSeconds,
+                    chosenCard.Name, stayThisRound, roundMaxStageSeconds,
                     useLlmFallback, () => llmCalls < MaxLlmCallsPerRun, () => llmCalls++, logger, ct)
                     .ConfigureAwait(false);
 
@@ -254,6 +258,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
 
                 var afterItems = WonderlandVisionHelper.CaptureOcrItems(_runtime);
                 var afterProgress = WonderlandEventParser.ParseActivityPage(afterItems);
+                lastKnownProgress = afterProgress;
                 logger.LogInformation("智能奇域挑战：进度核验「{Stage}」（停留≥{Stay}s）：{Diff}",
                     chosenCard.Name, stayThisRound, WonderlandEventParser.FormatProgressDiff(beforeProgress, afterProgress));
                 if (WonderlandEventParser.HasProgressAdvanced(beforeProgress, afterProgress))
@@ -273,8 +278,15 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                     WonderlandMemoryStore.RecordStageFailure(activityTitle, chosenCard.Name, immediateBlock: false);
                     consecutiveFailures++;
                     logger.LogWarning("智能奇域挑战：「{Stage}」退出后未检测到进度增长，已记入本地避坑统计", chosenCard.Name);
-                    effectiveMinStay = Math.Min(effectiveMinStay * 2, Math.Max(minStaySeconds, maxStageSeconds - 30));
-                    logger.LogWarning("智能奇域挑战：停留 {Stay}s 未涨进度，下一局停留提升到 {Next}s 验证是否时长不足", stayThisRound, effectiveMinStay);
+                    if (effectiveMinStay < maxStayCap)
+                    {
+                        effectiveMinStay = Math.Min(effectiveMinStay * 2, maxStayCap);
+                        logger.LogWarning("智能奇域挑战：停留 {Stay}s 未涨进度，下一局停留提升到 {Next}s 验证是否时长不足", stayThisRound, effectiveMinStay);
+                    }
+                    else
+                    {
+                        logger.LogWarning("智能奇域挑战：停留 {Stay}s 未涨进度（已达提档上限 {Cap}s）", stayThisRound, maxStayCap);
+                    }
                 }
             }
 
@@ -292,7 +304,19 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 var finalItems = WonderlandVisionHelper.CaptureOcrItems(_runtime);
                 if (WonderlandEventParser.IsActivityPage(finalItems))
                 {
-                    var finalProgress = WonderlandEventParser.ParseActivityPage(finalItems);
+                    var parsedFinal = WonderlandEventParser.ParseActivityPage(finalItems);
+                    // 领奖后部分已完成任务行文案变为「已领取」，若子任务计数丢失则回退保留领奖前快照，同时保留最新积分
+                    var finalProgress = lastKnownProgress == null
+                        ? parsedFinal
+                        : parsedFinal with
+                        {
+                            DailyCurrent = parsedFinal.DailyCurrent ?? lastKnownProgress.DailyCurrent,
+                            DailyTarget = parsedFinal.DailyTarget ?? lastKnownProgress.DailyTarget,
+                            RoomCurrent = parsedFinal.RoomCurrent ?? lastKnownProgress.RoomCurrent,
+                            RoomTarget = parsedFinal.RoomTarget ?? lastKnownProgress.RoomTarget,
+                            DistinctCurrent = parsedFinal.DistinctCurrent ?? lastKnownProgress.DistinctCurrent,
+                            DistinctTarget = parsedFinal.DistinctTarget ?? lastKnownProgress.DistinctTarget
+                        };
                     goalSatisfied |= WonderlandEventParser.IsGoalSatisfied(finalProgress);
                     verdict = $"总核验：{WonderlandEventParser.FormatProgressDiff(firstProgress, finalProgress)}；目标{(WonderlandEventParser.IsGoalSatisfied(finalProgress) ? "已全部达标" : "未全部达标")}";
                 }
@@ -448,14 +472,15 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
         var triggeredStart = false;
         var awayFromLobbyFrames = 0;
         var noButtonStreak = 0;
-        DateTime? lobbyTransitUntil = null;
         var lobbyF6Retried = false;
         var joinReadyAttempts = 0;
         var startClickStreak = 0;
         var roomStuckLlmTried = false;
         var lastItems = new List<WonderlandOcrItem>();
         (double X, double Y)? lastLlmClick = null;
-        var deadline = DateTime.UtcNow.AddSeconds(90);
+        var enterSw = Stopwatch.StartNew();
+        var enterDeadline = TimeSpan.FromSeconds(90);
+        TimeSpan? lobbyTransitUntil = null;
 
         async Task<(bool Entered, bool UsedRoom, bool Blocked)> AbortWithRoomCleanupAsync(bool blocked)
         {
@@ -467,7 +492,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
             return (false, false, blocked);
         }
 
-        while (DateTime.UtcNow < deadline)
+        while (enterSw.Elapsed < enterDeadline)
         {
             ct.ThrowIfCancellationRequested();
             var items = WonderlandVisionHelper.CaptureOcrItems(_runtime);
@@ -547,7 +572,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 awayFromLobbyFrames = 0;
                 noButtonStreak = 0;
                 lastLlmClick = null;
-                lobbyTransitUntil = DateTime.UtcNow.AddSeconds(22);
+                lobbyTransitUntil = enterSw.Elapsed + TimeSpan.FromSeconds(22);
                 lobbyF6Retried = false;
                 startClickStreak = 0;
                 joinReadyAttempts = 0;
@@ -670,9 +695,9 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
             awayFromLobbyFrames = 0;
 
             // 「前往大厅」传送加载期间静默等待，避免落地瞬间误调用 LLM 或误判 abort
-            if (lobbyTransitUntil is { } until && DateTime.UtcNow < until)
+            if (lobbyTransitUntil is { } until && enterSw.Elapsed < until)
             {
-                if ((until - DateTime.UtcNow).TotalSeconds < 8 && !lobbyF6Retried && IsMainUiVisible())
+                if ((until - enterSw.Elapsed).TotalSeconds < 8 && !lobbyF6Retried && IsMainUiVisible())
                 {
                     logger.LogDebug("智能奇域：前往大厅等待窗口将结束，尝试按 F6 拉起面板");
                     InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_F6);
@@ -723,7 +748,11 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                                      || (string.Equals(llmAction.Action, "press_key", StringComparison.OrdinalIgnoreCase)
                                          && !string.Equals(llmAction.Key, "ESC", StringComparison.OrdinalIgnoreCase))))
                     {
-                        if (!IsWonderlandPanelOpen() && !WonderlandEventParser.IsRoomScreen(lastItems))
+                        var afterLlmItems = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+                        lastItems = afterLlmItems;
+                        if (!IsWonderlandPanelOpen()
+                            && !WonderlandEventParser.IsRoomScreen(afterLlmItems)
+                            && !WonderlandEventParser.IsStageDetailPage(afterLlmItems))
                         {
                             triggeredStart = true;
                         }
@@ -754,7 +783,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
         var exitAttempted = false;
         var llmExitTried = false;
         var escPresses = 0;
-        DateTime? lastEscAt = null;
+        TimeSpan? lastEscAt = null;
         var menuDumped = false;
 
         logger.LogInformation("智能奇域挑战：局内保活等待「{Stage}」（最低 {MinS}s，上限 {MaxS}s）",
@@ -813,24 +842,24 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 WonderlandVisionHelper.PressAllowedKey("ESC");
                 exitAttempted = true;
                 escPresses = 1;
-                lastEscAt = DateTime.UtcNow;
+                lastEscAt = sw.Elapsed;
                 await _runtime.Delay(1000, ct).ConfigureAwait(false);
                 continue;
             }
 
             // ESC 后 4s 仍未发现退出入口：记录一次完整 OCR 摘要，便于定位真实菜单文案
-            if (exitAttempted && !menuDumped && lastEscAt is { } dumpAt && DateTime.UtcNow - dumpAt > TimeSpan.FromSeconds(4))
+            if (exitAttempted && !menuDumped && lastEscAt is { } dumpAt && sw.Elapsed - dumpAt > TimeSpan.FromSeconds(4))
             {
                 menuDumped = true;
                 logger.LogInformation("智能奇域挑战：ESC 后未见退出入口，当前画面 OCR：{Summary}", SummarizeItems(items));
             }
 
             // ESC 可能被游戏吞键：8s 内仍无任何退出入口则补按，最多 3 次（避免反复开关菜单）
-            if (exitAttempted && escPresses < 3 && lastEscAt is { } escAt && DateTime.UtcNow - escAt > TimeSpan.FromSeconds(8))
+            if (exitAttempted && escPresses < 3 && lastEscAt is { } escAt && sw.Elapsed - escAt > TimeSpan.FromSeconds(8))
             {
                 WonderlandVisionHelper.PressAllowedKey("ESC");
                 escPresses++;
-                lastEscAt = DateTime.UtcNow;
+                lastEscAt = sw.Elapsed;
                 logger.LogInformation("智能奇域挑战：补按 ESC（第 {N}/3 次）", escPresses);
                 await _runtime.Delay(1000, ct).ConfigureAwait(false);
                 continue;
@@ -914,6 +943,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
         ILogger logger,
         CancellationToken ct)
     {
+        var backToTeyvatTried = false;
         for (var i = 0; i < 6; i++)
         {
             ct.ThrowIfCancellationRequested();
@@ -923,10 +953,14 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 return true;
             }
 
-            // 局内/大厅 ESC 菜单里有「返回提瓦特」时直接走官方已验证路径回到大世界，再按 F6 重新进活动页
-            if (await TryBackToTeyvatAsync(items, logger, ct).ConfigureAwait(false))
+            // 局内/大厅 ESC 菜单里有「返回提瓦特」时直接走官方已验证路径回到大世界，每轮最多尝试一次避免重复 90s 干等
+            if (!backToTeyvatTried && HasBackToTeyvatEntry(items))
             {
-                continue;
+                backToTeyvatTried = true;
+                if (await TryBackToTeyvatAsync(items, logger, ct).ConfigureAwait(false))
+                {
+                    continue;
+                }
             }
 
             if (WonderlandEventParser.IsRoomScreen(items))
@@ -1055,10 +1089,32 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                     WonderlandVisionHelper.ClickNormalized(_runtime, claimBtn.CenterX, claimBtn.CenterY);
                     claimClicks++;
                     await _runtime.Delay(1300, ct).ConfigureAwait(false);
+
+                    // 关闭里程碑领取后的获得物品全屏遮罩
+                    var postClaimItems = WonderlandVisionHelper.CaptureOcrItems(_runtime);
+                    var postConfirm = WonderlandEventParser.FindButton(postClaimItems, WonderlandButtonKind.ConfirmOrContinue);
+                    if (postConfirm != null)
+                    {
+                        WonderlandVisionHelper.ClickNormalized(_runtime, postConfirm.CenterX, postConfirm.CenterY);
+                    }
+                    else
+                    {
+                        WonderlandVisionHelper.ClickNormalized(_runtime, 0.50, 0.90);
+                    }
+
+                    await _runtime.Delay(700, ct).ConfigureAwait(false);
                 }
 
-                WonderlandVisionHelper.PressAllowedKey("ESC");
-                await _runtime.Delay(800, ct).ConfigureAwait(false);
+                for (var esc = 0; esc < 2; esc++)
+                {
+                    if (WonderlandEventParser.IsActivityPage(WonderlandVisionHelper.CaptureOcrItems(_runtime)))
+                    {
+                        break;
+                    }
+
+                    WonderlandVisionHelper.PressAllowedKey("ESC");
+                    await _runtime.Delay(800, ct).ConfigureAwait(false);
+                }
             }
 
             // 3. 确保回到活动页后核验积分变化
@@ -1195,20 +1251,7 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
             if (backFound)
             {
                 logger.LogInformation("智能奇域挑战：正在从千星奇域大厅返回提瓦特");
-                using (var ra = _runtime.CaptureToRectArea())
-                {
-                    Bv.FindAndClick(ra, ElementRecognition.Get("BtnBackTeyvat", ra));
-                }
-
-                await _runtime.Delay(800, ct).ConfigureAwait(false);
-                TryClickConfirmTemplate();
-                await NewRetry.WaitForElementAppear(
-                    _runtime,
-                    ElementRecognition.Get("PaimonMenu", _runtime.SystemInfo),
-                    () => { },
-                    ct,
-                    60,
-                    1000).ConfigureAwait(false);
+                await TryBackToTeyvatAsync(WonderlandVisionHelper.CaptureOcrItems(_runtime), logger, ct).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is not NormalEndException and not OperationCanceledException)
@@ -1287,7 +1330,8 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
             var backRegion = ra.Find(ElementRecognition.Get("BtnBackTeyvat", ra));
             if (!backRegion.IsEmpty())
             {
-                clicked = Bv.FindAndClick(ra, ElementRecognition.Get("BtnBackTeyvat", ra));
+                backRegion.Click();
+                clicked = true;
             }
         }
 
@@ -1322,8 +1366,21 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 }
                 else
                 {
-                    confirmedByTemplate = Bv.FindAndClick(ra, ElementRecognition.Get("BtnBlackConfirm", ra))
-                                          || Bv.FindAndClick(ra, ElementRecognition.Get("BtnWhiteConfirm", ra));
+                    var blackConfirm = ra.Find(ElementRecognition.Get("BtnBlackConfirm", ra));
+                    if (!blackConfirm.IsEmpty())
+                    {
+                        blackConfirm.Click();
+                        confirmedByTemplate = true;
+                    }
+                    else
+                    {
+                        var whiteConfirm = ra.Find(ElementRecognition.Get("BtnWhiteConfirm", ra));
+                        if (!whiteConfirm.IsEmpty())
+                        {
+                            whiteConfirm.Click();
+                            confirmedByTemplate = true;
+                        }
+                    }
                 }
             }
 
@@ -1345,9 +1402,8 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
                 logger.LogInformation("智能奇域挑战：等待回到主界面第 {N}s，菜单仍开着={Open}，OCR：{Summary}",
                     i + 1, menuStillOpen, SummarizeItems(diagItems));
 
-                // OCR 兜底点击确认/退出类按钮（已排除退出游戏/退出登录等危险文案）
-                var confirmBtn = WonderlandEventParser.FindButton(diagItems, WonderlandButtonKind.ConfirmOrContinue)
-                                 ?? WonderlandEventParser.FindButton(diagItems, WonderlandButtonKind.ExitStage);
+                // OCR 兜底仅点击明确的确认/继续按钮（已排除取消与退出游戏等危险文案）
+                var confirmBtn = WonderlandEventParser.FindButton(diagItems, WonderlandButtonKind.ConfirmOrContinue);
                 if (confirmBtn != null)
                 {
                     logger.LogInformation("智能奇域挑战：OCR 点击离开确认「{Text}」", confirmBtn.Text);
@@ -1359,7 +1415,12 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
             if (menuStillOpen && i % 5 == 4)
             {
                 using var raRe = _runtime.CaptureToRectArea();
-                Bv.FindAndClick(raRe, ElementRecognition.Get("BtnBackTeyvat", raRe));
+                var backRe = raRe.Find(ElementRecognition.Get("BtnBackTeyvat", raRe));
+                if (!backRe.IsEmpty())
+                {
+                    backRe.Click();
+                }
+
                 logger.LogInformation("智能奇域挑战：菜单仍开着，重新点击「返回提瓦特」");
             }
 
@@ -1372,11 +1433,22 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
         }
 
         await _runtime.Delay(800, ct).ConfigureAwait(false);
-        return true;
+        return leftWonderland;
     }
 
     private static string SummarizeItems(IReadOnlyList<WonderlandOcrItem> items)
         => string.Join(" | ", items.Take(30).Select(i => $"{i.Text}@({i.CenterX:0.00},{i.CenterY:0.00})"));
+
+    private bool HasBackToTeyvatEntry(IReadOnlyList<WonderlandOcrItem> items)
+    {
+        if (WonderlandEventParser.FindButton(items, WonderlandButtonKind.BackToTeyvat) != null)
+        {
+            return true;
+        }
+
+        using var ra = _runtime.CaptureToRectArea();
+        return !ra.Find(ElementRecognition.Get("BtnBackTeyvat", ra)).IsEmpty();
+    }
 
     private bool IsWonderlandPanelOpen()
     {
@@ -1390,10 +1462,24 @@ public sealed class AutoWonderlandTask : ISoloTask<AutoWonderlandParam, NoData>
         return Bv.IsInMainUi(ra);
     }
 
-    private void TryClickConfirmTemplate()
+    private bool TryClickConfirmTemplate()
     {
         using var ra = _runtime.CaptureToRectArea();
-        Bv.FindAndClick(ra, ElementRecognition.Get("BtnBlackConfirm", ra));
+        var blackConfirm = ra.Find(ElementRecognition.Get("BtnBlackConfirm", ra));
+        if (!blackConfirm.IsEmpty())
+        {
+            blackConfirm.Click();
+            return true;
+        }
+
+        var whiteConfirm = ra.Find(ElementRecognition.Get("BtnWhiteConfirm", ra));
+        if (!whiteConfirm.IsEmpty())
+        {
+            whiteConfirm.Click();
+            return true;
+        }
+
+        return false;
     }
 
     private static string[] ParseKeywords(string? raw)

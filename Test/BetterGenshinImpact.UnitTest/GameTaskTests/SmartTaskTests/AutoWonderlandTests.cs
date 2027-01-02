@@ -342,6 +342,38 @@ public sealed class AutoWonderlandTests
     }
 
     [Fact]
+    public void FindButton_BlocksCancelVariants_MatchesTapBlankContinue_AndFiltersRoomCards()
+    {
+        var cancelItems = new List<WonderlandOcrItem>
+        {
+            new("取消退出", 0.40, 0.60),
+            new("取消确认", 0.50, 0.60),
+            new("取消", 0.60, 0.60)
+        };
+        Assert.Null(WonderlandEventParser.FindButton(cancelItems, WonderlandButtonKind.ExitStage));
+        Assert.Null(WonderlandEventParser.FindButton(cancelItems, WonderlandButtonKind.ConfirmOrContinue));
+
+        var continueItems = new List<WonderlandOcrItem>
+        {
+            new("获得物品", 0.50, 0.30),
+            new("点击空白区域继续", 0.50, 0.85)
+        };
+        Assert.Equal("点击空白区域继续", WonderlandEventParser.FindButton(continueItems, WonderlandButtonKind.ConfirmOrContinue)?.Text);
+
+        var stageItems = new List<WonderlandOcrItem>
+        {
+            new("返回房间", 0.20, 0.30),
+            new("组队招募", 0.35, 0.30),
+            new("更换关卡", 0.50, 0.30),
+            new("允许加入房间", 0.65, 0.30),
+            new("提瓦特漂流瓶", 0.50, 0.55)
+        };
+        var cards = WonderlandEventParser.ParseStageListPage(stageItems);
+        Assert.Single(cards);
+        Assert.Equal("提瓦特漂流瓶", cards[0].Name);
+    }
+
+    [Fact]
     public void WonderlandMemoryStore_ProtectsCorruptFile_ClonesSnapshot_AndAutoBlocksAfterTwoFailures()
     {
         var corruptDir = Path.Combine(Path.GetTempPath(), $"bgi_wonderland_corrupt_{Guid.NewGuid():N}");
