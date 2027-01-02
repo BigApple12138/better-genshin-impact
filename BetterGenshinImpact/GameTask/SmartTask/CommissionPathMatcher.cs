@@ -198,6 +198,7 @@ public static class CommissionPathMatcher
         var normTitle = Normalize(commissionTitle);
         PathCandidate? bestTitleContinuation = null;
         var bestTitleContinuationStartDist = double.MaxValue;
+        var bestTitleContinuationEndDist = double.MaxValue;
         PathCandidate? bestTitleTp = null;
         var bestTitleTpDist = double.MaxValue;
         PathCandidate? bestTitleAny = null;
@@ -214,8 +215,9 @@ public static class CommissionPathMatcher
                 continue;
             }
 
-            var dist = Math.Sqrt((c.TargetX - objectiveX) * (c.TargetX - objectiveX) + (c.TargetY - objectiveY) * (c.TargetY - objectiveY));
-            if (c.StartTargetX is { } sx && c.StartTargetY is { } sy)
+            var endDist = Math.Sqrt((c.TargetX - objectiveX) * (c.TargetX - objectiveX) + (c.TargetY - objectiveY) * (c.TargetY - objectiveY));
+            var dist = endDist;
+            if (c.HasTeleportStart && c.StartTargetX is { } sx && c.StartTargetY is { } sy)
             {
                 var startDist = Math.Sqrt((sx - objectiveX) * (sx - objectiveX) + (sy - objectiveY) * (sy - objectiveY));
                 dist = Math.Min(dist, startDist);
@@ -240,15 +242,21 @@ public static class CommissionPathMatcher
                             + (contStartY.Value - playerY.Value) * (contStartY.Value - playerY.Value));
                         if (playerStartDist <= MaxContinuationStartDistance)
                         {
-                            var isCloser = playerStartDist < bestTitleContinuationStartDist - 5.0;
+                            // 多分支续段竞选：先比终点是否更接近真实目标，再比起跑距离，最后按文件名打破平局
+                            var isEndCloser = endDist < bestTitleContinuationEndDist - 15.0;
+                            var isEndTie = Math.Abs(endDist - bestTitleContinuationEndDist) <= 15.0;
+                            var isStartCloser = playerStartDist < bestTitleContinuationStartDist - 5.0;
                             var isTieEarlier = bestTitleContinuation != null
                                                && Math.Abs(playerStartDist - bestTitleContinuationStartDist) <= 5.0
                                                && string.Compare(
                                                    Path.GetFileName(c.FilePath),
                                                    Path.GetFileName(bestTitleContinuation.FilePath),
                                                    StringComparison.OrdinalIgnoreCase) < 0;
-                            if (bestTitleContinuation == null || isCloser || isTieEarlier)
+                            if (bestTitleContinuation == null
+                                || isEndCloser
+                                || (isEndTie && (isStartCloser || isTieEarlier)))
                             {
+                                bestTitleContinuationEndDist = endDist;
                                 bestTitleContinuationStartDist = playerStartDist;
                                 bestTitleContinuation = c;
                             }

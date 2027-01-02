@@ -250,6 +250,13 @@ public sealed class GameObserver
         if (trackerText.Contains("任务完成", StringComparison.Ordinal)
             && !(TrackerReader.ParseProgress(trackerText) is { } progress && progress.Current < progress.Total))
         {
+            var completedCandidate = !string.IsNullOrWhiteSpace(session.ActiveCommissionTitle)
+                ? session.ActiveCommissionTitle
+                : session.ActiveCommissionKnowledge?.Title;
+            if (!string.IsNullOrWhiteSpace(completedCandidate))
+            {
+                session.PendingCompletedCommissionTitle = completedCandidate.Trim();
+            }
             session.ResetForCompletedOrSwitchedCommission();
             return;
         }
@@ -260,6 +267,13 @@ public sealed class GameObserver
             if (matched != null
                 && !string.Equals(matched.Title, session.ActiveCommissionKnowledge.Title, StringComparison.Ordinal))
             {
+                var previousTitle = !string.IsNullOrWhiteSpace(session.ActiveCommissionTitle)
+                    ? session.ActiveCommissionTitle
+                    : session.ActiveCommissionKnowledge.Title;
+                if (!string.IsNullOrWhiteSpace(previousTitle))
+                {
+                    session.PendingCompletedCommissionTitle = previousTitle.Trim();
+                }
                 session.ResetForCompletedOrSwitchedCommission();
                 session.ActiveCommissionTitle = matched.Title;
                 session.ActiveCommissionKnowledge = matched;

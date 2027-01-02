@@ -148,7 +148,9 @@ public static class SmartFallbackPolicy
         var hasActiveTrackedDistance = obs.UiState == SmartUiState.MainUi
             && distance is > 0
             && !string.IsNullOrWhiteSpace(obs.Tracker?.Text)
-            && obs.LastTool is "read_commissions" or "track_commission";
+            && obs.LastToolCode == "ok"
+            && (obs.LastTool == "track_commission"
+                || (obs.LastTool == "read_commissions" && intent != CommissionIntent.Unknown));
         if (obs.Tracker?.MarkerXNormalized != null || shouldWalkAfterTeleport || hasActiveTrackedDistance || activeTimedChallenge)
         {
             var walkArgs = new JObject { ["seconds"] = 8 };

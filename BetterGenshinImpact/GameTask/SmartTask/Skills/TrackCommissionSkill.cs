@@ -132,6 +132,7 @@ public sealed class TrackCommissionSkill : ISmartSkill
             {
                 session.ResetNavigationStateForNewCommission();
             }
+            session.PendingCompletedCommissionTitle = null;
             session.ActiveCommissionTitle = clickedText;
 
             var knowledgeBase = new CommissionKnowledgeBase();

@@ -793,12 +793,13 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
 
     /// <summary>
     /// 生成供本地委托路径匹配的去重候选标题序列：依次尝试当前活跃标题、知识库反推标题，
-    /// 以及活跃标题为空时今日委托列表中的全部候选标题（不直接投入整句追踪文案，配合 250 坐标容差防止误命中）。
+    /// 仅在两者均为空时才回退今日委托列表中的未完成候选标题（避免 250m 容差内串台命中其他委托路径）。
     /// </summary>
     internal static IReadOnlyList<string> BuildPathMatchTitles(
         string? activeTitle,
         string? trackerText,
-        CommissionList? lastCommissions)
+        CommissionList? lastCommissions,
+        ISet<string>? untrackableNames = null)
     {
         var list = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -818,10 +819,19 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             AddUnique(knowledge.Title);
         }
 
-        if (lastCommissions?.Entries != null)
+        if (list.Count == 0 && lastCommissions?.Entries != null)
         {
             foreach (var entry in lastCommissions.Entries)
             {
+                if (untrackableNames is { Count: > 0 })
+                {
+                    var normEntry = SmartSkillSession.NormalizeCommissionName(entry.Name);
+                    if (!string.IsNullOrEmpty(normEntry) && untrackableNames.Contains(normEntry))
+                    {
+                        continue;
+                    }
+                }
+
                 AddUnique(entry.Name);
             }
         }
@@ -927,7 +937,7 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
 
         PathingTask? matchedPath = null;
         string? matchedByTitle = null;
-        var titles = BuildPathMatchTitles(session.ActiveCommissionTitle, initialTrackerText, session.LastCommissions);
+        var titles = BuildPathMatchTitles(session.ActiveCommissionTitle, initialTrackerText, session.LastCommissions, session.UntrackableCommissionNames);
         foreach (var candidateTitle in titles)
         {
             var titleExcluded = new HashSet<string>(excludedPaths, StringComparer.OrdinalIgnoreCase);

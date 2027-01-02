@@ -1186,4 +1186,86 @@ public sealed class SmartAgentPlatformTests
         bus.PublishVisionUpdate(SmartUiState.BigMap, false, null, 1920, t0.AddMilliseconds(800), cameraAngle: null);
         Assert.Null(bus.Latest.CameraAngle);
     }
+
+    [Fact]
+    public void GameObserver_PendingCompletedTitle_RecordsOldCommissionWithoutBlockingNewAutoTracked()
+    {
+        var session = new SmartSkillSession
+        {
+            MarkerMode = QuestMarkerMode.CommissionPurple,
+            ActiveCommissionTitle = "圆滚滚的易爆品",
+            ActiveCommissionKnowledge = CommissionKnowledgeBase.FindBestMatch(CommissionKnowledgeBase.BuiltinEntries, "圆滚滚的易爆品")
+        };
+        var kb = new CommissionKnowledgeBase();
+
+        // 模拟游戏在打完后自动切追踪到「极速前进」
+        GameObserver.SyncSessionCommissionContext(session, kb, "极速前进 在限定时间内抵达终点 327m");
+        Assert.Equal("圆滚滚的易爆品", session.PendingCompletedCommissionTitle);
+        Assert.Equal("极速前进", session.ActiveCommissionTitle);
+
+        // 模拟委托完成瞬间闪出「任务完成」字样
+        session.ActiveCommissionTitle = "说到做到";
+        session.ActiveCommissionKnowledge = null;
+        GameObserver.SyncSessionCommissionContext(session, kb, "说到做到！ 任务完成");
+        Assert.Equal("说到做到", session.PendingCompletedCommissionTitle);
+        Assert.Equal(string.Empty, session.ActiveCommissionTitle);
+    }
+
+    [Fact]
+    public void CommissionPathMatcher_ContinuationSegments_RejectsFarBranchAndPicksClosestEndpoint()
+    {
+        var candidates = new[]
+        {
+            new CommissionPathMatcher.PathCandidate(
+                @"C:\paths\说到做到-山腰.json",
+                "说到做到-山腰",
+                "Teyvat",
+                TargetX: -1450.0,
+                TargetY: 1920.0,
+                HasTeleportStart: false,
+                StartTargetX: -1088.0,
+                StartTargetY: 1769.0,
+                StartX: -1088.0,
+                StartY: 1769.0),
+            new CommissionPathMatcher.PathCandidate(
+                @"C:\paths\说到做到-山脚.json",
+                "说到做到-山脚",
+                "Teyvat",
+                TargetX: -1195.0,
+                TargetY: 1640.0,
+                HasTeleportStart: false,
+                StartTargetX: -1088.0,
+                StartTargetY: 1769.0,
+                StartX: -1088.0,
+                StartY: 1769.0)
+        };
+
+        // 玩家刚和查耶维奇对话完，真实目标在 (-1190, 1645)；应拒绝偏 394m 的山腰分支并选中终点更近的山脚
+        var hit = CommissionPathMatcher.MatchBestCandidate(candidates, "说到做到", -1190.0, 1645.0, playerX: -1087.5, playerY: 1768.8);
+        Assert.NotNull(hit);
+        Assert.Equal("说到做到-山脚", hit!.Name);
+    }
+
+    [Fact]
+    public void BuildPathMatchTitles_DoesNotMixOtherCommissionsWhenActiveOrKnowledgeResolved()
+    {
+        var list = new CommissionList(
+            true,
+            2,
+            4,
+            [
+                new CommissionEntry(0, "极速前进", "极速前进"),
+                new CommissionEntry(1, "圆滚滚的易爆品", "圆滚滚的易爆品")
+            ],
+            "每日委托奖励 2/4");
+
+        // 已有活跃标题「极速前进」时不得把候选中的「圆滚滚的易爆品」混入路径匹配
+        var withActive = TeleportNearObjectiveSkill.BuildPathMatchTitles("极速前进", "在限定时间内抵达终点 327m", list);
+        Assert.Equal(["极速前进"], withActive);
+
+        // 无活跃标题与知识库命中时才回退今日候选，且排除已完成/不可追踪委托
+        var untrackable = new HashSet<string>(StringComparer.Ordinal) { SmartSkillSession.NormalizeCommissionName("圆滚滚的易爆品") };
+        var fallback = TeleportNearObjectiveSkill.BuildPathMatchTitles(null, "未知追踪文本 50m", list, untrackable);
+        Assert.Equal(["极速前进"], fallback);
+    }
 }

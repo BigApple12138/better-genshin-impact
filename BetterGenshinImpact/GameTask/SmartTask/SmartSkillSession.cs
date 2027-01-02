@@ -74,6 +74,12 @@ public sealed class SmartSkillSession
     /// </summary>
     public HashSet<string> UntrackableCommissionNames { get; } = new(System.StringComparer.Ordinal);
 
+    /// <summary>
+    /// 刚完成或刚被游戏自动切换离开的上一条委托标题，供紧随其后的 <c>read_commissions</c> 核验完成数增长后精准记入已完成/不可追踪集合，
+    /// 避免在自动切追踪后误将下一条未完成委托屏蔽。
+    /// </summary>
+    public string? PendingCompletedCommissionTitle { get; set; }
+
     public HashSet<string> FailedPathFiles { get; } = new(System.StringComparer.OrdinalIgnoreCase);
 
     /// <summary>

@@ -64,24 +64,48 @@ public sealed class ReadCommissionsSkill : ISmartSkill
             session.LastCommissions = list;
             if (prevDone != null && list.DoneCount > prevDone.Value)
             {
-                // 委托完成数增长说明上一条委托已结束，先记录其标题到已完成/不可追踪集合避免 LLM 重复选中，再清空旧缓存
-                var completedTitle = !string.IsNullOrWhiteSpace(session.ActiveCommissionTitle)
-                    ? session.ActiveCommissionTitle
-                    : session.ActiveCommissionKnowledge?.Title;
-                foreach (var titleCandidate in new[] { session.ActiveCommissionTitle, session.ActiveCommissionKnowledge?.Title })
+                // 优先消费 GameObserver 在完成闪字或自动切追踪前保存的上一条委托标题，避免误屏蔽新切出的未完成委托
+                var pendingCompleted = session.PendingCompletedCommissionTitle?.Trim();
+                if (!string.IsNullOrWhiteSpace(pendingCompleted))
                 {
-                    var normCompleted = SmartSkillSession.NormalizeCommissionName(titleCandidate);
-                    if (!string.IsNullOrEmpty(normCompleted))
+                    var normPending = SmartSkillSession.NormalizeCommissionName(pendingCompleted);
+                    if (!string.IsNullOrEmpty(normPending))
                     {
-                        session.UntrackableCommissionNames.Add(normCompleted);
+                        session.UntrackableCommissionNames.Add(normPending);
+                    }
+                    TaskControl.Logger.LogInformation("智能委托：已完成委托「{Title}」，已自动移出后续候选列表", pendingCompleted);
+                    session.PendingCompletedCommissionTitle = null;
+
+                    var normActive = SmartSkillSession.NormalizeCommissionName(session.ActiveCommissionTitle);
+                    if (string.IsNullOrEmpty(normActive) || string.Equals(normActive, normPending, StringComparison.Ordinal))
+                    {
+                        session.ResetForCompletedOrSwitchedCommission();
                     }
                 }
-                if (!string.IsNullOrWhiteSpace(completedTitle))
+                else
                 {
-                    TaskControl.Logger.LogInformation("智能委托：已完成委托「{Title}」，已自动移出后续候选列表", completedTitle.Trim());
-                }
+                    var completedTitle = !string.IsNullOrWhiteSpace(session.ActiveCommissionTitle)
+                        ? session.ActiveCommissionTitle
+                        : session.ActiveCommissionKnowledge?.Title;
+                    foreach (var titleCandidate in new[] { session.ActiveCommissionTitle, session.ActiveCommissionKnowledge?.Title })
+                    {
+                        var normCompleted = SmartSkillSession.NormalizeCommissionName(titleCandidate);
+                        if (!string.IsNullOrEmpty(normCompleted))
+                        {
+                            session.UntrackableCommissionNames.Add(normCompleted);
+                        }
+                    }
+                    if (!string.IsNullOrWhiteSpace(completedTitle))
+                    {
+                        TaskControl.Logger.LogInformation("智能委托：已完成委托「{Title}」，已自动移出后续候选列表", completedTitle.Trim());
+                    }
 
-                session.ResetForCompletedOrSwitchedCommission();
+                    session.ResetForCompletedOrSwitchedCommission();
+                }
+            }
+            else if (prevDone != null && list.DoneCount == prevDone.Value)
+            {
+                session.PendingCompletedCommissionTitle = null;
             }
             var data = JsonConvert.SerializeObject(new
             {

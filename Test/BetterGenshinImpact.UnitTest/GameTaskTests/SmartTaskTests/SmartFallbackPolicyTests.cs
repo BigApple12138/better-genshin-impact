@@ -552,4 +552,30 @@ public sealed class SmartFallbackPolicyTests
         Assert.Equal("walk_toward_objective", decision!.Tool);
         Assert.True(decision.Args["sprint"]!.Value<bool>());
     }
+
+    [Fact]
+    public void Decide_MainUiAfterFailedTrackCommissionOrNonCommissionTracker_DoesNotBlindWalk()
+    {
+        // track_commission 失败（already_completed）后不应盲目朝无关距离行走
+        var failedTrackObs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Commissions = new CommissionList(true, 3, 4, [new CommissionEntry(0, "极速前进", "极速前进")], ""),
+            Tracker = new TrackerObservation("在限定时间内抵达终点 92m", 92, null, null),
+            LastTool = "track_commission",
+            LastToolCode = "already_completed"
+        };
+        Assert.NotEqual("walk_toward_objective", SmartFallbackPolicy.Decide(failedTrackObs)?.Tool);
+
+        // read_commissions 后若追踪栏是未识别意图的普通任务文本（非委托意图），不应盲走
+        var unknownIntentObs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Commissions = new CommissionList(true, 3, 4, [new CommissionEntry(0, "极速前进", "极速前进")], ""),
+            Tracker = new TrackerObservation("前往蒙德城 80m", 80, null, null),
+            LastTool = "read_commissions",
+            LastToolCode = "ok"
+        };
+        Assert.NotEqual("walk_toward_objective", SmartFallbackPolicy.Decide(unknownIntentObs)?.Tool);
+    }
 }
