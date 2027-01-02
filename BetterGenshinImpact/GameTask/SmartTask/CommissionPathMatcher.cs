@@ -466,17 +466,68 @@ public static class CommissionPathMatcher
             }
         }
 
-        // 家族 B：__<委托名>-2..5.json（仅对战斗/限时类启用，避免误串对话/送餐类任务）
+        // 家族 B：__<委托名>-2..5.json（仅对战斗/限时类启用，避免误串对话/送餐类任务；同时兼容目录去标点而文件名带标点）
         if (includeNumberedCombatStages && !foundFamilyA && !string.IsNullOrEmpty(parentDir))
         {
+            var normParent = Normalize(parentDir);
             for (var n = 2; n <= 5; n++)
             {
+                var foundStageN = false;
                 foreach (var prefix in prefixes)
                 {
                     var candidate = Path.Combine(dir, $"{prefix}__{parentDir}-{n}.json");
-                    if (File.Exists(candidate) && seen.Add(candidate))
+                    if (!candidate.EndsWith(".backup.json", StringComparison.OrdinalIgnoreCase)
+                        && !candidate.EndsWith(".bak.json", StringComparison.OrdinalIgnoreCase)
+                        && File.Exists(candidate)
+                        && seen.Add(candidate))
                     {
                         stages.Add(new SequentialStage(candidate, SequentialStageKind.CombatThenMove));
+                        foundStageN = true;
+                        break;
+                    }
+                }
+
+                if (foundStageN || normParent.Length < 2)
+                {
+                    continue;
+                }
+
+                var suffix = $"-{n}.json";
+                foreach (var prefix in prefixes)
+                {
+                    var patternPrefix = $"{prefix}__";
+                    string[] matches;
+                    try
+                    {
+                        matches = Directory.GetFiles(dir, $"{patternPrefix}*-{n}.json");
+                    }
+                    catch (Exception)
+                    {
+                        continue;
+                    }
+
+                    var matchedFile = matches.FirstOrDefault(m =>
+                    {
+                        if (m.EndsWith(".backup.json", StringComparison.OrdinalIgnoreCase)
+                            || m.EndsWith(".bak.json", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return false;
+                        }
+
+                        var fileName = Path.GetFileName(m);
+                        if (!fileName.StartsWith(patternPrefix, StringComparison.OrdinalIgnoreCase)
+                            || !fileName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return false;
+                        }
+
+                        var middle = fileName[patternPrefix.Length..^suffix.Length];
+                        return string.Equals(Normalize(middle), normParent, StringComparison.Ordinal);
+                    });
+
+                    if (matchedFile != null && seen.Add(matchedFile))
+                    {
+                        stages.Add(new SequentialStage(matchedFile, SequentialStageKind.CombatThenMove));
                         break;
                     }
                 }

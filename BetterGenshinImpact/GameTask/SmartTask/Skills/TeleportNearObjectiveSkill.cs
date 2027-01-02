@@ -1053,7 +1053,8 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                     {
                         var postText = postTracker?.Text ?? string.Empty;
                         var needFollowUp = isTimedChallenge
-                                           || !postText.Contains("任务完成", StringComparison.Ordinal);
+                            ? challengeActivated
+                            : !postText.Contains("任务完成", StringComparison.Ordinal);
                         if (needFollowUp)
                         {
                             var (stagesCompleted, earlyStopResult, stopReason) = await RunSequentialCombatStagesAsync(
@@ -1197,6 +1198,11 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
             {
                 TaskControl.Logger.LogWarning("智能委托：第 {StageNo} 段路径「{Name}」未完全走完，中止后续串联", stageNo, stageName);
                 return (completed, null, "stage_path_failed");
+            }
+
+            if (!isTimedChallenge)
+            {
+                session.CompletedPathFiles.Add(stageFile);
             }
 
             completed++;

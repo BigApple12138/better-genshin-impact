@@ -16,7 +16,6 @@ using BetterGenshinImpact.Pulonia.Services;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 
 namespace BetterGenshinImpact.Pulonia.Executors;
 
@@ -169,8 +168,8 @@ public sealed class PuloniaSoloTaskExecutor : IPuloniaTaskExecutor
     }
 
     /// <summary>
-    /// 判断指定独立任务是否应由编排器在启动前第一时间执行非战斗阵亡检测。
-    /// 排除领邮件、尘歌壶、千星奇域、七圣召唤等非大世界战斗任务，以及内部自带开局体检的 smart_daily_commission（避免重复检测）。
+    /// 判断指定独立任务是否应在启动前执行非战斗阵亡检测；统一转发至 <see cref="PartyDeadAvatarDetector.ShouldCheckBeforeSoloTask"/>
+    /// （涵盖全部 9 类大世界/战斗任务，并由统一入口按实例 3 秒防重复）。
     /// </summary>
     /// <param name="taskId">独立任务标识。</param>
     /// <returns>需要在任务启动前执行阵亡检测时返回 true。</returns>

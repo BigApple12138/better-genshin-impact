@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
@@ -54,9 +55,23 @@ public static class PartyDeadAvatarDetector
     /// <summary>同实例短冷却防重复体检窗口（秒），避免 TaskRunner/Pulonia 与任务自身在开局 3 秒内重复体检。</summary>
     private const double DedupeCooldownSeconds = 3.0;
 
-    private static readonly object DedupeLock = new();
+    /// <summary>按运行实例隔离的体检防重状态。</summary>
+    private sealed class DedupeState
+    {
+        public readonly object Gate = new();
+        public TimeSpan? LastCompletedCheckAt;
+    }
+
+    /// <summary>单次体检的内部结果分类，区分未就绪跳过与已完成扫描。</summary>
+    private enum DeadAvatarCheckOutcome
+    {
+        SkippedNotReady,
+        CheckedAllAlive,
+        RecoveredAtStatue
+    }
+
     private static readonly Stopwatch DedupeClock = Stopwatch.StartNew();
-    private static TimeSpan? _lastAliveCheckAt;
+    private static readonly ConditionalWeakTable<GameRuntime, DedupeState> DedupeStates = new();
 
     /// <summary>
     /// 判断指定独立任务是否需要在启动前第一时间执行非战斗阵亡检测。
@@ -90,9 +105,11 @@ public static class PartyDeadAvatarDetector
             return false;
         }
 
-        lock (DedupeLock)
+        ArgumentNullException.ThrowIfNull(runtime);
+        var state = DedupeStates.GetOrCreateValue(runtime);
+        lock (state.Gate)
         {
-            if (_lastAliveCheckAt is { } lastAt
+            if (state.LastCompletedCheckAt is { } lastAt
                 && (DedupeClock.Elapsed - lastAt).TotalSeconds < DedupeCooldownSeconds)
             {
                 return false;
@@ -102,13 +119,17 @@ public static class PartyDeadAvatarDetector
         var label = string.IsNullOrWhiteSpace(displayName) ? $"任务「{taskId}」开局阵亡检测" : $"任务「{displayName}」开局阵亡检测";
         try
         {
-            var recovered = await CheckAndRecoverDeadAvatarsAsync(runtime, config, ct, label).ConfigureAwait(false);
-            lock (DedupeLock)
+            var outcome = await CheckAndRecoverDeadAvatarsCoreAsync(runtime, config, ct, label).ConfigureAwait(false);
+            // 仅当确实在非战斗主界面完成了扫描或恢复时才更新冷却，避免加载期被跳过后误拦截后续体检
+            if (outcome is DeadAvatarCheckOutcome.CheckedAllAlive or DeadAvatarCheckOutcome.RecoveredAtStatue)
             {
-                _lastAliveCheckAt = DedupeClock.Elapsed;
+                lock (state.Gate)
+                {
+                    state.LastCompletedCheckAt = DedupeClock.Elapsed;
+                }
             }
 
-            return recovered;
+            return outcome == DeadAvatarCheckOutcome.RecoveredAtStatue;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -148,6 +169,14 @@ public static class PartyDeadAvatarDetector
         AllConfig config,
         CancellationToken ct,
         string sceneLabel = "切队阵亡检测")
+        => await CheckAndRecoverDeadAvatarsCoreAsync(runtime, config, ct, sceneLabel).ConfigureAwait(false)
+           == DeadAvatarCheckOutcome.RecoveredAtStatue;
+
+    private static async Task<DeadAvatarCheckOutcome> CheckAndRecoverDeadAvatarsCoreAsync(
+        GameRuntime runtime,
+        AllConfig config,
+        CancellationToken ct,
+        string sceneLabel)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(config);
@@ -156,7 +185,7 @@ public static class PartyDeadAvatarDetector
         // 守卫 1：战斗状态标志活跃时绝不检查、绝不传神像
         if (AutoFightTask.FightStatusFlag)
         {
-            return false;
+            return DeadAvatarCheckOutcome.SkippedNotReady;
         }
 
         List<int> suspectedSlots;
@@ -166,34 +195,34 @@ public static class PartyDeadAvatarDetector
         {
             if (frame.SrcMat == null || frame.SrcMat.Empty())
             {
-                return false;
+                return DeadAvatarCheckOutcome.SkippedNotReady;
             }
 
             // 守卫 2：必须位于非秘境的大世界主界面
             if (!Bv.IsInMainUi(frame) || Bv.IsInDomain(frame))
             {
-                return false;
+                return DeadAvatarCheckOutcome.SkippedNotReady;
             }
 
             // 守卫 3：视野内存在敌人血条（已接敌/战斗中）时绝不离开现场去神像
             if (HasVisibleEnemyBloodBar(runtime, frame, assetScale))
             {
                 Logger.LogDebug("{Scene}：视野内存在敌人血条，跳过神像恢复以免打断战斗", sceneLabel);
-                return false;
+                return DeadAvatarCheckOutcome.SkippedNotReady;
             }
 
             // 守卫 4：联机模式不随意切换全队或传送神像
             var multiStatus = PartyAvatarSideIndexHelper.DetectedMultiGameStatus(frame);
             if (multiStatus.IsInMultiGame)
             {
-                return false;
+                return DeadAvatarCheckOutcome.SkippedNotReady;
             }
 
             var (indexRects, iconRects) = PartyAvatarSideIndexHelper.GetAllIndexRects(
                 frame, multiStatus, Logger, runtime.SystemInfo);
             if (indexRects.Count == 0 || iconRects.Count == 0)
             {
-                return false;
+                return DeadAvatarCheckOutcome.SkippedNotReady;
             }
 
             activeIndex = PartyAvatarSideIndexHelper.GetAvatarIndexIsActiveWithContext(
@@ -204,7 +233,7 @@ public static class PartyDeadAvatarDetector
         if (suspectedSlots.Count == 0)
         {
             Logger.LogInformation("{Scene}：全员存活，无需前往七天神像", sceneLabel);
-            return false;
+            return DeadAvatarCheckOutcome.CheckedAllAlive;
         }
 
         Logger.LogInformation("{Scene}：初筛发现疑似阵亡槽位 [{Slots}]，开始切人二次确认",
@@ -216,7 +245,7 @@ public static class PartyDeadAvatarDetector
             ct.ThrowIfCancellationRequested();
             if (AutoFightTask.FightStatusFlag)
             {
-                return false;
+                return DeadAvatarCheckOutcome.SkippedNotReady;
             }
 
             if (slot < 1 || slot > SlotKeys.Length)
@@ -246,7 +275,7 @@ public static class PartyDeadAvatarDetector
             // 传送前最后一次确认未进入战斗状态
             if (AutoFightTask.FightStatusFlag)
             {
-                return false;
+                return DeadAvatarCheckOutcome.SkippedNotReady;
             }
 
             try
@@ -256,7 +285,7 @@ public static class PartyDeadAvatarDetector
                     .TpToStatueOfTheSeven()
                     .ConfigureAwait(false);
                 Logger.LogInformation("{Scene}：已前往七天神像完成全队复活与状态恢复", sceneLabel);
-                return true;
+                return DeadAvatarCheckOutcome.RecoveredAtStatue;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -269,7 +298,7 @@ public static class PartyDeadAvatarDetector
             catch (Exception ex)
             {
                 Logger.LogWarning(ex, "{Scene}：前往七天神像复活失败，继续执行后续任务", sceneLabel);
-                return false;
+                return DeadAvatarCheckOutcome.SkippedNotReady;
             }
         }
 
@@ -280,7 +309,7 @@ public static class PartyDeadAvatarDetector
             await runtime.Delay(250, ct).ConfigureAwait(false);
         }
 
-        return false;
+        return DeadAvatarCheckOutcome.CheckedAllAlive;
     }
 
     /// <summary>

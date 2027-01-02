@@ -1420,6 +1420,15 @@ public sealed class SmartAgentPlatformTests
             File.WriteAllText(d2After, "{}");
             Assert.Equal([d2After], CommissionPathMatcher.DiscoverSequentialStages(d2Main).Select(s => s.FilePath));
 
+            // 家族 B 标点归一化兜底（目录去标点、文件名带标点）
+            var dirBp = Path.Combine(tempRoot, "圆滚滚的大团骚乱");
+            Directory.CreateDirectory(dirBp);
+            var bpMain = Path.Combine(dirBp, "风起地-1___path.json");
+            var bp2 = Path.Combine(dirBp, "风起地-1__圆滚滚的，大团骚乱-2.json");
+            File.WriteAllText(bpMain, "{}");
+            File.WriteAllText(bp2, "{}");
+            Assert.Equal([bp2], CommissionPathMatcher.DiscoverSequentialStages(bpMain, includeNumberedCombatStages: true).Select(s => s.FilePath));
+
             // FindMatchingTask 跳过 .backup.json
             File.Delete(bMain);
             File.Delete(b2);
