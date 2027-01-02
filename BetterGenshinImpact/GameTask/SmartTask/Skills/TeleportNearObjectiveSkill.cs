@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
@@ -1040,6 +1041,34 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                             nameof(MapTypes.Teyvat));
                     }
 
+                    // 自动发现并串联同点位后续战斗寻路脚本（如 苍风高地-1__二次/三次/四次战斗寻路.json）
+                    var followUpStages = CommissionPathMatcher.DiscoverSequentialCombatStages(matchedPath.FullPath);
+                    if (followUpStages.Count > 0)
+                    {
+                        var postText = postTracker?.Text ?? string.Empty;
+                        var needFollowUp = isTimedChallenge
+                                           || !postText.Contains("任务完成", StringComparison.Ordinal);
+                        if (needFollowUp)
+                        {
+                            var (stagesCompleted, earlyStopResult, stopReason) = await RunSequentialCombatStagesAsync(
+                                runtime, config, session, pathExecutor, followUpStages, isTimedChallenge, ct)
+                                .ConfigureAwait(false);
+                            if (earlyStopResult != null)
+                            {
+                                return earlyStopResult;
+                            }
+
+                            var suffixNote = stopReason switch
+                            {
+                                "completed" => $"，串联第 {stagesCompleted} 段后已检测到任务完成",
+                                "challenge_ended" => $"，串联执行 {stagesCompleted}/{followUpStages.Count} 段后挑战已结束/重置",
+                                _ => $"并自动串联完成 {stagesCompleted}/{followUpStages.Count} 个后续战斗寻路段"
+                            };
+                            return new SmartToolResult(true, "ok",
+                                $"已命中本地委托路径「{pathDisplayName}」{suffixNote}");
+                        }
+                    }
+
                     return new SmartToolResult(true, "ok",
                         $"已命中本地委托路径「{pathDisplayName}」并沿路抵达目标点 ({matchPos.X:0.#}, {matchPos.Y:0.#})");
                 }
@@ -1066,6 +1095,96 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// 按顺序串联执行同点位后续战斗寻路段（清当前波次怪 → 执行下一段寻路）。
+    /// 限时模式下自动缩短单段战斗时间并由 AutoFightSkill 禁用战后拾取，遇阵亡神像复活立刻透传中止。
+    /// </summary>
+    private static async Task<(int CompletedStages, SmartToolResult? EarlyStopResult, string? StopReason)>
+        RunSequentialCombatStagesAsync(
+            GameRuntime runtime,
+            AllConfig config,
+            SmartSkillSession session,
+            PathExecutor pathExecutor,
+            IReadOnlyList<string> stageFiles,
+            bool isTimedChallenge,
+            CancellationToken ct)
+    {
+        var completed = 0;
+        var total = stageFiles.Count;
+        var fightSkill = new AutoFightSkill();
+
+        for (var i = 0; i < total; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var stageNo = i + 2;
+            var stageFile = stageFiles[i];
+
+            var preTracker = ReadPostPathTracker(runtime);
+            if (preTracker?.Text?.Contains("任务完成", StringComparison.Ordinal) == true)
+            {
+                return (completed, null, "completed");
+            }
+            if (isTimedChallenge
+                && !CommissionIntentClassifier.IsActiveTimedChallenge(preTracker?.Text)
+                && preTracker?.DistanceMeters is > 60)
+            {
+                return (completed, null, "challenge_ended");
+            }
+
+            TaskControl.Logger.LogInformation("智能委托：第 {StageNo} 段前速清当前波次敌人（限时={IsTimed}）",
+                stageNo, isTimedChallenge);
+            var fightArgs = new JObject
+            {
+                ["seconds"] = isTimedChallenge ? 18 : 25,
+                ["skip_distance_gate"] = true
+            };
+            var fightResult = await fightSkill.ExecuteAsync(runtime, config, session, fightArgs, ct).ConfigureAwait(false);
+            if (fightResult.Code == "recovered_at_statue")
+            {
+                return (completed, fightResult, "recovered_at_statue");
+            }
+
+            var midTracker = ReadPostPathTracker(runtime);
+            if (midTracker?.Text?.Contains("任务完成", StringComparison.Ordinal) == true)
+            {
+                return (completed, null, "completed");
+            }
+            if (isTimedChallenge
+                && !CommissionIntentClassifier.IsActiveTimedChallenge(midTracker?.Text)
+                && midTracker?.DistanceMeters is > 60)
+            {
+                return (completed, null, "challenge_ended");
+            }
+
+            PathingTask? stageTask;
+            try
+            {
+                stageTask = PathingTask.BuildFromFilePath(stageFile);
+            }
+            catch (Exception ex) when (ex is not NormalEndException and not OperationCanceledException)
+            {
+                TaskControl.Logger.LogWarning(ex, "智能委托：加载第 {StageNo} 段路径失败，中止后续串联：{File}", stageNo, stageFile);
+                return (completed, null, "load_failed");
+            }
+
+            if (stageTask?.Positions is not { Count: > 0 })
+            {
+                continue;
+            }
+
+            var stageName = !string.IsNullOrWhiteSpace(stageTask.Info?.Name)
+                ? stageTask.Info.Name
+                : Path.GetFileNameWithoutExtension(stageFile);
+            TaskControl.Logger.LogInformation("智能委托：自动串联执行第 {StageNo}/{Total} 段路径「{Name}」",
+                stageNo, total + 1, stageName);
+            await pathExecutor.Pathing(stageTask).ConfigureAwait(false);
+            completed++;
+            await runtime.Delay(350, ct).ConfigureAwait(false);
+        }
+
+        return (completed, null, null);
     }
 
     private static TrackerObservation? ReadPostPathTracker(GameRuntime runtime)

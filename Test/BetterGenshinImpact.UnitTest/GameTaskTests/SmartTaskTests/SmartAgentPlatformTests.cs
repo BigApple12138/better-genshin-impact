@@ -1268,4 +1268,103 @@ public sealed class SmartAgentPlatformTests
         var fallback = TeleportNearObjectiveSkill.BuildPathMatchTitles(null, "未知追踪文本 50m", list, untrackable);
         Assert.Equal(["极速前进"], fallback);
     }
+
+    [Fact]
+    public void CommissionPathMatcher_DiscoverSequentialCombatStages_FindsStagesInOrder_AndMatchesParentDirTitle()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"bgi_seq_stages_{Guid.NewGuid():N}");
+        var commissionDir = Path.Combine(tempRoot, "极速前进");
+        Directory.CreateDirectory(commissionDir);
+        try
+        {
+            var namedMain = Path.Combine(commissionDir, "极速前进-苍风高地-1.json");
+            var rawMain = Path.Combine(commissionDir, "苍风高地-1___path.json");
+            var stage2 = Path.Combine(commissionDir, "苍风高地-1__二次战斗寻路.json");
+            var stage3 = Path.Combine(commissionDir, "苍风高地-1__三次战斗寻路.json");
+            var stage4 = Path.Combine(commissionDir, "苍风高地-1__四次战斗寻路.json");
+            foreach (var f in new[] { namedMain, rawMain, stage2, stage3, stage4 })
+            {
+                File.WriteAllText(f, "{}");
+            }
+
+            var fromNamed = CommissionPathMatcher.DiscoverSequentialCombatStages(namedMain);
+            Assert.Equal([stage2, stage3, stage4], fromNamed);
+
+            var fromRaw = CommissionPathMatcher.DiscoverSequentialCombatStages(rawMain);
+            Assert.Equal([stage2, stage3, stage4], fromRaw);
+
+            // 续段自身不再向下发现
+            Assert.Empty(CommissionPathMatcher.DiscoverSequentialCombatStages(stage2));
+
+            // 父目录名「极速前进」应能匹配到文件名不含标题的 苍风高地-1___path.json
+            var hit = CommissionPathMatcher.MatchBestCandidate(
+                [new CommissionPathMatcher.PathCandidate(rawMain, "路线", "Teyvat", -562.9, 1957.0, HasTeleportStart: true, StartTargetX: -605.3, StartTargetY: 1885.1)],
+                "极速前进",
+                -606.6,
+                1884.7,
+                "Teyvat");
+            Assert.NotNull(hit);
+            Assert.Equal(rawMain, hit!.FilePath);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SmartAgentLoop_WhenOnlyStuckCommissionRemainsAfterAlreadyCompleted_StopsImmediately()
+    {
+        var loop = new SmartAgentLoop(new SmartAgentLimits(MaxLlmCalls: 10, MaxMinutes: 0, LlmTimeoutSeconds: 20, PlanOnly: false), NullLogger.Instance);
+        var commissions = new CommissionList(
+            true,
+            3,
+            4,
+            [
+                new CommissionEntry(0, "极速前进", "极速前进"),
+                new CommissionEntry(1, "冰凉凉的大团危机！", "冰凉凉的大团危机！"),
+                new CommissionEntry(2, "圆滚滚的易爆品", "圆滚滚的易爆品")
+            ],
+            "每日委托奖励 3/4");
+        var untrackable = new HashSet<string>(StringComparer.Ordinal);
+        var trackAttempts = 0;
+
+        var result = await loop.RunAsync(
+            req => new GameObservation
+            {
+                UiState = SmartUiState.MainUi,
+                Commissions = commissions,
+                ActiveCommissionEntryName = "极速前进",
+                UntrackableCommissions = [.. untrackable],
+                StepsUsed = req.Steps,
+                Tracker = new TrackerObservation("极速前进 在限定时间内抵达终点 92m", 92, 0.5, 0.5)
+            },
+            _ => Task.FromResult<(SmartDecision?, string?)>((
+                new SmartDecision("walk_toward_objective", new JObject { ["seconds"] = 8 }, "重试"),
+                "{\"tool\":\"walk_toward_objective\"}")),
+            (d, _) =>
+            {
+                if (d.Tool == "walk_toward_objective")
+                {
+                    return Task.FromResult(new SmartToolResult(false, "timeout", "超时"));
+                }
+                if (d.Tool == "track_commission")
+                {
+                    trackAttempts++;
+                    var idx = d.Args["index"]?.Value<int>() ?? -1;
+                    var name = commissions.Entries.FirstOrDefault(e => e.Index == idx)?.Name;
+                    if (name != null) untrackable.Add(SmartSkillSession.NormalizeCommissionName(name));
+                    return Task.FromResult(new SmartToolResult(false, "already_completed", "已完成"));
+                }
+                return Task.FromResult(new SmartToolResult(true, "ok", "已读取"));
+            },
+            null,
+            CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.True(result.Partial);
+        Assert.Contains("均已卡滞或不可追踪", result.Message);
+        Assert.Equal(2, trackAttempts);
+        Assert.True(result.Steps <= 15);
+    }
 }

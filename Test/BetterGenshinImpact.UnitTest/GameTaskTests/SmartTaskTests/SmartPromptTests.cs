@@ -1,5 +1,6 @@
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.SmartTask;
+using BetterGenshinImpact.GameTask.SmartTask.Skills;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.SmartTaskTests;
 
@@ -195,5 +196,12 @@ public sealed class SmartPromptTests
         Assert.Contains("【已完成/不可追踪委托】", prompt);
         Assert.Contains("冰凉凉的大团危机", prompt);
         Assert.Contains("圆滚滚的易爆品", prompt);
+    }
+
+    [Fact]
+    public void PressKeySkill_AllowsInterruptKeyP()
+    {
+        Assert.True(PressKeySkill.TryResolveKey("P", out var vk));
+        Assert.Equal(Vanara.PInvoke.User32.VK.VK_P, vk);
     }
 }

@@ -224,10 +224,17 @@ public static class CommissionPathMatcher
             }
             var normName = Normalize(c.Name);
             var normFile = Normalize(Path.GetFileNameWithoutExtension(c.FilePath));
+            var parentDir = Path.GetFileName(Path.GetDirectoryName(c.FilePath) ?? string.Empty);
+            var normDir = parentDir is "Commissions" or "每日委托" or "委托"
+                ? string.Empty
+                : Normalize(parentDir);
             var titleMatched = normTitle.Length >= 2
                                && (normName.Contains(normTitle, StringComparison.Ordinal)
                                    || normTitle.Contains(normName, StringComparison.Ordinal)
-                                   || normFile.Contains(normTitle, StringComparison.Ordinal));
+                                   || normFile.Contains(normTitle, StringComparison.Ordinal)
+                                   || (normDir.Length >= 2
+                                       && (normDir.Contains(normTitle, StringComparison.Ordinal)
+                                           || normTitle.Contains(normDir, StringComparison.Ordinal))));
 
             if (titleMatched && dist <= MaxDistanceWhenTitleMatched)
             {
@@ -297,6 +304,87 @@ public static class CommissionPathMatcher
         }
 
         return bestTitleContinuation ?? bestTitleTp ?? bestTitleAny ?? bestCoordTp ?? bestCoordAny;
+    }
+
+    /// <summary>
+    /// 按顺序发现与主路径同目录、同点位前缀的后续多段战斗寻路脚本（如 <c>苍风高地-1__二次战斗寻路.json</c>）。
+    /// 若传入路径本身已是续段（含 <c>__</c> 且不以 <c>___path</c> 结尾），返回空列表。
+    /// </summary>
+    /// <param name="primaryPathFilePath">第 1 段主路径文件完整路径。</param>
+    /// <returns>按阶段顺序排列的后续续段文件完整路径列表。</returns>
+    public static IReadOnlyList<string> DiscoverSequentialCombatStages(string? primaryPathFilePath)
+    {
+        if (string.IsNullOrWhiteSpace(primaryPathFilePath))
+        {
+            return [];
+        }
+
+        var dir = Path.GetDirectoryName(primaryPathFilePath);
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+        {
+            return [];
+        }
+
+        var stem = Path.GetFileNameWithoutExtension(primaryPathFilePath);
+        if (string.IsNullOrEmpty(stem))
+        {
+            return [];
+        }
+
+        if (stem.Contains("__", StringComparison.Ordinal)
+            && !stem.EndsWith("___path", StringComparison.OrdinalIgnoreCase))
+        {
+            return [];
+        }
+
+        var parentDir = Path.GetFileName(dir);
+        var prefixes = new List<string>();
+        void AddPrefix(string? value)
+        {
+            var trimmed = value?.Trim();
+            if (!string.IsNullOrEmpty(trimmed) && !prefixes.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
+            {
+                prefixes.Add(trimmed);
+            }
+        }
+
+        if (stem.EndsWith("___path", StringComparison.OrdinalIgnoreCase))
+        {
+            AddPrefix(stem[..^"___path".Length]);
+        }
+        else if (!string.IsNullOrEmpty(parentDir)
+                 && stem.StartsWith(parentDir + "-", StringComparison.OrdinalIgnoreCase))
+        {
+            AddPrefix(stem[(parentDir.Length + 1)..]);
+        }
+        else
+        {
+            var dashIdx = stem.IndexOf('-');
+            if (dashIdx > 0 && dashIdx + 1 < stem.Length)
+            {
+                AddPrefix(stem[(dashIdx + 1)..]);
+            }
+        }
+
+        AddPrefix(stem);
+
+        string[] suffixes = ["二次战斗寻路", "三次战斗寻路", "四次战斗寻路", "五次战斗寻路"];
+        var stages = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var suffix in suffixes)
+        {
+            foreach (var prefix in prefixes)
+            {
+                var candidate = Path.Combine(dir, $"{prefix}__{suffix}.json");
+                if (File.Exists(candidate) && seen.Add(candidate))
+                {
+                    stages.Add(candidate);
+                    break;
+                }
+            }
+        }
+
+        return stages;
     }
 
     private static string Normalize(string? text)

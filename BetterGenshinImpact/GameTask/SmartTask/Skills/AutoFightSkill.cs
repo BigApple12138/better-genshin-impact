@@ -326,7 +326,10 @@ public sealed class AutoFightSkill : ISmartSkill
                                               TrackerReader.IsChallengeActive(beforeSliceTracker?.Text),
                                               session.ActiveCommissionKnowledge,
                                               beforeSliceTracker?.Text);
+                var isTimedChallenge = CommissionIntentClassifier.IsActiveTimedChallenge(beforeSliceTracker?.Text)
+                                       || session.ActiveCommissionKnowledge?.Category == CommissionCategory.TimedChallenge;
                 var allowPostFightPickup = !usedBlindAreaProbe
+                                           && !isTimedChallenge
                                            && (enemyVisibleThisSlice
                                                || skipDistanceGate
                                                || (beforeProgress0 is { Current: > 0 }));

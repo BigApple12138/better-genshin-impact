@@ -736,6 +736,15 @@ public sealed class SmartAgentLoop
                 futileCombatWalk = 0;
                 stepsOnCurrentCommission = 0;
             }
+            else if (decision.Tool == "track_commission"
+                     && lastResult?.Code == "already_completed"
+                     && new[] { observation.ActiveCommissionEntryName, observation.ActiveCommission?.Title, prevBuiltinTitle }
+                         .Select(SmartSkillSession.NormalizeCommissionName)
+                         .Any(k => !string.IsNullOrEmpty(k) && stuckCommissions.Contains(k)))
+            {
+                // 当前委托已卡滞且切换目标被判定已完成时，保持强制切换以便当步立刻筛完剩余候选并触发 AllStuckResult 止损
+                forceSwitchCommission = true;
+            }
 
             // 3.3 自动校验先于 45 步熔断执行：确保刚打完最后一场战斗/结束对话的步先刷新 doneCount，再判断无进展熔断
             var keyToolFinished = lastResult?.Success == true

@@ -52,6 +52,7 @@ public sealed class PressKeySkill : ISmartSkill
         ["shift"] = User32.VK.VK_LSHIFT,
         ["enter"] = User32.VK.VK_RETURN,
         ["return"] = User32.VK.VK_RETURN,
+        ["p"] = User32.VK.VK_P,
         ["x"] = User32.VK.VK_X,
         ["1"] = User32.VK.VK_1,
         ["2"] = User32.VK.VK_2,
@@ -63,7 +64,7 @@ public sealed class PressKeySkill : ISmartSkill
     public string Name => "press_key";
 
     /// <inheritdoc />
-    public string Description => "发送白名单内的游戏按键（Escape/F/Space/V/M/J/T/E/Q/W/A/S/D/Shift/Enter/X/1/2/3/4，X 为攀爬松手脱离，1~4 为切换对应槽位角色）；参数 key（必填）、hold_ms（可选 0~2000，默认 0 表示点按）。结果码：ok / invalid_key / blocked_in_dialogue。";
+    public string Description => "发送白名单内的游戏按键（Escape/F/Space/V/M/J/T/E/Q/W/A/S/D/Shift/Enter/P/X/1/2/3/4，P 为中断进行中的限时挑战，X 为攀爬松手脱离，1~4 为切换对应槽位角色）；参数 key（必填）、hold_ms（可选 0~2000，默认 0 表示点按）。结果码：ok / invalid_key / blocked_in_dialogue。";
 
     /// <inheritdoc />
     public async Task<SmartToolResult> ExecuteAsync(
