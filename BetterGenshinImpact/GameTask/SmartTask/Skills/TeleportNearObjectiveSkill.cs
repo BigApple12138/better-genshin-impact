@@ -1020,7 +1020,13 @@ public sealed class TeleportNearObjectiveSkill : ISmartSkill
                     : matchedByTitle;
                 if (!IsPathResultDetourOrWrongTarget(initialDistance, postDist))
                 {
-                    session.CompletedPathFiles.Add(pathKey);
+                    // 限时挑战失败重开仍需复用起点路径，不锁入已完成集合以免纯坐标兜底串台跑错委托
+                    var isTimedChallenge = CommissionIntentClassifier.Classify(initialTrackerText) == CommissionIntent.TimedChallenge
+                                           || session.ActiveCommissionKnowledge?.Category == CommissionCategory.TimedChallenge;
+                    if (!isTimedChallenge)
+                    {
+                        session.CompletedPathFiles.Add(pathKey);
+                    }
                     session.MarkTeleportSucceeded(DateTimeOffset.UtcNow);
                     SmartAgentMemoryStore.RecordEffectivePath(memoryTitle, initialTrackerText, pathKey, session.LlmAssessedTaskType);
                     if (session.ObjectiveWorldPosition == null)

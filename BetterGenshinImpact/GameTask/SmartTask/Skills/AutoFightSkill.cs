@@ -392,6 +392,27 @@ public sealed class AutoFightSkill : ISmartSkill
                     sliceTimedOut = true;
                 }
 
+                // 若战斗分片超时正好掐断了阵亡触发的大地图传送七天神像流程，使用外层未取消令牌把全队复活跑完，绝不留下大地图和死人
+                if (sliceTimedOut)
+                {
+                    var interruptedDuringStatueTp = false;
+                    using (var checkRa = runtime.CaptureToRectArea())
+                    {
+                        interruptedDuringStatueTp = Bv.IsInBigMapUi(checkRa);
+                    }
+
+                    if (interruptedDuringStatueTp)
+                    {
+                        TaskControl.Logger.LogWarning("智能委托：检测到战斗分片超时掐断了前往七天神像复活流程，使用外层令牌继续完成神像恢复");
+                        var forcedRecover = await SmartSurvivalHelper.TryRecoverIfDefeatedAsync(
+                            runtime, config, session, ct, forceRecover: true).ConfigureAwait(false);
+                        if (forcedRecover != null)
+                        {
+                            return forcedRecover;
+                        }
+                    }
+                }
+
                 // 每片战斗结束后主动检查是否出现复苏弹窗，避免阵亡状态继续开下一片空转
                 var postSliceRecover = await SmartSurvivalHelper.TryRecoverIfDefeatedAsync(runtime, config, session, ct)
                     .ConfigureAwait(false);

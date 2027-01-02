@@ -1,4 +1,5 @@
 using BetterGenshinImpact.GameTask.Common.Job;
+using BetterGenshinImpact.Pulonia.Executors;
 using OpenCvSharp;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.CommonTests;
@@ -75,6 +76,35 @@ public sealed class PartyDeadAvatarDetectorTests
         var dead = PartyDeadAvatarDetector.FindSuspectedDeadSlots(frame, IndexRects1080P, IconRects1080P, activeSlotIndex: 2, assetScale: 1.0);
 
         Assert.Empty(dead);
+    }
+
+    [Fact]
+    public void FindSuspectedDeadSlots_BrightGrayDeadAvatar_DetectedAndRedHpWithGrayAvatarIgnored()
+    {
+        using var frame = CreateAliveFrame();
+        // 2 号位：空血条 + 高亮度略偏灰阵亡头像（HSV 饱和度约 32，新阈值 40 下应命中）
+        Cv2.Rectangle(frame, new Rect(1859 - 170, 352 + 24, 72, 8), new Scalar(45, 45, 45), -1);
+        Cv2.Rectangle(frame, IconRects1080P[1], new Scalar(175, 175, 200), -1);
+
+        // 3 号位：仍有红血条，即使头像低饱和度也绝不误判阵亡
+        Cv2.Rectangle(frame, new Rect(1859 - 170, 448 + 24, 72, 8), new Scalar(35, 35, 35), -1);
+        Cv2.Rectangle(frame, new Rect(1859 - 170, 448 + 24, 18, 8), new Scalar(50, 50, 245), -1);
+        Cv2.Rectangle(frame, IconRects1080P[2], new Scalar(130, 130, 130), -1);
+
+        var dead = PartyDeadAvatarDetector.FindSuspectedDeadSlots(frame, IndexRects1080P, IconRects1080P, activeSlotIndex: 1, assetScale: 1.0);
+        Assert.Equal([2], dead);
+    }
+
+    [Fact]
+    public void ShouldCheckDeadAvatarsBeforeStart_CoversCombatAndWorldTasksOnly()
+    {
+        Assert.True(PuloniaSoloTaskExecutor.ShouldCheckDeadAvatarsBeforeStart("resin_plan"));
+        Assert.True(PuloniaSoloTaskExecutor.ShouldCheckDeadAvatarsBeforeStart("auto_domain"));
+        Assert.True(PuloniaSoloTaskExecutor.ShouldCheckDeadAvatarsBeforeStart("auto_crystal_fly"));
+        Assert.False(PuloniaSoloTaskExecutor.ShouldCheckDeadAvatarsBeforeStart("smart_daily_commission"));
+        Assert.False(PuloniaSoloTaskExecutor.ShouldCheckDeadAvatarsBeforeStart("claim_mail"));
+        Assert.False(PuloniaSoloTaskExecutor.ShouldCheckDeadAvatarsBeforeStart("auto_wonderland"));
+        Assert.False(PuloniaSoloTaskExecutor.ShouldCheckDeadAvatarsBeforeStart("serenitea_pot_rewards"));
     }
 
     private static Mat CreateAliveFrame()

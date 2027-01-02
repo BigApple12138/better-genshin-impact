@@ -45,7 +45,7 @@ public static class PartyDeadAvatarDetector
     private const double EmptyHpRatioThreshold = 0.03;
 
     /// <summary>头像中心区域 HSV 平均饱和度（0–255）低于该阈值视为阵亡灰白头像。</summary>
-    private const double DeadAvatarSaturationThreshold = 28.0;
+    private const double DeadAvatarSaturationThreshold = 40.0;
 
     /// <summary>切换疑似阵亡槽位后等待游戏弹出复苏弹窗的延时（毫秒）。</summary>
     private const int RevivePromptWaitMs = 350;
@@ -66,11 +66,13 @@ public static class PartyDeadAvatarDetector
     /// <param name="runtime">当前运行环境。</param>
     /// <param name="config">当前配置根。</param>
     /// <param name="ct">取消令牌。</param>
+    /// <param name="sceneLabel">日志场景前缀（如“切队阵亡检测”或“智能每日委托开局阵亡检测”）。</param>
     /// <returns>确实检测到阵亡并执行了七天神像恢复时返回 true，否则返回 false。</returns>
     public static async Task<bool> CheckAndRecoverDeadAvatarsAsync(
         GameRuntime runtime,
         AllConfig config,
-        CancellationToken ct)
+        CancellationToken ct,
+        string sceneLabel = "切队阵亡检测")
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(config);
@@ -101,7 +103,7 @@ public static class PartyDeadAvatarDetector
             // 守卫 3：视野内存在敌人血条（已接敌/战斗中）时绝不离开现场去神像
             if (HasVisibleEnemyBloodBar(runtime, frame, assetScale))
             {
-                Logger.LogDebug("切队阵亡检测：视野内存在敌人血条，跳过神像恢复以免打断战斗");
+                Logger.LogDebug("{Scene}：视野内存在敌人血条，跳过神像恢复以免打断战斗", sceneLabel);
                 return false;
             }
 
@@ -126,11 +128,12 @@ public static class PartyDeadAvatarDetector
 
         if (suspectedSlots.Count == 0)
         {
+            Logger.LogInformation("{Scene}：全员存活，无需前往七天神像", sceneLabel);
             return false;
         }
 
-        Logger.LogInformation("切队阵亡检测：初筛发现疑似阵亡槽位 [{Slots}]，开始切人二次确认",
-            string.Join(", ", suspectedSlots));
+        Logger.LogInformation("{Scene}：初筛发现疑似阵亡槽位 [{Slots}]，开始切人二次确认",
+            sceneLabel, string.Join(", ", suspectedSlots));
 
         var switchedToSlot = -1;
         foreach (var slot in suspectedSlots)
@@ -161,7 +164,7 @@ public static class PartyDeadAvatarDetector
                 continue;
             }
 
-            Logger.LogWarning("切队阵亡检测：确认 {Slot} 号位角色已阵亡（弹出复苏提示），关闭弹窗并前往七天神像恢复", slot);
+            Logger.LogWarning("{Scene}：确认 {Slot} 号位角色已阵亡（弹出复苏提示），关闭弹窗并前往七天神像恢复", sceneLabel, slot);
             runtime.Input.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
             await runtime.Delay(400, ct).ConfigureAwait(false);
 
@@ -177,7 +180,7 @@ public static class PartyDeadAvatarDetector
                     .Create(runtime, config, ct)
                     .TpToStatueOfTheSeven()
                     .ConfigureAwait(false);
-                Logger.LogInformation("切队阵亡检测：已前往七天神像完成全队复活与状态恢复");
+                Logger.LogInformation("{Scene}：已前往七天神像完成全队复活与状态恢复", sceneLabel);
                 return true;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -190,7 +193,7 @@ public static class PartyDeadAvatarDetector
             }
             catch (Exception ex)
             {
-                Logger.LogWarning(ex, "切队阵亡检测：前往七天神像复活失败，继续执行后续任务");
+                Logger.LogWarning(ex, "{Scene}：前往七天神像复活失败，继续执行后续任务", sceneLabel);
                 return false;
             }
         }

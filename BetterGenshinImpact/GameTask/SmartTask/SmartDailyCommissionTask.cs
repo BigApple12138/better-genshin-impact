@@ -6,6 +6,7 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SmartTask.Skills;
 using BetterGenshinImpact.GameTask.SoloTask;
@@ -139,6 +140,20 @@ public class SmartDailyCommissionTask : ISoloTask<NoParam, NoData>
         if (!await Bv.WaitForMainUi(_runtime, ct).ConfigureAwait(false))
         {
             TaskControl.Logger.LogWarning("智能每日委托：等待主界面超时，按当前界面继续尝试");
+        }
+
+        // 1.5 开局非战斗态立即体检队伍阵亡状态（无需依赖切队），有人阵亡则先去七天神像满血复活再启动任务
+        if (!planOnly)
+        {
+            try
+            {
+                await PartyDeadAvatarDetector.CheckAndRecoverDeadAvatarsAsync(
+                    _runtime, _config, ct, "智能每日委托开局阵亡检测").ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not NormalEndException and not OperationCanceledException)
+            {
+                TaskControl.Logger.LogWarning(ex, "智能每日委托：开局阵亡检测异常，继续执行");
+            }
         }
 
         // 2. 在 try/finally 内创建并启动会话状态、后台实时感知总线、触发器租约、控制台状态与日志器，
