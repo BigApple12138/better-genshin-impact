@@ -64,7 +64,23 @@ public sealed class ReadCommissionsSkill : ISmartSkill
             session.LastCommissions = list;
             if (prevDone != null && list.DoneCount > prevDone.Value)
             {
-                // 委托完成数增长说明上一条委托已结束，清空旧标题/知识库/导航缓存，防止串台到下一条委托
+                // 委托完成数增长说明上一条委托已结束，先记录其标题到已完成/不可追踪集合避免 LLM 重复选中，再清空旧缓存
+                var completedTitle = !string.IsNullOrWhiteSpace(session.ActiveCommissionTitle)
+                    ? session.ActiveCommissionTitle
+                    : session.ActiveCommissionKnowledge?.Title;
+                foreach (var titleCandidate in new[] { session.ActiveCommissionTitle, session.ActiveCommissionKnowledge?.Title })
+                {
+                    var normCompleted = SmartSkillSession.NormalizeCommissionName(titleCandidate);
+                    if (!string.IsNullOrEmpty(normCompleted))
+                    {
+                        session.UntrackableCommissionNames.Add(normCompleted);
+                    }
+                }
+                if (!string.IsNullOrWhiteSpace(completedTitle))
+                {
+                    TaskControl.Logger.LogInformation("智能委托：已完成委托「{Title}」，已自动移出后续候选列表", completedTitle.Trim());
+                }
+
                 session.ResetForCompletedOrSwitchedCommission();
             }
             var data = JsonConvert.SerializeObject(new

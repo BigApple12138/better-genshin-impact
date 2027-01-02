@@ -532,4 +532,24 @@ public sealed class SmartFallbackPolicyTests
         Assert.NotNull(decision);
         Assert.Equal("teleport_near_objective", decision!.Tool);
     }
+
+    [Fact]
+    public void Decide_MainUiWithTrackedDistanceAndNoMarker_WalksInsteadOfLoopingTrackCommission()
+    {
+        // 主界面追踪栏已有明确距离（92m）但背对紫标时，直接走 walk_toward_objective（自带环视找标），避免落入 track ↔ read 死循环
+        var obs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            Commissions = new CommissionList(true, 3, 4, [new CommissionEntry(0, "极速前进", "极速前进")], ""),
+            Tracker = new TrackerObservation("在限定时间内抵达终点 92m", 92, null, null),
+            LastTool = "read_commissions",
+            LastToolCode = "ok"
+        };
+
+        var decision = SmartFallbackPolicy.Decide(obs);
+
+        Assert.NotNull(decision);
+        Assert.Equal("walk_toward_objective", decision!.Tool);
+        Assert.True(decision.Args["sprint"]!.Value<bool>());
+    }
 }

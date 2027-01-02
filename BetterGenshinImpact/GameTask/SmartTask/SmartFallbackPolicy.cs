@@ -143,7 +143,13 @@ public static class SmartFallbackPolicy
         var shouldWalkAfterTeleport = obs.LastTool == "teleport_near_objective"
             && distance is > 0
             && !string.IsNullOrWhiteSpace(obs.Tracker?.Text);
-        if (obs.Tracker?.MarkerXNormalized != null || shouldWalkAfterTeleport || activeTimedChallenge)
+        // 刚读完/追踪完且主界面左侧追踪栏已有明确追踪文本与距离（例如 92m），即使角色暂时背对紫标（MarkerXNormalized 为 null），
+        // 也直接朝目标行走（技能内置环视找标），绝不掉入第 6 条在 track_commission ↔ read_commissions 间死循环
+        var hasActiveTrackedDistance = obs.UiState == SmartUiState.MainUi
+            && distance is > 0
+            && !string.IsNullOrWhiteSpace(obs.Tracker?.Text)
+            && obs.LastTool is "read_commissions" or "track_commission";
+        if (obs.Tracker?.MarkerXNormalized != null || shouldWalkAfterTeleport || hasActiveTrackedDistance || activeTimedChallenge)
         {
             var walkArgs = new JObject { ["seconds"] = 8 };
             if (activeTimedChallenge

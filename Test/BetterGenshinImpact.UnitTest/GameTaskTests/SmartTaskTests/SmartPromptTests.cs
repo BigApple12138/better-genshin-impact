@@ -180,4 +180,20 @@ public sealed class SmartPromptTests
         Assert.Null(result.Reply);
         Assert.Contains("模型名", result.Error);
     }
+
+    [Fact]
+    public void BuildUserPrompt_IncludesUntrackableCompletedCommissionsWarning()
+    {
+        var obs = new GameObservation
+        {
+            UiState = SmartUiState.MainUi,
+            UntrackableCommissions = ["冰凉凉的大团危机", "圆滚滚的易爆品"]
+        };
+
+        var prompt = SmartPrompt.BuildUserPrompt(obs, ["read_commissions", "track_commission"], hasImage: false);
+
+        Assert.Contains("【已完成/不可追踪委托】", prompt);
+        Assert.Contains("冰凉凉的大团危机", prompt);
+        Assert.Contains("圆滚滚的易爆品", prompt);
+    }
 }

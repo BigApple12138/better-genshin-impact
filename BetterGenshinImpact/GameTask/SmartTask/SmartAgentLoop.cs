@@ -84,6 +84,11 @@ public sealed class SmartAgentLoop
     private const int MaxConsecutiveFallbackStallSteps = 12;
 
     /// <summary>
+    /// LLM 额度耗尽后的连续无进展回退熔断阈值：更早止损避免空耗时间。
+    /// </summary>
+    private const int MaxConsecutiveFallbackStallWhenBudgetExhausted = 6;
+
+    /// <summary>
     /// 连续未推进委托完成数的最大步数熔断阈值：防止不限时长与不限 LLM 次数时陷入无限空转。
     /// </summary>
     private const int MaxStepsWithoutCommissionProgress = 45;
@@ -804,7 +809,10 @@ public sealed class SmartAgentLoop
                 }
             }
 
-            if (consecutiveFallbackStall >= MaxConsecutiveFallbackStallSteps && !(keyToolFinished && !verificationJustRan))
+            var fallbackStallLimit = HasLlmBudget()
+                ? MaxConsecutiveFallbackStallSteps
+                : MaxConsecutiveFallbackStallWhenBudgetExhausted;
+            if (consecutiveFallbackStall >= fallbackStallLimit && !(keyToolFinished && !verificationJustRan))
             {
                 var stallMessage = $"连续 {consecutiveFallbackStall} 步回退仍无委托进展，已熔断停止（已完成 {doneCount}/{RequiredCommissions}），共 {steps} 步、调用 LLM {llmCalls} 次；日志目录：{logDirectory ?? "未记录"}";
                 _logger.LogWarning("智能委托状态机熔断停止：{Message}", stallMessage);

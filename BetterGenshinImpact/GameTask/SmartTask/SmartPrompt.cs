@@ -150,6 +150,12 @@ public static class SmartPrompt
                 .Append("（本轮严禁再次切回这些委托）\n");
         }
 
+        if (obs.UntrackableCommissions is { Count: > 0 })
+        {
+            sb.Append("【已完成/不可追踪委托】").AppendJoin("、", obs.UntrackableCommissions)
+                .Append("（本轮已完成或大地图无追踪按钮，严禁再尝试追踪或查攻略）\n");
+        }
+
         // 6. 是否附带截图的说明，引导模型结合画面或仅凭文本判断
         sb.Append(hasImage
             ? "本消息附带一张当前游戏截图（位于文本之后），可辅助判断画面中的界面、小地图道路/河流/山脉与敌人位置。\n"

@@ -409,6 +409,35 @@ public sealed class SmartAgentPlatformTests
     }
 
     [Fact]
+    public async Task SmartAgentLoop_BudgetExhaustedFallbackStall_TripsEarlyCircuitBreaker()
+    {
+        var loop = new SmartAgentLoop(new SmartAgentLimits(MaxLlmCalls: 0, MaxMinutes: 0, LlmTimeoutSeconds: 20, PlanOnly: false), NullLogger.Instance);
+        var commissions = new CommissionList(
+            true,
+            3,
+            4,
+            [new CommissionEntry(0, "极速前进", "极速前进")],
+            "每日委托奖励 3/4");
+
+        var result = await loop.RunAsync(
+            req => new GameObservation
+            {
+                UiState = SmartUiState.MainUi,
+                Commissions = commissions,
+                StepsUsed = req.Steps,
+                LastTool = req.LastToolResult == null ? null : "track_commission"
+            },
+            _ => Task.FromResult<(SmartDecision?, string?)>((null, null)),
+            (_, _) => Task.FromResult(new SmartToolResult(true, "ok", "已点击")),
+            null,
+            CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Contains("熔断", result.Message);
+        Assert.True(result.Steps <= 10);
+    }
+
+    [Fact]
     public async Task SmartAgentLoop_UnlimitedLlmCallsWithoutCommissionProgress_TripsGlobalStallBreaker()
     {
         var loop = new SmartAgentLoop(new SmartAgentLimits(MaxLlmCalls: -1, MaxMinutes: 0, LlmTimeoutSeconds: 20, PlanOnly: false), NullLogger.Instance);
